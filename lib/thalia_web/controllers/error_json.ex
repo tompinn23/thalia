@@ -1,21 +1,20 @@
 defmodule ThaliaWeb.ErrorJSON do
   @moduledoc """
-  This module is invoked by your endpoint in case of errors on JSON requests.
+  Renders JSON errors in calliope's `Error` shape, which existing clients
+  expect: `{"status": 404, "title": "Not Found", "details": {}}`.
 
-  See config/config.exs.
+  The endpoint uses this for crashes and unknown routes (see config/config.exs);
+  `ThaliaWeb.API.FallbackController` uses `error/1` for the API's own errors.
   """
 
-  # If you want to customize a particular status code,
-  # you may add your own clauses, such as:
-  #
-  # def render("500.json", _assigns) do
-  #   %{errors: %{detail: "Internal Server Error"}}
-  # end
+  @doc "An `Error` body. `details` holds per-field messages, if any."
+  def error(%{status: status, title: title} = assigns) do
+    %{status: status, title: title, details: Map.get(assigns, :details, %{})}
+  end
 
-  # By default, Phoenix returns the status message from
-  # the template name. For example, "404.json" becomes
-  # "Not Found".
+  # "404.json" -> status 404, title "Not Found".
   def render(template, _assigns) do
-    %{errors: %{detail: Phoenix.Controller.status_message_from_template(template)}}
+    status = template |> String.split(".") |> hd() |> String.to_integer()
+    error(%{status: status, title: Phoenix.Controller.status_message_from_template(template)})
   end
 end

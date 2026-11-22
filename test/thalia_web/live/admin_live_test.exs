@@ -51,7 +51,13 @@ defmodule ThaliaWeb.AdminLiveTest do
 
     test "scan progress arrives over PubSub", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/admin/tasks")
-      Thalia.Libraries.broadcast_scan(%{id: 1, library_id: 1, status: :running})
+
+      Thalia.Libraries.broadcast_scan(%Thalia.Libraries.Scan{
+        id: 1,
+        library_id: 1,
+        status: :running
+      })
+
       # The page reloads the (still empty) overview; it should survive the message.
       assert has_element?(view, "#tasks-idle")
     end

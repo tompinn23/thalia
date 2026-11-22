@@ -1,64 +1,58 @@
 defmodule Thalia.Lists do
   @moduledoc """
   Collections (shared, curated by admins) and playlists (each user's own,
-  ordered).
+  ordered). See `Thalia.Lists.ItemList`.
 
   > #### Stubs {: .warning}
   >
   > Reads return empty data; changes return `{:error, :not_implemented}`.
-
-  A list is a map:
-
-      %{
-        id: 1,
-        kind: :collection | :playlist,
-        name: "Studio Ghibli",
-        overview: nil,
-        source: :manual | :tmdb,   # :tmdb lists follow TMDB and can't be edited by hand
-        item_count: 23,
-        cover_item_ids: [12, 40, 41, 77]  # up to four posters for the card
-      }
   """
 
   alias Thalia.Accounts.Scope
-  alias Thalia.Stub
+  alias Thalia.Lists.ItemList
   alias Thalia.Media.Item
+  alias Thalia.Stub
 
   @type kind :: :collection | :playlist
-  @type list_entry :: %{
-          id: integer(),
-          kind: kind(),
-          name: String.t(),
-          overview: String.t() | nil,
-          source: :manual | :tmdb,
-          item_count: non_neg_integer(),
-          cover_item_ids: [integer()]
-        }
 
   @doc "Every collection, or the user's playlists."
-  @spec list_lists(Scope.t(), kind()) :: [list_entry()]
+  @spec list_lists(Scope.t(), kind()) :: [ItemList.t()]
   def list_lists(%Scope{} = _scope, _kind), do: Stub.reply([])
 
-  @doc "A list and its items, or nil."
-  @spec get_list(Scope.t(), kind(), integer()) :: %{list: list_entry(), items: [Item.t()]} | nil
+  @doc "A list and its items, in order, or nil."
+  @spec get_list(Scope.t(), kind(), integer()) :: %{list: ItemList.t(), items: [Item.t()]} | nil
   def get_list(%Scope{} = _scope, _kind, _id), do: Stub.reply(nil)
 
-  @spec create_list(Scope.t(), kind(), String.t()) :: {:ok, list_entry()} | {:error, term()}
+  @spec create_list(Scope.t(), kind(), String.t()) ::
+          {:ok, ItemList.t()} | {:error, :not_implemented | Ecto.Changeset.t()}
   def create_list(%Scope{} = _scope, _kind, _name), do: Stub.not_implemented()
 
-  @spec update_list(Scope.t(), kind(), integer(), map()) :: {:ok, list_entry()} | {:error, term()}
+  @doc "Changes `\"name\"` and/or `\"overview\"`."
+  @spec update_list(Scope.t(), kind(), integer(), map()) ::
+          {:ok, ItemList.t()} | {:error, :not_implemented | :not_found | Ecto.Changeset.t()}
   def update_list(%Scope{} = _scope, _kind, _id, _attrs), do: Stub.not_implemented()
 
-  @spec delete_list(Scope.t(), kind(), integer()) :: :ok | {:error, term()}
+  @spec delete_list(Scope.t(), kind(), integer()) :: :ok | {:error, :not_implemented | :not_found}
   def delete_list(%Scope{} = _scope, _kind, _id), do: Stub.not_implemented()
 
-  @spec add_item(Scope.t(), kind(), integer(), integer()) :: :ok | {:error, term()}
-  def add_item(%Scope{} = _scope, _kind, _id, _item_id), do: Stub.not_implemented()
+  @doc """
+  Adds items to the end of a list, skipping ones already in it. Returns how
+  many were new. Collections that follow TMDB refuse (`{:error, :follows_tmdb}`).
+  """
+  @spec add_items(Scope.t(), kind(), integer(), [integer()]) ::
+          {:ok, %{added: non_neg_integer(), list: ItemList.t()}}
+          | {:error, :not_implemented | :not_found | :follows_tmdb}
+  def add_items(%Scope{} = _scope, _kind, _id, _item_ids), do: Stub.not_implemented()
 
-  @spec remove_item(Scope.t(), kind(), integer(), integer()) :: :ok | {:error, term()}
+  @spec remove_item(Scope.t(), kind(), integer(), integer()) ::
+          :ok | {:error, :not_implemented | :not_found | :follows_tmdb}
   def remove_item(%Scope{} = _scope, _kind, _id, _item_id), do: Stub.not_implemented()
 
-  @doc "Moves an item in a playlist by `by` places (-1 earlier, 1 later)."
-  @spec move_item(Scope.t(), integer(), integer(), integer()) :: :ok | {:error, term()}
-  def move_item(%Scope{} = _scope, _playlist_id, _item_id, _by), do: Stub.not_implemented()
+  @doc """
+  Sets what's in a playlist, and in what order: the whole list of item ids.
+  Use it to reorder, or to remove several at once.
+  """
+  @spec set_items(Scope.t(), integer(), [integer()]) ::
+          {:ok, ItemList.t()} | {:error, :not_implemented | :not_found}
+  def set_items(%Scope{} = _scope, _playlist_id, _item_ids), do: Stub.not_implemented()
 end

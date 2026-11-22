@@ -126,7 +126,7 @@ defmodule ThaliaWeb.UserLive.SettingsTest do
           "user" => %{"password" => "too short", "password_confirmation" => "does not match"}
         })
 
-      assert result =~ "should be at least 12 character(s)"
+      assert result =~ "should be at least 10 character(s)"
       assert result =~ "does not match password"
     end
 
@@ -140,7 +140,7 @@ defmodule ThaliaWeb.UserLive.SettingsTest do
         })
         |> render_submit()
 
-      assert result =~ "should be at least 12 character(s)"
+      assert result =~ "should be at least 10 character(s)"
       assert result =~ "does not match password"
     end
   end

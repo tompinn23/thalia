@@ -3,7 +3,8 @@ defmodule ThaliaWeb.WatchLive do
   The player page.
 
   The `Player` hook (assets/js/hooks/player.js) owns the `<video>`. When it
-  mounts it reports what the browser can play (`"start"`); the server asks
+  mounts it sends `"start"` with a `Thalia.Media.PlaybackRequest` (what the
+  browser can play, as the API's `Device`); the server asks
   `Thalia.Media.start_playback/3` how to play the item and replies with a URL.
   While playing, the hook sends `"progress"` every few seconds, and `"ended"`
   at the end, which moves on to the next episode.
@@ -14,13 +15,15 @@ defmodule ThaliaWeb.WatchLive do
   use ThaliaWeb, :live_view
 
   alias Thalia.Media
+  alias Thalia.Media.{Playback, PlaybackRequest, SubtitleTrack}
+
+  require Logger
 
   @impl true
   def render(assigns) do
     ~H"""
     <Layouts.app flash={@flash} current_scope={@current_scope} nav={@nav}>
       <.notice :if={!@info} id="nothing-to-play" title="Nothing to play here" />
-
       <section :if={@info} class="px-[clamp(16px,4vw,48px)]">
         <div class="relative aspect-video w-full overflow-hidden bg-black">
           <div
@@ -32,6 +35,7 @@ defmodule ThaliaWeb.WatchLive do
           >
             <video class="size-full" controls playsinline preload="metadata"></video>
           </div>
+
           <div
             :if={@error}
             id="player-error"
@@ -39,6 +43,7 @@ defmodule ThaliaWeb.WatchLive do
           >
             <div>
               <p class="font-display text-xl">Can't play this here</p>
+
               <p class="mt-2 text-sm text-muted">{@error}</p>
             </div>
           </div>
@@ -52,11 +57,14 @@ defmodule ThaliaWeb.WatchLive do
               </.link>
               <span :if={episode_label(@info.item) != ""}> · {episode_label(@info.item)}</span>
             </p>
+
             <h1 class="font-display text-2xl">{@info.item.title}</h1>
+
             <p :if={@info.item.overview} class="mt-2 max-w-3xl text-sm text-ink/80">
               {@info.item.overview}
             </p>
           </div>
+
           <.button :if={@next} id="next-episode" variant="ghost" navigate={~p"/watch/#{@next.id}"}>
             Next: {episode_label(@next)} <.icon name="hero-arrow-right" class="size-4" />
           </.button>
@@ -80,27 +88,49 @@ defmodule ThaliaWeb.WatchLive do
   end
 
   @impl true
-  def handle_event("start", %{"device" => device}, socket) do
+  # The hook sends %{"device" => %{...}, "start_ms" => 0}: a PlaybackRequest's
+  # fields, snake_case. Casting it validates the device before the backend sees it.
+  def handle_event("start", params, socket) do
     %{current_scope: scope, info: info} = socket.assigns
 
-    case Media.start_playback(scope, info.item.id, device) do
-      {:ok, %{method: :unplayable} = playback} ->
-        {:reply, %{}, assign(socket, :error, Enum.join(playback.reasons, " "))}
+    with {:ok, request} <- PlaybackRequest.new(params),
+         {:ok, %Playback{method: method} = playback} when method != :unplayable <-
+           Media.start_playback(scope, info.item.id, request) do
+      reply = %{
+        method: method,
+        url: playback.url,
+        start_ms: request.start_ms || 0,
+        subtitle_url: browser_subtitle_url(playback.subtitle)
+      }
 
-      {:ok, playback} ->
-        {:reply, Map.take(playback, [:method, :url, :start_ms, :subtitle_url]), socket}
+      {:reply, reply, socket}
+    else
+      {:ok, %Playback{reasons: reasons}} ->
+        {:reply, %{}, assign(socket, :error, Enum.join(reasons, " "))}
+
+      {:error, %Ecto.Changeset{}} ->
+        {:reply, %{},
+         assign(socket, :error, "This browser sent a playback request the server can't read.")}
 
       {:error, reason} ->
         {:reply, %{}, assign(socket, :error, error_message(reason))}
     end
   end
 
-  def handle_event("progress", %{"position_ms" => position, "state" => state}, socket)
-      when state in ["playing", "paused", "stopped"] do
+  # A failed progress report is logged, not shown: it shouldn't interrupt playback.
+  def handle_event("progress", %{"position_ms" => position}, socket) when is_number(position) do
     %{current_scope: scope, info: info} = socket.assigns
+    position_ms = max(trunc(position), 0)
 
-    :ok =
-      Media.report_progress(scope, info.item.id, trunc(position), String.to_existing_atom(state))
+    case Media.report_progress(scope, info.item.id, position_ms) do
+      {:ok, _item} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "Progress report failed for item #{info.item.id} at #{position_ms} ms: #{inspect(reason)}"
+        )
+    end
 
     {:noreply, socket}
   end
@@ -111,6 +141,14 @@ defmodule ThaliaWeb.WatchLive do
       next -> {:noreply, push_navigate(socket, to: ~p"/watch/#{next.id}")}
     end
   end
+
+  # A <track> element only plays WebVTT; other deliveries (burned in, or a
+  # format the browser didn't ask for) have nothing to load beside the video.
+  defp browser_subtitle_url(%SubtitleTrack{delivery: d, format: :vtt, url: url})
+       when d in [:external, :convert],
+       do: url
+
+  defp browser_subtitle_url(_subtitle), do: nil
 
   defp page_title(nil), do: "Nothing to play"
   defp page_title(%{show: nil, item: item}), do: item.title

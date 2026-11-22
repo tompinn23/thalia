@@ -13,13 +13,13 @@ defmodule ThaliaWeb.ListLive.Show do
     ~H"""
     <Layouts.app flash={@flash} current_scope={@current_scope} nav={@nav}>
       <.notice :if={!@view} id="no-list" title={"No such #{@kind}"} />
-
       <%= if @view do %>
         <.page_header title={@view.list.name}>
           <:meta>
             {pluralize(@view.list.item_count, "item")}{if @view.list.source == :tmdb,
               do: " · From TMDB"}
           </:meta>
+
           <:actions>
             <.button :if={@first} id="play-list" variant="primary" navigate={play_path(@first)}>
               <.icon name="hero-play-solid" class="size-4" /> Play
@@ -66,6 +66,7 @@ defmodule ThaliaWeb.ListLive.Show do
         >
           Nothing in it yet.
         </p>
+
         <ul
           id="list-items"
           phx-update="stream"
@@ -85,6 +86,7 @@ defmodule ThaliaWeb.ListLive.Show do
               >
                 ←
               </.button>
+
               <.button
                 :if={@kind == :playlist}
                 variant="ghost"
@@ -96,6 +98,7 @@ defmodule ThaliaWeb.ListLive.Show do
               >
                 →
               </.button>
+
               <.button
                 variant="ghost"
                 size="sm"
@@ -161,9 +164,22 @@ defmodule ThaliaWeb.ListLive.Show do
     reply(Lists.remove_item(scope, kind, id, String.to_integer(item_id)), socket)
   end
 
+  # The API sets a playlist's order as a whole, so swap the item with its
+  # neighbour here and send the full list of ids.
   def handle_event("move", %{"id" => item_id, "by" => by}, socket) do
-    %{current_scope: scope, id: id} = socket.assigns
-    reply(Lists.move_item(scope, id, String.to_integer(item_id), String.to_integer(by)), socket)
+    %{current_scope: scope, id: id, view: view} = socket.assigns
+    ids = Enum.map(view.items, & &1.id)
+    from = Enum.find_index(ids, &(&1 == String.to_integer(item_id)))
+    to = from && from + String.to_integer(by)
+
+    if from && to in 0..(length(ids) - 1)//1 do
+      reordered =
+        ids |> List.replace_at(from, Enum.at(ids, to)) |> List.replace_at(to, Enum.at(ids, from))
+
+      reply(Lists.set_items(scope, id, reordered), socket)
+    else
+      {:noreply, socket}
+    end
   end
 
   # After a change: reload on success, say why on failure.

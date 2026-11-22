@@ -7,6 +7,7 @@ defmodule ThaliaWeb.AdminLive.Security do
   use ThaliaWeb, :live_view
 
   alias Thalia.{Security, Server}
+  alias Thalia.Security.Key
   alias ThaliaWeb.AdminLive.SettingsForm
 
   @groups [:security]
@@ -31,6 +32,7 @@ defmodule ThaliaWeb.AdminLive.Security do
           >
             Rotate
           </.button>
+
           <.button
             id="rotate-keys-now"
             variant="danger"
@@ -41,18 +43,26 @@ defmodule ThaliaWeb.AdminLive.Security do
             Rotate now, revoke all
           </.button>
         </:actions>
+
         <.empty :if={@keys == []} id="no-keys">No keys yet.</.empty>
+
         <div :if={@keys != []} class="overflow-x-auto border border-line bg-surface">
           <.table id="key-table" rows={@keys}>
             <:col :let={key} label="Key"><code>{String.slice(key.kid, 0, 16)}</code></:col>
+
             <:col :let={key} label="Used for">
               {if key.use == :access_token, do: "Access tokens", else: "Media URLs"}
             </:col>
+
             <:col :let={key} label="State">
-              <.tag variant={if key.state == :pending, do: "accent", else: "plain"}>{key.state}</.tag>
+              <% state = Key.state(key) %>
+              <.tag variant={if state == :pending, do: "accent", else: "plain"}>{state}</.tag>
             </:col>
+
             <:col :let={key} label="Published">{ago(key.created_at)}</:col>
+
             <:col :let={key} label="Signs from">{ago(key.activates_at)}</:col>
+
             <:col :let={key} label="Retires">{ago(key.retired_at)}</:col>
           </.table>
         </div>
@@ -64,35 +74,52 @@ defmodule ThaliaWeb.AdminLive.Security do
             <.input field={@filter[:problems]} type="checkbox" label="Problems only" />
           </.form>
         </:actions>
+
         <div class="overflow-x-auto border border-line bg-surface">
           <table class="w-full text-left text-sm">
             <thead class="text-xs uppercase tracking-wide text-muted">
               <tr>
                 <th class="px-3 py-2">When</th>
+
                 <th class="px-3 py-2">Event</th>
+
                 <th class="px-3 py-2">Account</th>
+
                 <th class="px-3 py-2">IP</th>
+
                 <th class="px-3 py-2">Detail</th>
               </tr>
             </thead>
+
             <tbody id="audit-events" phx-update="stream">
               <tr id="audit-empty" class="hidden only:table-row">
                 <td colspan="5" class="px-3 py-6 text-center text-muted">Nothing to show.</td>
               </tr>
+
               <tr
                 :for={{dom_id, e} <- @streams.events}
                 id={dom_id}
                 class={["border-t border-line", Security.alarming?(e.type) && "text-danger"]}
               >
                 <td class="px-3 py-2">{ago(e.at)}</td>
+
                 <td class="px-3 py-2">{String.replace(e.type, "_", " ")}</td>
-                <td class="px-3 py-2">{e.username || "–"}</td>
+
+                <td class="px-3 py-2">
+                  {e.username || (e.user_id && "##{e.user_id}") || "–"}
+                  <span :if={e.actor_id && e.actor_id != e.user_id} class="text-muted">
+                    by #{e.actor_id}
+                  </span>
+                </td>
+
                 <td class="px-3 py-2"><code>{e.ip || "–"}</code></td>
+
                 <td class="px-3 py-2 text-muted">{e.detail}</td>
               </tr>
             </tbody>
           </table>
         </div>
+
         <.button :if={@loaded < @total} id="audit-more" variant="ghost" phx-click="more">
           Load more ({@total - @loaded} older)
         </.button>
@@ -124,8 +151,11 @@ defmodule ThaliaWeb.AdminLive.Security do
     immediate? = params["immediate"] == "true"
 
     case Security.rotate_keys(socket.assigns.current_scope, immediate: immediate?) do
-      :ok -> {:noreply, assign(socket, :keys, Security.list_keys(socket.assigns.current_scope))}
-      {:error, reason} -> {:noreply, put_flash(socket, :error, error_message(reason))}
+      {:ok, _kid} ->
+        {:noreply, assign(socket, :keys, Security.list_keys(socket.assigns.current_scope))}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, error_message(reason))}
     end
   end
 

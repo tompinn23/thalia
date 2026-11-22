@@ -37,6 +37,7 @@ defmodule ThaliaWeb.AdminLive.Libraries do
 
         <.admin_card :if={@add_form} id="add-library-card">
           <h3 class="mb-4 font-semibold">New library</h3>
+
           <.form for={@add_form} id="add-library-form" phx-change="change_add" phx-submit="create">
             <div class="grid gap-x-4 sm:grid-cols-2">
               <.input field={@add_form[:name]} label="Name" placeholder="TV" required />
@@ -47,6 +48,7 @@ defmodule ThaliaWeb.AdminLive.Libraries do
                 options={[{"TV shows", "shows"}, {"Movies", "movies"}]}
               />
             </div>
+
             <.input
               field={@add_form[:roots]}
               label="Folders"
@@ -55,6 +57,7 @@ defmodule ThaliaWeb.AdminLive.Libraries do
               required
             />
             <.meta class="-mt-2 mb-4 text-xs">Comma separated paths on the server.</.meta>
+
             <.input
               field={@add_form[:scan_interval_minutes]}
               type="select"
@@ -65,8 +68,7 @@ defmodule ThaliaWeb.AdminLive.Libraries do
               field={@add_form[:auto_trickplay]}
               type="checkbox"
               label="Trickplay for new titles"
-            />
-            <.input field={@add_form[:scan_now]} type="checkbox" label="Scan it straight away" />
+            /> <.input field={@add_form[:scan_now]} type="checkbox" label="Scan it straight away" />
             <.input field={@add_form[:with_naming]} type="checkbox" label="Custom naming templates" />
             <.naming_inputs
               :if={@add_form[:with_naming].value in [true, "true"]}
@@ -86,16 +88,18 @@ defmodule ThaliaWeb.AdminLive.Libraries do
         </.empty>
 
         <.admin_card :for={entry <- @libraries} id={"library-#{entry.library.id}"}>
-          <% library = entry.library %>
-          <% latest = List.first(entry.scans) %>
+          <% library = entry.library %> <% latest = List.first(entry.scans) %>
           <header class="flex flex-wrap items-start justify-between gap-4">
             <div>
               <h3 class="text-lg font-semibold">{library.name}</h3>
+
               <.meta>{summary(entry)}</.meta>
+
               <p :for={root <- library.roots} class="mt-1 font-mono text-xs text-muted">
                 {root.path}
               </p>
             </div>
+
             <.button
               variant="ghost"
               phx-click="scan"
@@ -108,6 +112,7 @@ defmodule ThaliaWeb.AdminLive.Libraries do
 
           <div class="mt-4">
             <.meta :if={!latest}>Never scanned.</.meta>
+
             <div :if={latest} class="flex flex-wrap items-center gap-3 text-sm">
               <.status_pill status={latest.status} title={latest.error} />
               <span class="text-muted">
@@ -141,6 +146,7 @@ defmodule ThaliaWeb.AdminLive.Libraries do
             >
               {label}
             </button>
+
             <button
               type="button"
               phx-click="queue_trickplay"
@@ -174,6 +180,7 @@ defmodule ThaliaWeb.AdminLive.Libraries do
                     </.button>
                   </li>
                 </ul>
+
                 <.form
                   for={%{}}
                   as={:root}
@@ -188,8 +195,7 @@ defmodule ThaliaWeb.AdminLive.Libraries do
                     placeholder="/mnt/disk2/TV"
                     spellcheck="false"
                     required
-                  />
-                  <.button variant="ghost">Add folder</.button>
+                  /> <.button variant="ghost">Add folder</.button>
                 </.form>
               <% :automation -> %>
                 <.form
@@ -213,14 +219,14 @@ defmodule ThaliaWeb.AdminLive.Libraries do
                     id={"trickplay-#{library.id}"}
                     label="Trickplay for new titles"
                     value={library.auto_trickplay}
-                  />
-                  <.button variant="primary" phx-disable-with="Saving…">Save</.button>
+                  /> <.button variant="primary" phx-disable-with="Saving…">Save</.button>
                 </.form>
               <% :naming -> %>
                 <.meta class="mb-4">
                   Sonarr/Radarr token syntax, tried before the built-in patterns. Leave a field
                   blank to use only the built-in ones. Takes effect on the next scan.
                 </.meta>
+
                 <.form
                   for={
                     to_form(Map.new(library.naming || %{}, fn {k, v} -> {to_string(k), v} end),
@@ -239,20 +245,26 @@ defmodule ThaliaWeb.AdminLive.Libraries do
                     }
                     type={library.type}
                     fields={@naming_fields}
-                  />
-                  <.button variant="primary" phx-disable-with="Saving…">Save templates</.button>
+                  /> <.button variant="primary" phx-disable-with="Saving…">Save templates</.button>
                 </.form>
               <% :history -> %>
                 <.meta :if={entry.scans == []}>No scans yet.</.meta>
+
                 <.table :if={entry.scans != []} id={"scans-#{library.id}"} rows={entry.scans}>
                   <:col :let={scan} label="Queued">{ago(scan.queued_at)}</:col>
+
                   <:col :let={scan} label="Status">
                     <.status_pill status={scan.status} title={scan.error} />
                   </:col>
+
                   <:col :let={scan} label="Found">{scan.files_found}</:col>
+
                   <:col :let={scan} label="Added">{scan.files_added}</:col>
+
                   <:col :let={scan} label="Updated">{scan.files_updated}</:col>
+
                   <:col :let={scan} label="Removed">{scan.files_removed}</:col>
+
                   <:col :let={scan} label="Failed">{scan.files_failed}</:col>
                 </.table>
             <% end %>
@@ -385,7 +397,16 @@ defmodule ThaliaWeb.AdminLive.Libraries do
   def handle_event("queue_trickplay", %{"id" => id}, socket) do
     socket.assigns.current_scope
     |> Libraries.queue_trickplay(String.to_integer(id))
-    |> reply(socket, "Queued. See Tasks for progress.")
+    |> case do
+      {:ok, 0} ->
+        {:noreply, put_flash(socket, :info, "Everything has thumbnails or is queued.")}
+
+      {:ok, n} ->
+        {:noreply, put_flash(socket, :info, "Queued #{n} files. See Tasks for progress.")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, error_message(reason))}
+    end
   end
 
   def handle_event("add_root", %{"library_id" => id, "root" => %{"path" => path}}, socket) do

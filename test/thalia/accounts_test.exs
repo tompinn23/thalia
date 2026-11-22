@@ -62,7 +62,7 @@ defmodule Thalia.AccountsTest do
       {:error, changeset} = Accounts.register_user(%{username: "a b", password: "short"})
 
       assert "only letters, numbers and underscores" in errors_on(changeset).username
-      assert "should be at least 12 character(s)" in errors_on(changeset).password
+      assert "should be at least 10 character(s)" in errors_on(changeset).password
     end
 
     test "validates username uniqueness, case-insensitively" do
@@ -183,7 +183,7 @@ defmodule Thalia.AccountsTest do
         })
 
       assert %{
-               password: ["should be at least 12 character(s)"],
+               password: ["should be at least 10 character(s)"],
                password_confirmation: ["does not match password"]
              } = errors_on(changeset)
     end

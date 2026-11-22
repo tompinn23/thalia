@@ -1,30 +1,25 @@
 defmodule Thalia.Apps do
   @moduledoc """
   The OAuth applications that may sign people in (the iOS app, a TV app ...).
+  See `Thalia.Apps.Client`.
 
-  > #### Stubs {: .warning}
-  >
-  > Reads return empty data; changes return `{:error, :not_implemented}`.
-  >
-  > Thalia already depends on Boruta (see the `oauth_clients` migration), so
-  > this is a good place to wrap `Boruta.Ecto.Admin` once you get to it.
+  Only public clients exist (no secrets). An API request to create one with
+  `"type": "confidential"` should get a validation error.
 
-  A client is:
+  ## Built-in clients
 
-      %{
-        client_id: "calliope-ios",
-        name: "calliope for iOS",
-        type: :public | :confidential,
-        redirect_uris: ["calliope://auth"],
-        scopes: ["openid", "library:read"],
-        grant_types: ["authorization_code", "refresh_token"],
-        built_in: false,       # built-in clients can't be removed
-        created_at: ~U[...]
-      }
+  calliope's iOS and TV apps are made by `ensure_built_in_clients/0` (run by
+  `priv/repo/seeds.exs`) with fixed UUIDs, so they're the same on every
+  server. Released builds of those apps send the old readable ids
+  ("calliope-ios", "calliope-tv"); `get_client/1` accepts those as aliases,
+  so they keep working until the apps are updated to the UUIDs.
   """
 
+  import Ecto.Query
+
   alias Thalia.Accounts.Scope
-  alias Thalia.Stub
+  alias Thalia.Apps.Client
+  alias Thalia.Repo
 
   @scopes ~w(openid profile library:read playback library:manage admin)
   @grants [
@@ -33,20 +28,97 @@ defmodule Thalia.Apps do
     {"urn:ietf:params:oauth:grant-type:device_code", "TV / device code"}
   ]
 
+  @app_scopes ~w(openid profile library:read playback)
+
+  @built_in [
+    %{
+      client_id: "3b0e6a8e-4c1f-4e5a-9a3d-1f2b7c9d0e11",
+      alias: "calliope-ios",
+      name: "calliope for iOS",
+      redirect_uris: ["org.yonside.calliope://oauth/callback"],
+      grant_types: ["authorization_code", "refresh_token"],
+      scopes: @app_scopes
+    },
+    %{
+      client_id: "8d4c2b1a-7e6f-4a3b-8c2d-5e9f0a1b2c22",
+      alias: "calliope-tv",
+      name: "calliope for tvOS",
+      redirect_uris: [],
+      grant_types: ["urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],
+      scopes: @app_scopes
+    }
+  ]
+
+  @aliases Map.new(@built_in, &{&1.alias, &1.client_id})
+
   def scopes, do: @scopes
   def grants, do: @grants
 
-  @spec list_clients(Scope.t()) :: [map()]
-  def list_clients(%Scope{} = _scope), do: Stub.reply([])
+  @doc "The OAuth names of every grant, for discovery."
+  def grant_types, do: Enum.map(@grants, fn {value, _label} -> value end)
 
   @doc """
-  Registers a client. Confidential clients get a secret, shown only once:
-  `{:ok, client, secret}`.
+  A client by its id (or a built-in client's old readable alias), or nil.
+  Anything that isn't a UUID is simply not found.
   """
-  @spec create_client(Scope.t(), map()) :: {:ok, map(), String.t() | nil} | {:error, term()}
-  def create_client(%Scope{} = _scope, _attrs), do: Stub.not_implemented()
+  @spec get_client(String.t() | nil) :: Client.t() | nil
+  def get_client(client_id) when is_binary(client_id) do
+    case Ecto.UUID.cast(Map.get(@aliases, client_id, client_id)) do
+      {:ok, uuid} -> Repo.get(Client, uuid)
+      :error -> nil
+    end
+  end
 
-  @doc "Removes a client, signing out everyone using it."
-  @spec delete_client(Scope.t(), String.t()) :: :ok | {:error, term()}
-  def delete_client(%Scope{} = _scope, _client_id), do: Stub.not_implemented()
+  def get_client(_client_id), do: nil
+
+  @spec list_clients(Scope.t()) :: [Client.t()]
+  def list_clients(%Scope{} = scope) do
+    if Scope.admin?(scope) do
+      Repo.all(from c in Client, order_by: [desc: c.built_in, asc: c.name])
+    else
+      []
+    end
+  end
+
+  @doc """
+  Registers a public client with a newly generated UUID `client_id`.
+  `attrs` has `"name"`, `"redirect_uris"`, `"grant_types"` and `"scopes"`.
+  """
+  @spec create_client(Scope.t(), map()) ::
+          {:ok, Client.t()} | {:error, :forbidden | Ecto.Changeset.t()}
+  def create_client(%Scope{} = scope, attrs) do
+    if Scope.admin?(scope) do
+      %Client{}
+      |> Client.changeset(attrs, @scopes)
+      |> Repo.insert()
+    else
+      {:error, :forbidden}
+    end
+  end
+
+  @doc "Removes a client, signing out everyone using it. Built-in clients refuse."
+  @spec delete_client(Scope.t(), String.t()) ::
+          :ok | {:error, :forbidden | :not_found | :built_in}
+  def delete_client(%Scope{} = scope, client_id) do
+    with true <- Scope.admin?(scope) || {:error, :forbidden},
+         %Client{built_in: false} = client <- get_client(client_id) || {:error, :not_found} do
+      # The codes and tokens go with it (on_delete: :delete_all).
+      Repo.delete!(client)
+      :ok
+    else
+      %Client{built_in: true} -> {:error, :built_in}
+      error -> error
+    end
+  end
+
+  @doc "Creates (or updates) calliope's built-in clients. Safe to run again."
+  def ensure_built_in_clients do
+    for app <- @built_in do
+      client = Repo.get(Client, app.client_id) || %Client{client_id: app.client_id}
+
+      client
+      |> Ecto.Changeset.change(Map.drop(app, [:client_id, :alias]) |> Map.put(:built_in, true))
+      |> Repo.insert_or_update!()
+    end
+  end
 end

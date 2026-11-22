@@ -77,9 +77,6 @@ defmodule ThaliaWeb.ConnectLive do
       {:error, :not_found} ->
         {:noreply,
          put_flash(socket, :error, "That code isn't waiting to sign in. Check it and try again.")}
-
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, error_message(reason))}
     end
   end
 

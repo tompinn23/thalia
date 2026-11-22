@@ -40,6 +40,8 @@ if config_env() == :dev do
     ]
 end
 
+config :thalia, ThaliaWeb.OAuth, issuer: System.get_env("THALIA_ISSUER", "http://localhost:4000")
+
 if config_env() == :prod do
   database_path =
     System.get_env("DATABASE_PATH") ||

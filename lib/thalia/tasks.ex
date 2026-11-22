@@ -1,58 +1,126 @@
 defmodule Thalia.Tasks do
   @moduledoc """
   What the server is doing in the background: scans, scheduled scans,
-  trickplay thumbnails, and intro/credit detection.
+  trickplay thumbnails, and intro/credit detection. The overview is the API's
+  `Tasks` schema, plus `libraries` so the page can name them.
 
   > #### Stubs {: .warning}
   >
   > `overview/1` reports nothing running.
 
-  The overview is a map:
-
       %{
-        scans: [scan],                 # queued and running, see Thalia.Libraries
-        timers: [%{library_id: 1, next_scan_at: ~U[...]}],
+        scans: [%Thalia.Libraries.Scan{}],          # queued and running, oldest first
+        timers: [%{library_id: 1, next_scan_at: ~U[...]}],   # soonest first
         trickplay: %{
-          enabled: true,
+          enabled: true,          # false: trickplay is off, nothing is queued or made
+          workers: 2,             # files made at once, at most
           queued: 12,
-          next: [%{title: "Show", subtitle: "S01E02 · Title"}],
-          running: [%{title: "…", subtitle: nil, done: 40, total: 120}],
-          batch_done: 3, batch_total: 15,
-          failed: [%{title: "…", subtitle: nil, message: "…", at: ~U[...]}]
+          next: [%{file_id: 9, title: "Show", subtitle: "S01E02 · Title"}],
+          running: [%{file_id: 7, title: "…", subtitle: nil, started_at: ~U[...], done: 40, total: 120}],
+          completed: 310,         # since the server started
+          batch_done: 3,          # of the files queued since the queue last ran dry
+          batch_total: 15,
+          failed: [%{file_id: 3, title: "…", subtitle: nil, path: "/…", message: "…", at: ~U[...]}]
         },
         segments: %{
+          enabled: true,
+          fingerprints: true,     # false: ffmpeg has no chromaprint, only chapter titles are used
           queued: [library_id],
-          running: nil | %{library_id: 1, phase: :chapters | :fingerprints,
-                           done: 2, total: 10, current: "Show · Season 2"},
+          running: nil | %{library_id: 1, started_at: ~U[...], phase: :chapters | :fingerprints,
+                           done: 2, total: 10, current: "Show · Season 2" | nil},
+          completed: 4,
           failed: [%{library_id: 1, message: "…", at: ~U[...]}]
         },
-        libraries: [Thalia.Media.Library.t()]   # for naming the ones above
+        libraries: [%Thalia.Media.Library{}]
       }
   """
 
   alias Thalia.Accounts.Scope
   alias Thalia.Stub
 
-  @spec overview(Scope.t()) :: map()
+  @type trickplay_file :: %{file_id: integer(), title: String.t(), subtitle: String.t() | nil}
+
+  @type overview :: %{
+          scans: [Thalia.Libraries.Scan.t()],
+          timers: [%{library_id: integer(), next_scan_at: DateTime.t()}],
+          trickplay: %{
+            enabled: boolean(),
+            workers: non_neg_integer(),
+            queued: non_neg_integer(),
+            next: [trickplay_file()],
+            running: [
+              %{
+                file_id: integer(),
+                title: String.t(),
+                subtitle: String.t() | nil,
+                started_at: DateTime.t(),
+                done: non_neg_integer(),
+                total: non_neg_integer()
+              }
+            ],
+            completed: non_neg_integer(),
+            batch_done: non_neg_integer(),
+            batch_total: non_neg_integer(),
+            failed: [
+              %{
+                file_id: integer(),
+                title: String.t(),
+                subtitle: String.t() | nil,
+                path: String.t(),
+                message: String.t(),
+                at: DateTime.t()
+              }
+            ]
+          },
+          segments: %{
+            enabled: boolean(),
+            fingerprints: boolean(),
+            queued: [integer()],
+            running:
+              nil
+              | %{
+                  library_id: integer(),
+                  started_at: DateTime.t(),
+                  phase: :chapters | :fingerprints,
+                  done: non_neg_integer(),
+                  total: non_neg_integer(),
+                  current: String.t() | nil
+                },
+            completed: non_neg_integer(),
+            failed: [%{library_id: integer(), message: String.t(), at: DateTime.t()}]
+          },
+          libraries: [Thalia.Media.Library.t()]
+        }
+
+  @spec overview(Scope.t()) :: overview()
   def overview(%Scope{} = _scope) do
     Stub.reply(%{
       scans: [],
       timers: [],
       trickplay: %{
         enabled: false,
+        workers: 0,
         queued: 0,
         next: [],
         running: [],
+        completed: 0,
         batch_done: 0,
         batch_total: 0,
         failed: []
       },
-      segments: %{queued: [], running: nil, failed: []},
+      segments: %{
+        enabled: false,
+        fingerprints: false,
+        queued: [],
+        running: nil,
+        completed: 0,
+        failed: []
+      },
       libraries: []
     })
   end
 
-  @doc "Drops every file waiting for trickplay."
-  @spec clear_trickplay_queue(Scope.t()) :: :ok | {:error, term()}
+  @doc "Drops every file waiting for trickplay. Returns how many were dropped."
+  @spec clear_trickplay_queue(Scope.t()) :: {:ok, non_neg_integer()} | {:error, :not_implemented}
   def clear_trickplay_queue(%Scope{} = _scope), do: Stub.not_implemented()
 end

@@ -6,7 +6,7 @@ defmodule ThaliaWeb.MediaHelpers do
   Imported into every LiveView and component through `ThaliaWeb.html_helpers/0`.
   """
 
-  alias Thalia.Media.Item
+  alias Thalia.Media.{Item, MediaFile}
 
   ## Params
 
@@ -151,23 +151,30 @@ defmodule ThaliaWeb.MediaHelpers do
   The few facts about a file worth a badge: resolution, video codec, HDR,
   audio layout and size. `["1080p", "HEVC", "HDR10", "5.1", "23.9 GB"]`.
   """
-  def file_badges(file) do
-    video =
-      Enum.find(file.streams, &(&1.type == :video and not Map.get(&1, :attached_pic?, false)))
-
+  def file_badges(%MediaFile{} = file) do
+    video = Enum.find(file.streams, &(&1.type == :video and not &1.attached_pic))
     audios = Enum.filter(file.streams, &(&1.type == :audio))
-    audio = Enum.find(audios, &Map.get(&1, :default?)) || List.first(audios)
+    audio = Enum.find(audios, & &1.default) || List.first(audios)
 
     [
-      video && resolution(video[:height]),
-      video && video[:codec] && String.upcase(video[:codec]),
-      video && video[:dynamic_range] not in [nil, "SDR"] &&
-        String.replace(video[:dynamic_range], "_", " "),
-      audio && audio[:channel_layout],
+      video && resolution(video.height),
+      video && video.codec && String.upcase(video.codec),
+      video && dynamic_range_label(video.dynamic_range),
+      audio && audio.channel_layout,
       file_size(file.size_bytes)
     ]
     |> Enum.filter(& &1)
   end
+
+  # SDR gets no badge.
+  defp dynamic_range_label(nil), do: nil
+  defp dynamic_range_label(:sdr), do: nil
+  defp dynamic_range_label(:hdr10), do: "HDR10"
+  defp dynamic_range_label(:hlg), do: "HLG"
+
+  defp dynamic_range_label(dv)
+       when dv in [:dolby_vision, :dolby_vision_hdr10, :dolby_vision_hlg, :dolby_vision_sdr],
+       do: "Dolby Vision"
 
   defp resolution(nil), do: nil
   defp resolution(h) when h >= 2000, do: "4K"
@@ -203,7 +210,27 @@ defmodule ThaliaWeb.MediaHelpers do
   def error_message(:not_implemented), do: "That isn't implemented yet."
   def error_message(:not_found), do: "That doesn't exist (any more)."
   def error_message(:already_scanning), do: "It's being scanned already."
-  def error_message(%Ecto.Changeset{}), do: "Please check the form."
-  def error_message(message) when is_binary(message), do: message
-  def error_message(other), do: "Something went wrong (#{inspect(other)})."
+  def error_message(:built_in), do: "Built-in apps can't be removed."
+  def error_message(:forbidden), do: "You aren't allowed to do that."
+  def error_message(:disabled), do: "This account is switched off."
+  def error_message(:follows_tmdb), do: "This collection follows TMDB, so it can't be edited."
+
+  def error_message(:last_admin),
+    do: "The last working admin can't be removed, demoted or disabled."
+
+  def error_message(:wrong_token), do: "That setup token is wrong."
+  def error_message(:already_set_up), do: "This server is already set up."
+  def error_message(:too_many_attempts), do: "Too many attempts. Wait a while and try again."
+
+  def error_message(%Ecto.Changeset{} = changeset) do
+    changeset
+    |> Ecto.Changeset.traverse_errors(fn {message, opts} ->
+      Enum.reduce(opts, message, fn {key, value}, acc ->
+        String.replace(acc, "%{#{key}}", fn _ -> inspect(value) end)
+      end)
+    end)
+    |> Enum.map_join("; ", fn {field, messages} ->
+      "#{Phoenix.Naming.humanize(field)} #{Enum.join(messages, ", ")}"
+    end)
+  end
 end

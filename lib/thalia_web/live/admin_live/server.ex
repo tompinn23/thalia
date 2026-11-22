@@ -15,21 +15,24 @@ defmodule ThaliaWeb.AdminLive.Server do
       <.admin_section id="server" title="Server">
         <.admin_card id="server-info">
           <h3 class="font-semibold">Primary address</h3>
+
           <p class="mt-1 font-mono text-sm">{@info.url || "Not set"}</p>
+
           <.meta class="mt-1">Apps sign in through this address. {@info.name} {@info.version}</.meta>
         </.admin_card>
-
         <.settings_form id="server-settings" settings={@settings} />
-
         <.admin_card :if={@addresses != []} id="detected-addresses">
           <h3 class="font-semibold">Addresses this machine has</h3>
+
           <.meta>Add the ones your apps can reach.</.meta>
+
           <ul class="mt-3 divide-y divide-line border border-line">
             <li :for={address <- @addresses} class="flex items-center justify-between px-3 py-2">
               <div>
                 <code class="text-sm">{address.url}</code>
-                <span class="ml-2 text-xs text-muted">{address.interface}</span>
+                <span class="ml-2 text-xs text-muted">{address.interface_name}</span>
               </div>
+
               <.button variant="ghost" size="sm" phx-click="add_address" phx-value-url={address.url}>
                 Add
               </.button>

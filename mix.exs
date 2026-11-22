@@ -49,6 +49,9 @@ defmodule Thalia.MixProject do
       {:phoenix_live_reload, "~> 1.2", only: :dev},
       {:phoenix_live_view, "~> 1.2.0"},
       {:lazy_html, ">= 0.1.0", only: :test},
+      # Contract tests: check API responses against priv/openapi.yaml
+      {:ex_json_schema, "~> 0.11"},
+      {:yaml_elixir, "~> 2.12", only: :test},
       {:phoenix_live_dashboard, "~> 0.8.3"},
       {:esbuild, "~> 0.10", runtime: Mix.env() == :dev},
       {:tailwind, "~> 0.5", runtime: Mix.env() == :dev},
@@ -73,7 +76,9 @@ defmodule Thalia.MixProject do
       {:gettext, "~> 1.0"},
       {:jason, "~> 1.2"},
       {:dns_cluster, "~> 0.2.0"},
-      {:bandit, "~> 1.5"}
+      {:bandit, "~> 1.5"},
+      # JWTs and JWKs for the OAuth server (Thalia.OAuth)
+      {:jose, "~> 1.11"}
     ]
   end
 

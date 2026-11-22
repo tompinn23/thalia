@@ -27,3 +27,7 @@ case Accounts.get_user_by_username(username) do
     Repo.update!(Ecto.Changeset.change(user, role: "admin"))
     IO.puts("#{inspect(username)} already exists; made sure it is an admin")
 end
+
+# calliope's iOS and TV apps, with fixed client ids (see Thalia.Apps).
+Thalia.Apps.ensure_built_in_clients()
+IO.puts("Made sure the built-in OAuth clients exist")

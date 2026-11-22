@@ -3,7 +3,7 @@ defmodule ThaliaWeb.MediaHelpersTest do
 
   import ThaliaWeb.MediaHelpers
 
-  alias Thalia.Media.{Item, MediaFile, WatchState}
+  alias Thalia.Media.{Item, MediaFile, MediaStream, WatchState}
 
   describe "paths" do
     test "item_path/1 leads movies and shows to their pages and episodes to the player" do
@@ -85,8 +85,14 @@ defmodule ThaliaWeb.MediaHelpersTest do
       file = %MediaFile{
         size_bytes: 23_900_000_000,
         streams: [
-          %{index: 0, type: :video, codec: "hevc", height: 2160, dynamic_range: "HDR10"},
-          %{index: 1, type: :audio, channel_layout: "5.1", default?: true}
+          %MediaStream{
+            stream_index: 0,
+            type: :video,
+            codec: "hevc",
+            height: 2160,
+            dynamic_range: :hdr10
+          },
+          %MediaStream{stream_index: 1, type: :audio, channel_layout: "5.1", default: true}
         ]
       }
 
@@ -102,7 +108,6 @@ defmodule ThaliaWeb.MediaHelpersTest do
 
     test "error_message/1" do
       assert error_message(:not_implemented) == "That isn't implemented yet."
-      assert error_message("Custom") == "Custom"
     end
   end
 end

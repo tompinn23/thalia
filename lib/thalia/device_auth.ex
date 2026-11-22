@@ -4,21 +4,41 @@ defmodule Thalia.DeviceAuth do
   RFC 8628). The device shows a code; the user types it on `/connect`,
   sees which app is asking for what, and allows or denies it.
 
-  > #### Stubs {: .warning}
-  >
-  > `lookup/2` finds nothing; `decide/3` returns `{:error, :not_implemented}`.
+  The protocol side (making codes, polling) is in `Thalia.OAuth`; this is
+  the person's side.
+
+  Not done yet: counting wrong codes per account (RFC 8628 §5.1). Codes are
+  8 of 20 letters and last 10 minutes, and guessing needs a signed-in
+  account, so it's a nice-to-have rather than urgent.
   """
 
   alias Thalia.Accounts.Scope
-  alias Thalia.Stub
+  alias Thalia.OAuth
 
   @doc """
   What a code is asking for: `{:ok, %{user_code: "BCDF-GHJK", client: "calliope
-  for tvOS", grants: ["Browse your libraries", "Play"]}}`.
+  for tvOS", grants: ["Browse your libraries", "Play"]}}`. Only lists what
+  the user's role would actually grant.
   """
-  @spec lookup(Scope.t(), String.t()) :: {:ok, map()} | {:error, term()}
-  def lookup(%Scope{} = _scope, _user_code), do: Stub.reply({:error, :not_found})
+  @spec lookup(Scope.t(), String.t()) ::
+          {:ok, %{user_code: String.t(), client: String.t(), grants: [String.t()]}}
+          | {:error, :not_found}
+  def lookup(%Scope{user: user}, user_code) do
+    case OAuth.get_pending_device(user_code) do
+      nil ->
+        {:error, :not_found}
 
-  @spec decide(Scope.t(), String.t(), boolean()) :: :ok | {:error, term()}
-  def decide(%Scope{} = _scope, _user_code, _approve?), do: Stub.not_implemented()
+      device ->
+        {:ok,
+         %{
+           user_code: device.user_code,
+           client: device.client.name,
+           grants: OAuth.describe_scopes(device.scopes, user)
+         }}
+    end
+  end
+
+  @spec decide(Scope.t(), String.t(), boolean()) :: :ok | {:error, :not_found | :disabled}
+  def decide(%Scope{user: user}, user_code, approve?),
+    do: OAuth.decide_device(user, user_code, approve?)
 end

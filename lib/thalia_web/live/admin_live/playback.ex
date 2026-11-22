@@ -18,16 +18,23 @@ defmodule ThaliaWeb.AdminLive.Playback do
       <.page_header title="Admin" />
       <.admin_section id="now-playing" title="Now playing">
         <.empty :if={@playing == []} id="nothing-playing">Nobody is watching anything.</.empty>
+
         <.admin_card :for={p <- @playing} id={"playing-#{p.id}"}>
           <div class="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 class="font-semibold">{p.title}</h3>
+            <h3 class="font-semibold">
+              {if p.show_title, do: "#{p.show_title} · #{p.item.title}", else: p.item.title}
+            </h3>
+
             <.tag variant={if p.method == :transcode, do: "accent", else: "plain"}>{p.method}</.tag>
           </div>
-          <.meta>{p.username} · {p.device} · {p.state}</.meta>
+
+          <.meta>{p.username || "##{p.user_id}"} · {p.device || "Unknown device"} · {p.state}</.meta>
+
           <.meta :if={p.reasons != []} class="text-xs">{Enum.join(p.reasons, "; ")}</.meta>
+
           <.progress_bar
-            :if={p.position_ms && p.duration_ms}
-            value={p.position_ms / p.duration_ms}
+            :if={p.position_ms && p.item.duration_ms}
+            value={min(p.position_ms / p.item.duration_ms, 1.0)}
             class="mt-3"
           />
         </.admin_card>
@@ -35,12 +42,14 @@ defmodule ThaliaWeb.AdminLive.Playback do
 
       <.admin_section id="hardware" title="Hardware">
         <.empty :if={!@hardware} id="no-hardware">Not checked yet.</.empty>
+
         <.admin_card :if={@hardware}>
           <.meta>
             ffmpeg {@hardware.ffmpeg_version} · hardware {if @hardware.hardware_enabled,
               do: "on",
               else: "off"} · {@hardware.load.transcodes} of {@hardware.load.max_transcodes} transcodes
           </.meta>
+
           <ul class="mt-3 flex flex-wrap gap-2">
             <li :for={e <- @hardware.encoders}>
               <.tag variant={if e.hardware, do: "accent", else: "plain"}>
@@ -48,6 +57,7 @@ defmodule ThaliaWeb.AdminLive.Playback do
               </.tag>
             </li>
           </ul>
+
           <ul :if={@hardware.notes != []} class="mt-3 list-disc pl-5 text-sm text-muted">
             <li :for={note <- @hardware.notes}>{note}</li>
           </ul>

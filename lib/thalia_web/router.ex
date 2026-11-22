@@ -2,6 +2,7 @@ defmodule ThaliaWeb.Router do
   use ThaliaWeb, :router
 
   import ThaliaWeb.UserAuth
+  import ThaliaWeb.API.Auth, only: [require_api_user: 2, fetch_bearer_scope: 2, require_bearer: 2]
 
   pipeline :browser do
     plug :accepts, ["html"]
@@ -13,14 +14,92 @@ defmodule ThaliaWeb.Router do
     plug :fetch_current_scope_for_user
   end
 
+  # calliope's JSON API (priv/openapi.yaml), for its existing apps. It has its
+  # own pipeline: no HTML layouts, no CSRF form tokens, and its own 401s
+  # instead of redirects to the sign-in page. Apps send an access token
+  # (Authorization: Bearer); the session plugs let the browser's sign-in
+  # work here too. See ThaliaWeb.API.Auth.
   pipeline :api do
     plug :accepts, ["json"]
+    plug :fetch_session
+    plug :fetch_current_scope_for_user
+    plug :fetch_bearer_scope
+    plug :require_api_user
   end
 
-  # Other scopes may use custom stacks.
-  # scope "/api", ThaliaWeb do
-  #   pipe_through :api
-  # end
+  # The endpoints apps call directly (/oauth/token, /device_authorization,
+  # /revoke). No session or CSRF check: they're POSTs from apps, not
+  # browsers, and prove themselves with the request body (a PKCE verifier,
+  # refresh token or device code). Form bodies are parsed by Plug.Parsers in
+  # the endpoint. Answers must never be cached (RFC 6749 §5.1).
+  pipeline :oauth do
+    plug :accepts, ["json"]
+    plug :no_store
+  end
+
+  # Discovery and the public keys: anyone may read them, and clients should
+  # cache them. No :accepts, because clients ask for JWKs as
+  # application/jwk-set+json, which Phoenix doesn't know; the format is set
+  # so render/3 picks the JSON views.
+  pipeline :oauth_public do
+    plug :put_format, "json"
+    plug :cache_for_five_minutes
+  end
+
+  # /oauth/userinfo: an access token, never the cookie.
+  pipeline :bearer do
+    plug :accepts, ["json"]
+    plug :fetch_bearer_scope
+    plug :require_bearer
+  end
+
+  # A function plug takes (conn, opts); put_resp_header/3 doesn't fit that
+  # shape itself, hence these.
+  defp no_store(conn, _opts), do: put_resp_header(conn, "cache-control", "no-store")
+
+  defp cache_for_five_minutes(conn, _opts),
+    do: put_resp_header(conn, "cache-control", "public, max-age=300")
+
+  scope "/api/v1", ThaliaWeb.API do
+    pipe_through :api
+
+    get "/libraries/:libraryId/items", ItemController, :index
+  end
+
+  scope "/", ThaliaWeb.OAuth do
+    pipe_through :oauth_public
+
+    get "/.well-known/openid-configuration", MetadataController, :index
+    get "/.well-known/oauth-authorization-server", MetadataController, :index
+    get "/oauth/jwks", MetadataController, :jwks
+  end
+
+  scope "/oauth", ThaliaWeb.OAuth do
+    pipe_through :oauth
+
+    post "/token", TokenController, :token
+    post "/device_authorization", TokenController, :device_authorization
+    post "/revoke", TokenController, :revoke
+  end
+
+  # Browser pages: the session says who's signed in, but signing in isn't
+  # required here, because /authorize handles that itself (see
+  # ThaliaWeb.OAuth.AuthorizeController).
+  scope "/oauth", ThaliaWeb.OAuth do
+    pipe_through :browser
+
+    get "/authorize", AuthorizeController, :authorize
+    # The consent page's answer. In :browser, so it gets the CSRF check.
+    post "/authorize", AuthorizeController, :consent
+    get "/device", AuthorizeController, :device
+  end
+
+  scope "/oauth", ThaliaWeb.OAuth do
+    pipe_through :bearer
+
+    get "/userinfo", UserinfoController, :show
+    post "/userinfo", UserinfoController, :show
+  end
 
   # Enable LiveDashboard and Swoosh mailbox preview in development
   if Application.compile_env(:thalia, :dev_routes) do

@@ -9,6 +9,8 @@ defmodule Thalia.Accounts.User do
     field :email, :string
     # Never cast from user input: set it in code (see priv/repo/seeds.exs).
     field :role, :string, default: "user"
+    # Set by an admin (Thalia.Users.update_user/3), never cast from sign-up params.
+    field :disabled, :boolean, default: false
     field :password, :string, virtual: true, redact: true
     field :hashed_password, :string, redact: true
     field :confirmed_at, :utc_datetime
@@ -115,7 +117,7 @@ defmodule Thalia.Accounts.User do
   defp validate_password(changeset, opts) do
     changeset
     |> validate_required([:password])
-    |> validate_length(:password, min: 12, max: 72)
+    |> validate_length(:password, min: 10, max: 72)
     |> maybe_hash_password(opts)
   end
 

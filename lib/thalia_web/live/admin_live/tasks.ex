@@ -23,7 +23,6 @@ defmodule ThaliaWeb.AdminLive.Tasks do
           meta={scan_detail(scan)}
           bar={scan_fraction(scan)}
         />
-
         <.task_card
           :if={@tasks.segments.running}
           kind="Intros and credits"
@@ -35,13 +34,13 @@ defmodule ThaliaWeb.AdminLive.Tasks do
             {@tasks.segments.running.current}
           </.meta>
         </.task_card>
+
         <.task_card
           :for={id <- @tasks.segments.queued}
           kind="Intros and credits"
           title={library_name(@tasks, id)}
           meta="Waiting"
         />
-
         <.task_card
           :if={trickplay_busy?(@tasks.trickplay)}
           kind="Trickplay"
@@ -59,6 +58,7 @@ defmodule ThaliaWeb.AdminLive.Tasks do
               Clear queue
             </.button>
           </:action>
+
           <ul :if={@tasks.trickplay.running != []} class="mt-3 space-y-2">
             <li :for={file <- @tasks.trickplay.running} class="text-sm">
               <div class="flex justify-between gap-2">
@@ -68,10 +68,12 @@ defmodule ThaliaWeb.AdminLive.Tasks do
               <.progress_bar value={fraction(file.done, file.total)} class="mt-1" />
             </li>
           </ul>
+
           <ul :if={@waiting != []} class="mt-3 text-sm text-muted">
             <li :for={file <- @waiting}>
               {file.title}<span :if={file.subtitle}> · {file.subtitle}</span>
             </li>
+
             <li :if={@tasks.trickplay.queued > length(@waiting)}>
               and {@tasks.trickplay.queued - length(@waiting)} more
             </li>
@@ -84,7 +86,6 @@ defmodule ThaliaWeb.AdminLive.Tasks do
           title={library_name(@tasks, timer.library_id)}
           meta={"next #{ago(timer.next_scan_at)}"}
         />
-
         <.task_card
           :for={failure <- @tasks.segments.failed}
           kind="Intros and credits failed"
@@ -101,7 +102,6 @@ defmodule ThaliaWeb.AdminLive.Tasks do
           meta={ago(failure.at)}
           error={failure.message}
         />
-
         <.empty :if={idle?(@tasks)} id="tasks-idle">Nothing running.</.empty>
       </.admin_section>
     </Layouts.app>
@@ -125,7 +125,7 @@ defmodule ThaliaWeb.AdminLive.Tasks do
   @impl true
   def handle_event("clear_trickplay", _params, socket) do
     case Tasks.clear_trickplay_queue(socket.assigns.current_scope) do
-      :ok -> {:noreply, load(socket)}
+      {:ok, dropped} -> {:noreply, socket |> put_flash(:info, "Dropped #{dropped}.") |> load()}
       {:error, reason} -> {:noreply, put_flash(socket, :error, error_message(reason))}
     end
   end

@@ -71,11 +71,14 @@ defmodule ThaliaWeb.ItemActions do
   end
 
   defp handle_event("add_to_playlist", %{"id" => id, "list" => list_id}, socket) do
-    result = Lists.add_item(socket.assigns.current_scope, :playlist, list_id, id)
+    result = Lists.add_items(socket.assigns.current_scope, :playlist, list_id, [id])
     {:halt, report(socket, result, "Added to the playlist.")}
   end
 
-  defp handle_event("download", %{"id" => id, "profile" => profile}, socket) do
+  defp handle_event("download", %{"id" => id, "profile" => profile_id}, socket) do
+    # The param is a string ("medium"); find the profile it names rather than
+    # turning user input into an atom.
+    profile = Enum.find(socket.assigns.menu_profiles, &(to_string(&1.id) == profile_id))
     result = Downloads.request_download(socket.assigns.current_scope, id, profile)
     {:halt, report(socket, result, "Making the download. It appears under Account · Downloads.")}
   end

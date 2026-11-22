@@ -1,7 +1,16 @@
 defmodule Thalia.Preferences do
   @moduledoc """
-  Each user's playback preferences: which audio and subtitle languages they
-  want, and when subtitles should show.
+  Each user's playback preferences (the API's `PlaybackPreferences`): which
+  audio and subtitle languages they want, and when subtitles show.
+
+    * `audio_languages`, `subtitle_languages` - most wanted first, at most 8,
+      ISO 639 codes. The API accepts two letters (en) or three (eng) and
+      saves three.
+    * `subtitle_mode`:
+      * `"off"` (the default) - never
+      * `"forced"` - only forced tracks (foreign speech, signs) in the audio's language
+      * `"foreign"` - a full track when the audio isn't in one of your languages, else as forced
+      * `"always"` - a full track in the first subtitle language that has one
 
   > #### Stubs {: .warning}
   >
@@ -9,7 +18,7 @@ defmodule Thalia.Preferences do
   > `{:error, :not_implemented}`.
 
   A natural first thing to implement: an embedded schema or a small
-  `user_preferences` table, then real `get_playback/1` and `save_playback/2`.
+  `user_preferences` table.
   """
 
   alias Thalia.Accounts.Scope
@@ -27,7 +36,6 @@ defmodule Thalia.Preferences do
   def subtitle_modes, do: @subtitle_modes
   def languages, do: @languages
 
-  @typedoc "Languages are ISO 639-2 codes, most wanted first."
   @type playback :: %{
           audio_languages: [String.t()],
           subtitle_languages: [String.t()],
@@ -36,9 +44,10 @@ defmodule Thalia.Preferences do
 
   @spec get_playback(Scope.t()) :: playback()
   def get_playback(%Scope{} = _scope) do
-    Stub.reply(%{audio_languages: [], subtitle_languages: [], subtitle_mode: "foreign"})
+    Stub.reply(%{audio_languages: [], subtitle_languages: [], subtitle_mode: "off"})
   end
 
-  @spec save_playback(Scope.t(), map()) :: {:ok, playback()} | {:error, term()}
+  @spec save_playback(Scope.t(), map()) ::
+          {:ok, playback()} | {:error, :not_implemented | Ecto.Changeset.t()}
   def save_playback(%Scope{} = _scope, _attrs), do: Stub.not_implemented()
 end

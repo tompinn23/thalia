@@ -1,22 +1,25 @@
 defmodule Thalia.Media do
   @moduledoc """
-  Libraries, the items in them, and each user's watch progress. This is what
-  the browsing pages (home, library, movie, show, search, watch) read from.
+  Libraries, the items in them, and each user's watch progress: what the
+  browsing pages (home, library, movie, show, search, watch) read from, and
+  later what the `/api/v1/libraries`, `/items` and `/search` endpoints use.
 
   > #### Stubs {: .warning}
   >
-  > Every function in this module is a stub: it returns empty data, or
-  > `{:error, :not_implemented}` for changes. The pages already handle the
-  > empty cases, so you can implement one function at a time and watch the
-  > matching part of the UI come alive.
+  > Every function here is a stub (see `Thalia.Stub`): reads return empty
+  > data, changes return `{:error, :not_implemented}`. The pages handle the
+  > empty cases, so you can implement one function at a time.
 
-  All functions take the caller's `Thalia.Accounts.Scope` first, so the
-  results can be per user (watch progress, what they may see).
+  Everything takes the caller's `Thalia.Accounts.Scope` first, so results can
+  be per user (watch progress, which libraries they may see).
+
+  Results are domain structs (snake_case, atoms, `DateTime`s). The JSON API
+  renders them in calliope's wire format in `ThaliaWeb.API.*JSON`.
   """
 
   alias Thalia.Accounts.Scope
+  alias Thalia.Media.{Item, Library, MediaFile, Playback, PlaybackRequest}
   alias Thalia.Stub
-  alias Thalia.Media.{Item, Library, MediaFile}
 
   @typedoc "A movie or episode, with the season and show an episode belongs to."
   @type watch_entry :: %{item: Item.t(), season: Item.t() | nil, show: Item.t() | nil}
@@ -34,13 +37,20 @@ defmodule Thalia.Media do
           library_name: String.t() | nil
         }
 
+  @typedoc "The home page. Built from several API calls; it isn't an API schema itself."
   @type dashboard :: %{
           hero: [hero_slide()],
           rows: [library_row()],
           continue_watching: [watch_entry()]
         }
 
-  @type item_page :: %{items: [Item.t()], total: non_neg_integer()}
+  @typedoc "A page of items: the API's `ItemPage`. `total` counts every match, not just this page."
+  @type item_page :: %{
+          items: [Item.t()],
+          total: non_neg_integer(),
+          limit: pos_integer(),
+          offset: non_neg_integer()
+        }
 
   @typedoc "Everything the movie and watch pages need."
   @type watch_info :: %{
@@ -52,7 +62,8 @@ defmodule Thalia.Media do
 
   @typedoc """
   A show page. `seasons` lists numbered seasons in order then specials;
-  `season` is the one on screen; `up_next` is what the big Play button plays.
+  `season` is the one on screen; `up_next` is what the big Play button plays
+  (the API's `ItemDetail.nextUp`).
   """
   @type show_page :: %{
           show: Item.t(),
@@ -60,21 +71,6 @@ defmodule Thalia.Media do
           season: Item.t() | nil,
           episodes: [Item.t()],
           up_next: %{episode: Item.t(), season: Item.t()} | nil
-        }
-
-  @typedoc """
-  How the browser should play an item, decided from what the device can play.
-
-    * `:direct` - `url` is the file itself
-    * `:remux` / `:transcode` - `url` is an HLS master playlist (`.m3u8`)
-    * `:unplayable` - `reasons` says why
-  """
-  @type playback :: %{
-          method: :direct | :remux | :transcode | :unplayable,
-          url: String.t() | nil,
-          start_ms: non_neg_integer(),
-          subtitle_url: String.t() | nil,
-          reasons: [String.t()]
         }
 
   ## Libraries
@@ -88,23 +84,27 @@ defmodule Thalia.Media do
   def get_library(%Scope{} = _scope, _library_id), do: Stub.reply(nil)
 
   @doc """
-  A page of a library's shows and movies, by title.
+  A page of a library's top-level items (shows and movies), filtered and
+  sorted before paging.
 
   ## Options
 
     * `:offset` - how many to skip (default 0)
-    * `:limit` - page size (default 60)
+    * `:limit` - page size, 1..500 (default 100)
+    * `:sort` - `:title` (default), `:title_desc`, `:recent`, `:year_desc`
+    * `:watch` - `:all` (default), `:watched`, `:unwatched`; a show is watched
+      only when all its episodes are
+    * `:genre` - an exact genre name, ignoring case
+    * `:year` - a release year
   """
   @spec list_library_items(Scope.t(), integer(), keyword()) :: item_page()
-  def list_library_items(%Scope{} = _scope, _library_id, _opts \\ []) do
-    Stub.reply(%{items: [], total: 0})
+  def list_library_items(%Scope{} = _scope, _library_id, opts \\ []) do
+    Stub.reply(empty_page(opts))
   end
 
   ## Home
 
-  @doc """
-  The home page: what's being watched, and each library's newest additions.
-  """
+  @doc "The home page: what's being watched, and each library's newest additions."
   @spec dashboard(Scope.t()) :: dashboard()
   def dashboard(%Scope{} = _scope) do
     Stub.reply(%{hero: [], rows: [], continue_watching: []})
@@ -133,42 +133,58 @@ defmodule Thalia.Media do
   def next_episode(%Scope{} = _scope, %Item{} = _item), do: Stub.reply(nil)
 
   @doc """
-  Shows and movies whose title contains `query`.
+  Shows and movies in any library whose title contains `query`.
 
   ## Options
 
-    * `:limit` - at most this many (default 120)
+    * `:limit` - at most this many (default 100)
+    * `:offset` - how many to skip (default 0)
   """
   @spec search(Scope.t(), String.t(), keyword()) :: item_page()
-  def search(%Scope{} = _scope, _query, _opts \\ []), do: Stub.reply(%{items: [], total: 0})
+  def search(%Scope{} = _scope, _query, opts \\ []), do: Stub.reply(empty_page(opts))
 
   ## Watch progress
 
   @doc """
-  Marks an item, and for shows and seasons every episode in it, as watched
-  (`true`) or not (`false`).
+  Marks a movie or episode played (`true`) or forgets it was ever played
+  (`false`). For a show or season, every episode in it. Returns the item with
+  its new watch state.
   """
-  @spec set_watched(Scope.t(), integer(), boolean()) :: :ok | {:error, term()}
+  @spec set_watched(Scope.t(), integer(), boolean()) ::
+          {:ok, Item.t()} | {:error, :not_implemented | :not_found}
   def set_watched(%Scope{} = _scope, _item_id, _watched?), do: Stub.not_implemented()
 
   @doc """
-  Records how far the user got. The player calls this every few seconds
-  while playing, and when it pauses or stops.
+  Records where the player is. Players send this every 10-30 seconds while
+  playing, and on pause and stop. Under a minute counts as not started; past
+  90% of the duration counts as finished (sets `played`, counts one play).
+  Returns the item with its new watch state.
   """
-  @spec report_progress(Scope.t(), integer(), non_neg_integer(), :playing | :paused | :stopped) ::
-          :ok
-  def report_progress(%Scope{} = _scope, _item_id, _position_ms, _state), do: :ok
+  @spec report_progress(Scope.t(), integer(), non_neg_integer()) ::
+          {:ok, Item.t()} | {:error, :not_implemented | :not_found}
+  def report_progress(%Scope{} = _scope, _item_id, _position_ms), do: Stub.not_implemented()
 
   ## Playback
 
   @doc """
-  Decides how an item plays on the requesting device.
+  Decides how to play a movie or episode on the requesting device: picks the
+  file and tracks, then the cheapest delivery (direct play, remux, or
+  transcode). See `Thalia.Media.PlaybackRequest` and `Thalia.Media.Playback`.
 
-  `device` is what the browser reported it can play, from the player hook:
-
-      %{"video" => ["h264", "hevc"], "audio" => ["aac", "opus"],
-        "containers" => ["mp4", "webm"], "hls" => true}
+  An item nothing can play on this device is `{:ok, %Playback{method: :unplayable}}`,
+  not an error: `reasons` says why.
   """
-  @spec start_playback(Scope.t(), integer(), map()) :: {:ok, playback()} | {:error, term()}
-  def start_playback(%Scope{} = _scope, _item_id, _device), do: Stub.not_implemented()
+  @spec start_playback(Scope.t(), integer(), PlaybackRequest.t()) ::
+          {:ok, Playback.t()} | {:error, :not_implemented | :not_found | Ecto.Changeset.t()}
+  def start_playback(%Scope{} = _scope, _item_id, %PlaybackRequest{} = _request),
+    do: Stub.not_implemented()
+
+  defp empty_page(opts) do
+    %{
+      items: [],
+      total: 0,
+      limit: Keyword.get(opts, :limit, 100),
+      offset: Keyword.get(opts, :offset, 0)
+    }
+  end
 end

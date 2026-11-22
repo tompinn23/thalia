@@ -9,6 +9,8 @@ defmodule Thalia.Repo.Migrations.CreateUsersAuthTables do
       add :hashed_password, :string
       # "user" or "admin". Admins see the /admin pages.
       add :role, :string, null: false, default: "user"
+      # Switched off by an admin: can't sign in.
+      add :disabled, :boolean, null: false, default: false
       add :confirmed_at, :utc_datetime
 
       timestamps(type: :utc_datetime)

@@ -26,10 +26,12 @@ defmodule ThaliaWeb.AdminComponents do
     <section id={@id} class="mx-auto mb-12 max-w-4xl px-[clamp(16px,4vw,48px)]">
       <header class="mb-4 flex flex-wrap items-center justify-between gap-3">
         <h2 class="font-display text-xl">{@title}</h2>
+
         <div :if={@actions != []} class="flex flex-wrap items-center gap-2">
           {render_slot(@actions)}
         </div>
       </header>
+
       <div class="space-y-4">{render_slot(@inner_block)}</div>
     </section>
     """
@@ -115,18 +117,16 @@ defmodule ThaliaWeb.AdminComponents do
       <header class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span class="text-xs font-semibold uppercase tracking-wide text-accent">{@kind}</span>
         <h3 class="font-semibold">{@title}</h3>
-        <span :if={@meta} class="ml-auto text-sm text-muted">{@meta}</span>
-        {render_slot(@action)}
+        <span :if={@meta} class="ml-auto text-sm text-muted">{@meta}</span> {render_slot(@action)}
       </header>
-      <.progress_bar :if={@bar != false} value={@bar} class="mt-3" />
-      {render_slot(@inner_block)}
+      <.progress_bar :if={@bar != false} value={@bar} class="mt-3" /> {render_slot(@inner_block)}
       <p :if={@error} class="mt-2 text-sm text-danger">{@error}</p>
     </article>
     """
   end
 
   @doc """
-  Edits a list of `Thalia.Server` settings in one form. Submits
+  Edits a list of `Thalia.Server.Setting`s in one form. Submits
   `"save_settings"` with `%{"settings" => %{key => value}}`.
   """
   attr :id, :string, required: true
@@ -135,6 +135,7 @@ defmodule ThaliaWeb.AdminComponents do
   def settings_form(assigns) do
     ~H"""
     <.empty :if={@settings == []} id={"#{@id}-empty"}>No settings to show yet.</.empty>
+
     <.form
       :if={@settings != []}
       for={%{}}
@@ -148,28 +149,33 @@ defmodule ThaliaWeb.AdminComponents do
         |> Enum.filter(& &1.pending_restart)
         |> Enum.map_join(", ", & &1.label)}.
       </p>
+
       <div :for={s <- @settings} class="mb-2">
         <.input
-          :if={s.type == :boolean}
+          :if={s.type == :bool}
           type="checkbox"
           name={"settings[#{s.key}]"}
           id={"setting-#{s.key}"}
           label={s.label}
-          value={s.value || s.default}
-          disabled={s.locked}
+          value={s.value || s.default_value}
+          disabled={s.source == :locked}
         />
         <.input
-          :if={s.type != :boolean}
-          type={if s.type == :integer, do: "number", else: "text"}
+          :if={s.type != :bool}
+          type={if s.type == :int, do: "number", else: "text"}
           name={"settings[#{s.key}]"}
           id={"setting-#{s.key}"}
           label={s.label}
           value={s.value}
-          placeholder={s.default}
-          disabled={s.locked}
+          placeholder={s.default_value}
+          min={s.min}
+          max={s.max}
+          disabled={s.source == :locked}
         />
         <p class="-mt-2 mb-3 text-xs text-muted">
-          {s.help}{if s.locked, do: " Set by the server's environment."}
+          {s.help}{if s.type == :origins, do: " Comma separated."}{if s.restart,
+            do: " Takes effect after a restart."}{if s.source == :locked,
+            do: " Set when the server started; can't be changed here."}
         </p>
       </div>
       <.button variant="primary" phx-disable-with="Saving…">Save</.button>
