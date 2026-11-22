@@ -1,0 +1,114 @@
+/* See the Tailwind configuration guide for advanced usage
+   https://tailwindcss.com/docs/configuration */
+
+@import "tailwindcss" source(none);
+@import "phoenix-colocated/thalia/colocated.css";
+@source "../css";
+@source "../js";
+@source "../../lib/thalia_web";
+/* Required for Tailwind to automatically pick up changes in colocated CSS files in dev */
+@source "../../_build/dev/phoenix-colocated/thalia/*/";
+
+/* A Tailwind plugin that makes "hero-#{ICON}" classes available.
+   The heroicons installation itself is managed by your mix.exs */
+@plugin "../vendor/heroicons";
+
+/* ---------------------------------------------------------------- fonts
+   Copied from @fontsource into priv/static/fonts (latin subset only). */
+
+@font-face {
+  font-family: "IBM Plex Sans Condensed";
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/ibm-plex-sans-condensed-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Sans Condensed";
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/ibm-plex-sans-condensed-latin-500-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Sans Condensed";
+  font-weight: 600;
+  font-display: swap;
+  src: url("/fonts/ibm-plex-sans-condensed-latin-600-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Sans Condensed";
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/ibm-plex-sans-condensed-latin-700-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Russo One";
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/russo-one-latin-400-normal.woff2") format("woff2");
+}
+
+/* ---------------------------------------------------------------- tokens
+   calliope's palette. Each becomes a Tailwind colour: bg-surface, text-muted,
+   border-line, bg-accent, text-accent-ink ... */
+
+@theme {
+  --color-bg: #0e0c11;
+  --color-surface: #151218;
+  --color-surface-2: #1e1a23;
+  --color-line: #332c3b;
+  --color-ink: #f1eff2;
+  --color-muted: #a09ca5;
+  --color-accent: #b86aa5;
+  --color-accent-ink: #1f0719;
+  --color-danger: #e8826f;
+
+  --font-sans: "IBM Plex Sans Condensed", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Russo One", "IBM Plex Sans Condensed", system-ui, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
+
+  --animate-countdown: countdown var(--hero-rotate, 9s) linear forwards;
+
+  @keyframes countdown {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
+}
+
+/* Add variants based on LiveView classes */
+@custom-variant phx-click-loading (.phx-click-loading&, .phx-click-loading &);
+@custom-variant phx-submit-loading (.phx-submit-loading&, .phx-submit-loading &);
+@custom-variant phx-change-loading (.phx-change-loading&, .phx-change-loading &);
+
+/* The sidebar's collapsed state lives on <html data-sidebar="collapsed">, so it survives live navigation. */
+@custom-variant collapsed (&:where([data-sidebar=collapsed], [data-sidebar=collapsed] *));
+
+/* Make LiveView wrapper divs transparent for layout */
+[data-phx-session], [data-phx-teleported-src] { display: contents }
+
+/* ---------------------------------------------------------------- base */
+
+html {
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line) transparent;
+}
+
+body {
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-weight: 500;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Horizontal scrollers (media rows) hide their scrollbar until hovered. */
+.scroller {
+  scrollbar-width: none;
+}
+.scroller:hover {
+  scrollbar-width: thin;
+}
