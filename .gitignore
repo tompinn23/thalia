@@ -39,3 +39,9 @@ npm-debug.log
 *.db
 *.db-*
 
+
+# FFmpeg build output (native/ffmpeg/build-ffmpeg.sh)
+/native/ffmpeg/build/
+
+# The probe NIF and the FFmpeg libraries next to it (Makefile)
+/priv/native/

@@ -14,6 +14,8 @@ defmodule Thalia.Application do
        repos: Application.fetch_env!(:thalia, :ecto_repos), skip: skip_migrations?()},
       {DNSCluster, query: Application.get_env(:thalia, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Thalia.PubSub},
+      # Probes media files in a separate VM, so an FFmpeg crash can't take this one down.
+      {Thalia.Probe.Worker, name: Thalia.Probe.Worker},
       # Start a worker by calling: Thalia.Worker.start_link(arg)
       # {Thalia.Worker, arg},
       # Start to serve requests, typically the last entry

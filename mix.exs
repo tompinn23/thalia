@@ -10,7 +10,11 @@ defmodule Thalia.MixProject do
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
       deps: deps(),
-      compilers: [:phoenix_live_view] ++ Mix.compilers(),
+      compilers: [:phoenix_live_view, :elixir_make] ++ Mix.compilers(),
+      # The probe NIF: see Makefile. On Windows, mingw-w64's make (on PATH) rather than nmake.
+      make_executable: if(match?({:win32, _}, :os.type()), do: "mingw32-make", else: "make"),
+      make_makefile: "Makefile",
+      make_clean: ["clean"],
       listeners: [Phoenix.CodeReloader]
     ]
   end
@@ -41,6 +45,7 @@ defmodule Thalia.MixProject do
   defp deps do
     [
       {:pbkdf2_elixir, "~> 2.0"},
+      {:elixir_make, "~> 0.10", runtime: false},
       {:phoenix, "~> 1.8.17"},
       {:phoenix_ecto, "~> 4.5"},
       {:ecto_sql, "~> 3.13"},

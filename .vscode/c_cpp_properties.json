@@ -1,0 +1,16 @@
+{
+  "configurations": [
+    {
+      "name": "Windows (mingw)",
+      "compilerPath": "E:/code/mingw64/bin/gcc.exe",
+      "intelliSenseMode": "windows-gcc-x64",
+      "cStandard": "c11",
+      "includePath": [
+        "${workspaceFolder}/c_src",
+        "${env:USERPROFILE}/scoop/apps/erlang/current/usr/include",
+        "${workspaceFolder}/native/ffmpeg/build/dist/windows-x86_64/include"
+      ]
+    }
+  ],
+  "version": 4
+}
