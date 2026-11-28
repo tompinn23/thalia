@@ -1,0 +1,28 @@
+defmodule Thalia.Probe.NIF do
+  @moduledoc """
+  The probe NIF (c_src/thalia_probe.c), built by the Makefile into `priv/native` next to the
+  FFmpeg libraries it links against. Use `Thalia.Probe`; this is FFmpeg's raw view.
+
+  The path is loaded in its native form (backslashes on Windows) so Windows looks for the
+  FFmpeg DLLs in the NIF's own directory.
+  """
+  @on_load :load_nif
+
+  def load_nif do
+    :code.priv_dir(:thalia)
+    |> :filename.join(~c"native/thalia_probe")
+    |> :filename.nativename()
+    |> :erlang.load_nif(0)
+  end
+
+  @doc "libavcodec's version, packed as `major <<< 16 ||| minor <<< 8 ||| micro`."
+  def avcodec_version, do: :erlang.nif_error(:not_loaded)
+
+  @doc """
+  Opens `path` and returns FFmpeg's fields as they are: `{:ok, %{format: map, streams: [map],
+  chapters: [map]}}` or `{:error, {:open_failed | :no_stream_info, message}}`. Raises
+  `ArgumentError` for a path that isn't a binary, is 4096 bytes or longer, or contains a NUL.
+  Runs on a dirty IO scheduler.
+  """
+  def probe(_path), do: :erlang.nif_error(:not_loaded)
+end

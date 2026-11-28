@@ -1,0 +1,136 @@
+defmodule Thalia.Probe.Worker do
+  @moduledoc """
+  A pool of second Erlang VMs (`:peer`s, each a separate OS process) that run
+  `Thalia.Probe.NIF.probe/1`, so a crash inside FFmpeg kills a peer instead of the app's VM.
+
+  Each peer talks to the pool over its stdin/stdout (`connection: :standard_io`) and has no node
+  name, so there is no Erlang distribution: no epmd, cookie or port.
+
+  Built on `NimblePool`. A caller checks a peer out and makes the `:peer.call/5` in its own
+  process, so up to `:pool_size` probes (default: one per scheduler) run at once and the rest
+  wait for a free peer. Peers are started lazily, on first use.
+
+  When a probe fails, its peer is removed from the pool and replaced on demand, and the caller
+  gets:
+
+    * `{:error, :probe_crashed}` - the peer died during the call. A segfault and any other
+      exit look the same from here (the call exits with `:normal`).
+    * `{:error, :probe_timeout}` - no answer within the timeout. The NIF would keep a dirty IO
+      thread busy, so the peer is stopped rather than left running.
+
+  A peer that dies while idle is dropped from the pool and replaced the same way.
+  """
+  @behaviour NimblePool
+
+  require Logger
+
+  @timeout :timer.seconds(30)
+
+  @doc """
+  Child spec options: `:name` (required) and `:pool_size`.
+  """
+  def child_spec(opts) do
+    %{id: Keyword.get(opts, :name, __MODULE__), start: {__MODULE__, :start_link, [opts]}}
+  end
+
+  def start_link(opts) do
+    {pool_size, opts} = Keyword.pop(opts, :pool_size, System.schedulers_online())
+
+    NimblePool.start_link(
+      [worker: {__MODULE__, :ok}, pool_size: pool_size, lazy: true, worker_idle_timeout: 5_000] ++
+        opts
+    )
+  end
+
+  @doc "FFmpeg's raw view of `path`, as `Thalia.Probe.NIF.probe/1` returns it, or why it failed."
+  @spec probe(NimblePool.pool(), String.t()) ::
+          {:ok, map()}
+          | {:error, {:open_failed | :no_stream_info, String.t()}}
+          | {:error, :probe_crashed | :probe_timeout}
+  def probe(pool, path) when is_binary(path) do
+    # No limit on waiting for a free peer: every probe holding one is bounded by @timeout.
+    NimblePool.checkout!(pool, :probe, fn _from, peer -> run(peer, path) end, :infinity)
+  end
+
+  # Returns {result, client_state}; the client state tells handle_checkin/4 whether to keep the peer.
+  defp run(peer, path) do
+    {:peer.call(peer, Thalia.Probe.NIF, :probe, [path], @timeout), :ok}
+  catch
+    :exit, {:normal, _call} ->
+      Logger.warning("Probe peer died probing #{inspect(path)}, starting a new one")
+      {{:error, :probe_crashed}, {:remove, :probe_crashed}}
+
+    :exit, {:timeout, _call} ->
+      Logger.warning("Probe of #{inspect(path)} took over #{@timeout} ms, stopping its peer")
+      {{:error, :probe_timeout}, {:remove, :probe_timeout}}
+  end
+
+  @impl NimblePool
+  def init_pool(:ok), do: {:ok, :ok}
+
+  # The peer is linked to the pool: its exit arrives as a message (NimblePool traps exits).
+  # The peer gets this VM's code path, so Thalia.Probe.NIF and its @on_load work there too.
+  @impl NimblePool
+  def init_worker(:ok = pool_state) do
+    {:ok, peer, _node} =
+      :peer.start_link(%{
+        exec: :code.root_dir() |> Path.join("bin/erl.exe") |> String.to_charlist(),
+        connection: :standard_io,
+        args:
+          [
+            ~c"+S",
+            ~c"1",
+            ~c"+SDcpu",
+            ~c"1",
+            ~c"+SDio",
+            ~c"1",
+            ~c"+sbwt",
+            ~c"none",
+            ~c"+sbwtdcpu",
+            ~c"none",
+            ~c"+sbwtdio",
+            ~c"none"
+          ] ++
+            Enum.flat_map(:code.get_path(), &[~c"-pa", &1])
+      })
+
+    {:ok, peer, pool_state}
+  end
+
+  @impl NimblePool
+  def handle_checkout(:probe, _from, peer, pool_state) do
+    {:ok, peer, peer, pool_state}
+  end
+
+  @impl NimblePool
+  def handle_checkin(:ok, _from, peer, pool_state), do: {:ok, peer, pool_state}
+
+  def handle_checkin({:remove, reason}, _from, _peer, pool_state),
+    do: {:remove, reason, pool_state}
+
+  @impl NimblePool
+  def handle_info({:EXIT, peer, reason}, peer) do
+    Logger.warning("Idle probe peer exited: #{inspect(reason)}")
+    {:remove, {:peer_exited, reason}}
+  end
+
+  def handle_info(_message, peer), do: {:ok, peer}
+
+  @impl NimblePool
+  def handle_ping(_peer, _pool_state), do: {:remove, :idle}
+
+  @impl NimblePool
+  def terminate_worker(_reason, peer, pool_state) do
+    # Unlink first, so the exit of a peer being stopped isn't taken for a crash.
+    Process.unlink(peer)
+
+    try do
+      :peer.stop(peer)
+    catch
+      # Already dead.
+      :exit, _reason -> :ok
+    end
+
+    {:ok, pool_state}
+  end
+end

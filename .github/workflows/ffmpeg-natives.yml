@@ -1,0 +1,43 @@
+name: ffmpeg-natives
+
+# Builds FFmpeg from source (version pinned in native/ffmpeg/ffmpeg.properties) for linux/windows x64
+# and macOS arm64, and uploads each platform's dist/ as an artifact.
+
+on:
+  push:
+    paths:
+      - "native/ffmpeg/**"
+      - ".github/workflows/ffmpeg-natives.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            os: ubuntu-24.04
+          - platform: windows-x86_64
+            os: ubuntu-24.04
+          - platform: macos-aarch64
+            os: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        with:
+          path: native/ffmpeg/build/downloads
+          key: ffmpeg-sources-${{ hashFiles('native/ffmpeg/ffmpeg.properties') }}
+      # Same entry point as a local build; the image per platform is in
+      # native/ffmpeg/ci/images.properties (macOS builds on the runner itself).
+      - run: bash native/ffmpeg/build-in-docker.sh ${{ matrix.platform }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.platform }}
+          path: native/ffmpeg/build/dist/${{ matrix.platform }}
+          if-no-files-found: error

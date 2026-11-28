@@ -1,0 +1,61 @@
+defmodule Thalia.Accounts.Scope do
+  @moduledoc """
+  Defines the scope of the caller to be used throughout the app.
+
+  The `Thalia.Accounts.Scope` allows public interfaces to receive
+  information about the caller, such as if the call is initiated from an
+  end-user, and if so, which user. Additionally, such a scope can carry fields
+  such as "super user" or other privileges for use in authorization checks,
+  or to ensure specific code paths can only be accessed for a given scope.
+
+  It is useful for logging as well as for scoping pubsub subscriptions and
+  broadcasts when a caller subscribes to an interface or performs a particular
+  action.
+
+  Feel free to extend the fields on this struct to fit the needs of
+  growing application requirements.
+  """
+
+  alias Thalia.Accounts.User
+
+  @typedoc """
+  `scopes` and `client_id` are set when the caller used an OAuth access
+  token: what that token grants, and which app it was issued to. They're nil
+  for the browser session, which may do whatever the user's role allows.
+  """
+  @type t :: %__MODULE__{
+          user: User.t() | nil,
+          scopes: [String.t()] | nil,
+          client_id: String.t() | nil
+        }
+
+  defstruct user: nil, scopes: nil, client_id: nil
+
+  @doc """
+  Creates a scope for the given user.
+
+  Returns nil if no user is given.
+  """
+  def for_user(%User{} = user) do
+    %__MODULE__{user: user}
+  end
+
+  def for_user(nil), do: nil
+
+  @doc "A scope for a request made with an access token."
+  def for_token(%User{} = user, scopes, client_id) when is_list(scopes) do
+    %__MODULE__{user: user, scopes: scopes, client_id: client_id}
+  end
+
+  @doc """
+  Whether the caller may use `oauth_scope` (like "library:read"): a browser
+  session always may (the role is checked elsewhere), a token only if it
+  was granted it.
+  """
+  def allows?(%__MODULE__{scopes: nil}, _oauth_scope), do: true
+  def allows?(%__MODULE__{scopes: scopes}, oauth_scope), do: oauth_scope in scopes
+
+  @doc "Whether the caller may do admin things: an admin, and for a token, the admin scope."
+  def admin?(%__MODULE__{user: %User{role: "admin"}} = scope), do: allows?(scope, "admin")
+  def admin?(_scope), do: false
+end
