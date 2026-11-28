@@ -1,12 +1,14 @@
 defmodule ThaliaWeb.BrowseLiveTest do
   @moduledoc """
-  The browsing pages, against the stub backend: they render their empty and
-  not-found states. When you implement Thalia.Media, add tests here that
-  check real content shows up.
+  The browsing pages: their empty and not-found states, and a scanned library's
+  items showing up on them.
   """
   use ThaliaWeb.ConnCase
 
   import Phoenix.LiveViewTest
+  import Thalia.MediaFixtures
+
+  alias Thalia.Media.Item
 
   setup :register_and_log_in_user
 
@@ -42,6 +44,32 @@ defmodule ThaliaWeb.BrowseLiveTest do
       {:ok, view, _html} = live(conn, path)
       assert has_element?(view, id), "expected #{id} on #{path}"
     end
+  end
+
+  test "a scanned library shows on home, library, show and watch pages", %{conn: conn} do
+    library =
+      library_fixture(:shows, "E:/TV", [
+        "Firefly/Season 01/Firefly - S01E01 - Serenity.mkv",
+        "Firefly/Season 01/Firefly - S01E02 - The Train Job.mkv"
+      ])
+
+    show = Thalia.Repo.get_by!(Item, type: :show)
+    first = Thalia.Repo.get_by!(Item, type: :episode, episode_number: 1)
+    second = Thalia.Repo.get_by!(Item, type: :episode, episode_number: 2)
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, "#library-row-#{library.id}")
+
+    {:ok, view, _html} = live(conn, ~p"/libraries/#{library.id}")
+    assert has_element?(view, "#library-items a[href='/shows/#{show.id}']")
+
+    {:ok, view, _html} = live(conn, ~p"/shows/#{show.id}")
+    assert has_element?(view, "#play-next")
+    assert has_element?(view, "#episode-#{first.id}")
+    assert has_element?(view, "#episode-#{second.id}")
+
+    {:ok, view, _html} = live(conn, ~p"/watch/#{first.id}")
+    assert has_element?(view, "#next-episode[href='/watch/#{second.id}']")
   end
 
   describe "search" do

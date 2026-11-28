@@ -120,12 +120,24 @@ defmodule Thalia.Libraries do
   as a whole: `%{scan_interval_minutes: nil | 5..525600, auto_trickplay: boolean}`.
   """
   @spec update_automation(Scope.t(), integer(), map()) ::
-          {:ok, Library.t()} | {:error, :not_implemented | :not_found | Ecto.Changeset.t()}
-  def update_automation(%Scope{} = _scope, _library_id, _attrs), do: Stub.not_implemented()
+          {:ok, Library.t()} | {:error, :not_found | Ecto.Changeset.t()}
+  def update_automation(%Scope{} = _scope, library_id, attrs) do
+    with {:ok, library} <- fetch_library(library_id) do
+      library |> Library.automation_changeset(attrs) |> Repo.update()
+    end
+  end
 
-  @spec update_naming(Scope.t(), integer(), Library.naming()) ::
-          {:ok, Library.t()} | {:error, :not_implemented | :not_found | Ecto.Changeset.t()}
-  def update_naming(%Scope{} = _scope, _library_id, _naming), do: Stub.not_implemented()
+  @doc """
+  Replaces the naming templates (nil for none). Each must compile and capture what its
+  folder or file names (see `Thalia.Media.LibraryNaming`). The next scan uses them.
+  """
+  @spec update_naming(Scope.t(), integer(), Library.naming() | nil) ::
+          {:ok, Library.t()} | {:error, :not_found | Ecto.Changeset.t()}
+  def update_naming(%Scope{} = _scope, library_id, naming) do
+    with {:ok, library} <- fetch_library(library_id) do
+      library |> Library.naming_changeset(naming) |> Repo.update()
+    end
+  end
 
   @doc "Queues a scan. `{:error, :already_scanning}` when one is queued or running."
   @spec start_scan(Scope.t(), integer()) ::

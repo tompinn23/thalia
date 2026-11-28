@@ -24,7 +24,7 @@ defmodule ThaliaWeb.AccountLive.Devices do
             <div>
               <p class="font-semibold">{device.device || "Unknown device"}</p>
               <.meta>
-                {device.client} · signed in {ago(device.signed_in_at)} · last used {ago(
+                {device.client_name} · signed in {ago(device.signed_in_at)} · last used {ago(
                   device.last_used_at
                 )}
               </.meta>

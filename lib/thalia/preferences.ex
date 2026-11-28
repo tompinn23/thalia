@@ -12,17 +12,13 @@ defmodule Thalia.Preferences do
       * `"foreign"` - a full track when the audio isn't in one of your languages, else as forced
       * `"always"` - a full track in the first subtitle language that has one
 
-  > #### Stubs {: .warning}
-  >
-  > `get_playback/1` returns the defaults; `save_playback/2` returns
-  > `{:error, :not_implemented}`.
-
-  A natural first thing to implement: an embedded schema or a small
-  `user_preferences` table.
+  Stored in `user_preferences` (see `Thalia.Preferences.Playback`). Codes are saved as
+  three letters; two-letter codes aren't converted yet, and are refused.
   """
 
   alias Thalia.Accounts.Scope
-  alias Thalia.Stub
+  alias Thalia.Preferences.Playback
+  alias Thalia.Repo
 
   @subtitle_modes [
     {"Never", "off"},
@@ -42,12 +38,28 @@ defmodule Thalia.Preferences do
           subtitle_mode: String.t()
         }
 
+  @doc "The user's preferences; the defaults (no languages, subtitles off) until they save some."
   @spec get_playback(Scope.t()) :: playback()
-  def get_playback(%Scope{} = _scope) do
-    Stub.reply(%{audio_languages: [], subtitle_languages: [], subtitle_mode: "off"})
+  def get_playback(%Scope{} = scope), do: scope |> stored() |> to_playback()
+
+  @doc "Replaces the user's preferences with `attrs` (string or atom keys)."
+  @spec save_playback(Scope.t(), map()) :: {:ok, playback()} | {:error, Ecto.Changeset.t()}
+  def save_playback(%Scope{} = scope, attrs) do
+    scope
+    |> stored()
+    |> Playback.changeset(attrs)
+    |> Repo.insert_or_update()
+    |> case do
+      {:ok, prefs} -> {:ok, to_playback(prefs)}
+      error -> error
+    end
   end
 
-  @spec save_playback(Scope.t(), map()) ::
-          {:ok, playback()} | {:error, :not_implemented | Ecto.Changeset.t()}
-  def save_playback(%Scope{} = _scope, _attrs), do: Stub.not_implemented()
+  @spec stored(Scope.t()) :: Playback.t()
+  defp stored(scope),
+    do: Repo.get(Playback, scope.user.id) || %Playback{user_id: scope.user.id}
+
+  @spec to_playback(Playback.t()) :: playback()
+  defp to_playback(prefs),
+    do: Map.take(prefs, [:audio_languages, :subtitle_languages, :subtitle_mode])
 end

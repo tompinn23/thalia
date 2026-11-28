@@ -32,7 +32,8 @@ defmodule ThaliaWeb.API.ItemControllerTest do
           type: :show,
           title: title,
           sort_title: Thalia.Scanner.SortTitles.of(title),
-          year: year
+          year: year,
+          content_updated_at: DateTime.utc_now(:second)
         })
       end
 

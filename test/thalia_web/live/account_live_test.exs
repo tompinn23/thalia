@@ -15,10 +15,18 @@ defmodule ThaliaWeb.AccountLiveTest do
     refute has_element?(view, ~s(#sidebar a[href="/admin"]))
   end
 
-  test "saving playback preferences reports the stub", %{conn: conn} do
+  test "saving playback preferences keeps them", %{conn: conn, scope: scope} do
     {:ok, view, _html} = live(conn, ~p"/account/playback")
-    html = view |> form("#playback-form") |> render_submit()
-    assert html =~ "isn&#39;t implemented yet"
+
+    view
+    |> form("#playback-form", prefs: %{subtitle_mode: "always"})
+    |> render_submit(%{prefs: %{audio_languages: ["jpn", ""], subtitle_languages: ["eng"]}})
+
+    assert Thalia.Preferences.get_playback(scope) == %{
+             audio_languages: ["jpn"],
+             subtitle_languages: ["eng"],
+             subtitle_mode: "always"
+           }
   end
 
   test "devices and downloads are empty", %{conn: conn} do

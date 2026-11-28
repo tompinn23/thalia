@@ -65,4 +65,22 @@ defmodule Thalia.Media.Library do
     |> cast_embed(:naming)
     |> cast_assoc(:roots, required: true)
   end
+
+  @doc "Timed scans and automatic trickplay, replaced as a whole."
+  def automation_changeset(library, attrs) do
+    library
+    |> cast(attrs, [:scan_interval_minutes, :auto_trickplay], empty_values: [])
+    |> validate_required([:auto_trickplay])
+    |> validate_number(:scan_interval_minutes,
+      greater_than_or_equal_to: 5,
+      less_than_or_equal_to: 525_600
+    )
+  end
+
+  @doc "The naming templates, replaced as a whole; nil goes back to the built-in patterns."
+  def naming_changeset(library, naming) do
+    library
+    |> cast(%{naming: naming}, [])
+    |> cast_embed(:naming)
+  end
 end

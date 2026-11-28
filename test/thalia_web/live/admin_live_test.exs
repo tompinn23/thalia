@@ -10,7 +10,7 @@ defmodule ThaliaWeb.AdminLiveTest do
     {"/admin/health", "#no-health"},
     {"/admin/server", "#server-info"},
     {"/admin/playback", "#nothing-playing"},
-    {"/admin/users", "#no-users"},
+    {"/admin/users", "#users"},
     {"/admin/apps", "#no-apps"},
     {"/admin/security", "#audit"}
   ]

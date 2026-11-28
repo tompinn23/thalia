@@ -215,6 +215,8 @@ defmodule ThaliaWeb.MediaHelpers do
   def error_message(:forbidden), do: "You aren't allowed to do that."
   def error_message(:disabled), do: "This account is switched off."
   def error_message(:follows_tmdb), do: "This collection follows TMDB, so it can't be edited."
+  def error_message(:wrong_item_type), do: "That kind of item can't go in this list."
+  def error_message(:not_playable), do: "Shows and seasons aren't played themselves."
 
   def error_message(:last_admin),
     do: "The last working admin can't be removed, demoted or disabled."

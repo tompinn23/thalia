@@ -8,6 +8,10 @@ defmodule Thalia.Scanner.ItemSync do
   whose key is no longer planned are deleted, their children and links with them. Links
   are diffed the same way. It all happens in one transaction, so a failure leaves the
   library as it was.
+
+  Last, every item's `added_at` and `content_updated_at` are set from the files linked to
+  it or anything below it: when the first was added, and when the newest was written
+  (a modification time in the future counts as when the scan saw it).
   """
 
   import Ecto.Query
@@ -73,6 +77,7 @@ defmodule Thalia.Scanner.ItemSync do
         for {key, item} <- existing, not Map.has_key?(plan.nodes, key), do: item.id
 
       from(i in Item, where: i.id in ^gone_ids) |> Repo.delete_all()
+      roll_up_file_times!(library_id)
 
       {:ok,
        %{
@@ -84,6 +89,28 @@ defmodule Thalia.Scanner.ItemSync do
        }}
     end)
   end
+
+  @roll_up_file_times """
+  WITH RECURSIVE sub(top_id, id) AS (
+    SELECT id, id FROM items WHERE library_id = ?1
+    UNION ALL
+    SELECT sub.top_id, c.id FROM items c JOIN sub ON c.parent_id = sub.id
+  ),
+  times AS (
+    SELECT sub.top_id, min(f.added_at) AS added, max(min(f.mtime, f.updated_at)) AS updated
+    FROM sub
+    JOIN item_files l ON l.item_id = sub.id
+    JOIN media_files f ON f.id = l.file_id
+    GROUP BY sub.top_id
+  )
+  UPDATE items SET added_at = times.added, content_updated_at = times.updated
+  FROM times
+  WHERE items.id = times.top_id
+    AND (items.added_at IS NOT times.added OR items.content_updated_at IS NOT times.updated)
+  """
+
+  @spec roll_up_file_times!(integer()) :: Exqlite.Result.t()
+  defp roll_up_file_times!(library_id), do: Repo.query!(@roll_up_file_times, [library_id])
 
   # Inserts or updates one node; returns what happened and its id. `ids` must already
   # hold its parent's id.
@@ -104,7 +131,14 @@ defmodule Thalia.Scanner.ItemSync do
 
     case Map.fetch(existing, node.key) do
       :error ->
-        item = %Item{library_id: library_id} |> Ecto.Changeset.change(attrs) |> Repo.insert!()
+        # The file-time roll-up replaces this at the end of the sync.
+        now = DateTime.utc_now(:second)
+
+        item =
+          %Item{library_id: library_id, content_updated_at: now}
+          |> Ecto.Changeset.change(attrs)
+          |> Repo.insert!()
+
         {:created, item.id}
 
       {:ok, item} ->

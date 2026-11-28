@@ -155,7 +155,7 @@ defmodule ThaliaWeb.AdminLive.Users do
                 <div>
                   <p class="text-sm font-semibold">{device.device || "Unknown device"}</p>
                   <.meta class="text-xs">
-                    {device.client} · last used {ago(device.last_used_at)}
+                    {device.client_name} · last used {ago(device.last_used_at)}
                   </.meta>
                 </div>
                 <.button
