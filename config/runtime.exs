@@ -40,7 +40,16 @@ if config_env() == :dev do
     ]
 end
 
-config :thalia, ThaliaWeb.OAuth, issuer: System.get_env("THALIA_ISSUER", "http://localhost:4000")
+# mdns_lite has no Windows support (its responders crash there), and Windows is only for
+# development: no sockets, and no announcement.
+if match?({:win32, _}, :os.type()) do
+  config :mdns_lite, skip_udp: true
+  config :thalia, :discovery, enabled: false
+  config :thalia, :locked_settings, ["discovery.enabled"]
+end
+
+config :thalia, ThaliaWeb.OAuth,
+  issuer: System.get_env("THALIA_ISSUER", "http://10.12.34.80:4000")
 
 if config_env() == :prod do
   database_path =
@@ -49,6 +58,20 @@ if config_env() == :prod do
       environment variable DATABASE_PATH is missing.
       For example: /etc/thalia/thalia.db
       """
+
+  config :thalia,
+         :data_dir,
+         System.get_env("DATA_DIR", Path.join(Path.dirname(database_path), "data"))
+
+  # The ffmpeg build native/ffmpeg/cli/fetch-cli.sh unpacks, with its ffmpeg-cli.properties
+  # beside it (Thalia.FFmpeg checks the executable against it).
+  config :thalia,
+         :ffmpeg,
+         System.get_env("FFMPEG_PATH") ||
+           raise("""
+           environment variable FFMPEG_PATH is missing.
+           For example: /opt/thalia/ffmpeg/ffmpeg (native/ffmpeg/cli/fetch-cli.sh linux-x86_64 makes it)
+           """)
 
   config :thalia, Thalia.Repo,
     database: database_path,
@@ -66,19 +89,38 @@ if config_env() == :prod do
       You can generate one by calling: mix phx.gen.secret
       """
 
-  host = System.get_env("PHX_HOST") || "example.com"
+  # The address clients reach the server at, plain HTTP or HTTPS (TLS is a proxy's job, if
+  # any): what OAuth issues tokens for, and so what links and LiveView's origin check use.
+  public_url =
+    URI.parse(
+      System.get_env("THALIA_ISSUER") ||
+        raise("""
+        environment variable THALIA_ISSUER is missing: the address clients reach the server at.
+        For example: http://thalia.lan:4000, or https://thalia.example.com behind a TLS proxy
+        """)
+    )
 
   config :thalia, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
 
+  # The address Thalia listens on, separate from the public one above: "::" (the default) is
+  # every interface, IPv4 and IPv6; "127.0.0.1" or "::1" only this machine, for a proxy in front.
+  listen_address = System.get_env("LISTEN_ADDRESS", "::")
+
+  listen_ip =
+    case :inet.parse_strict_address(String.to_charlist(listen_address)) do
+      {:ok, ip} ->
+        ip
+
+      {:error, :einval} ->
+        raise """
+        environment variable LISTEN_ADDRESS is #{inspect(listen_address)}, which isn't an IP
+        address. For example: :: (every interface), 127.0.0.1 or ::1 (this machine only)
+        """
+    end
+
   config :thalia, ThaliaWeb.Endpoint,
-    url: [host: host, port: 443, scheme: "https"],
-    http: [
-      # Enable IPv6 and bind on all interfaces.
-      # Set it to  {0, 0, 0, 0, 0, 0, 0, 1} for local network only access.
-      # See the documentation on https://bandit.hexdocs.pm/Bandit.html#t:options/0
-      # for details about using IPv6 vs IPv4 and loopback vs public addresses.
-      ip: {0, 0, 0, 0, 0, 0, 0, 0}
-    ],
+    url: [host: public_url.host, port: public_url.port, scheme: public_url.scheme],
+    http: [ip: listen_ip],
     secret_key_base: secret_key_base
 
   # ## SSL Support

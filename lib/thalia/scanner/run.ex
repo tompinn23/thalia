@@ -1,7 +1,7 @@
 defmodule Thalia.Scanner.Run do
-  alias Thalia.Scanner.Organize
-  alias Thalia.Probe
-  alias Thalia.Media.MediaFile
+  alias Thalia.Scanner.{Organize, Sidecars}
+  alias Thalia.{Keyframes, Probe}
+  alias Thalia.Media.{MediaFile, SubtitleFile}
   alias Thalia.Media.LibraryRoot
   alias Thalia.Libraries.Scan
   alias Thalia.Media.Library
@@ -10,7 +10,8 @@ defmodule Thalia.Scanner.Run do
 
   import Ecto.Query
 
-  @probe_version 1
+  # 2: chapters
+  @probe_version 2
 
   @video_exts ~w(.mkv .mp4 .m4v .avi .mov .ts .webm)
   @typedoc "A video file on disk"
@@ -27,7 +28,7 @@ defmodule Thalia.Scanner.Run do
   @spec run(Scan.t()) :: {:ok, Scan.t()}
   def run(%Scan{} = scan) do
     library = Repo.get!(Library, scan.library_id) |> Repo.preload(:roots)
-    {on_disk, scan} = walk(library.roots, scan)
+    {on_disk, subtitles, scan} = walk(library.roots, scan)
     known = known_files(library.id)
 
     {new, changed, unchanged, removed} = diff(on_disk, known)
@@ -58,24 +59,40 @@ defmodule Thalia.Scanner.Run do
         {scan, maybe_broadcast(scan, last_at)}
       end)
 
+    sync_subtitles!(library.id, subtitles)
     Organize.organize(scan.library_id)
+    Thalia.Metadata.Refresh.refresh(scan.library_id)
+    Thalia.Trickplay.Queue.queue_automatically(scan.library_id)
+
+    # Last, as it reads whole files: the library is browsable meanwhile.
+    {scan, _last_at} =
+      Keyframes.read_library(scan.library_id, {scan, now_ms()}, fn done, total, {scan, last_at} ->
+        scan = %{scan | keyframes_total: total, keyframes_done: done}
+        {scan, maybe_broadcast(scan, last_at)}
+      end)
 
     {:ok, scan}
   end
 
-  # Counts files_found as the walk goes. The final count isn't broadcast here:
-  # run/1 broadcasts it straight after, with the diff's counts.
-  @spec walk([LibraryRoot.t()], Scan.t()) :: {[disk_file()], Scan.t()}
+  # The videos and subtitle files under the roots. Counts files_found (videos) as the walk
+  # goes. The final count isn't broadcast here: run/1 broadcasts it straight after, with the
+  # diff's counts.
+  @spec walk([LibraryRoot.t()], Scan.t()) :: {[disk_file()], [disk_file()], Scan.t()}
   defp walk(roots, scan) do
     {files, {scan, _last_at}} =
       roots
       |> Stream.flat_map(&walk_dir(&1.path))
-      |> Enum.map_reduce({scan, now_ms()}, fn file, {scan, last_at} ->
-        scan = %{scan | files_found: scan.files_found + 1}
-        {file, {scan, maybe_broadcast(scan, last_at)}}
+      |> Enum.map_reduce({scan, now_ms()}, fn
+        {:video, _file} = found, {scan, last_at} ->
+          scan = %{scan | files_found: scan.files_found + 1}
+          {found, {scan, maybe_broadcast(scan, last_at)}}
+
+        {:subtitle, _file} = found, acc ->
+          {found, acc}
       end)
 
-    {files, scan}
+    {videos, subtitles} = Enum.split_with(files, &match?({:video, _}, &1))
+    {Enum.map(videos, &elem(&1, 1)), Enum.map(subtitles, &elem(&1, 1)), scan}
   end
 
   # Broadcasts when @broadcast_every_ms has passed since last_at. Returns the
@@ -94,21 +111,29 @@ defmodule Thalia.Scanner.Run do
   defp now_ms, do: System.monotonic_time(:millisecond)
 
   # Lazy: a directory is listed only when the stream reaches it.
+  # Raw file calls, made from this process. File.ls!/File.lstat! are calls to the VM's one
+  # file server, which does each operation itself: on a slow network share, every other
+  # file operation in the app (code reloading, static files, images) queued behind the walk
+  # and the pages froze.
   defp walk_dir(directory) do
     directory
-    |> File.ls!()
+    |> list_dir!()
     |> Stream.flat_map(fn name ->
       path = Path.join(directory, name)
-      stat = File.lstat!(path, time: :posix)
+      stat = lstat!(path)
 
       case stat.type do
         :directory ->
           walk_dir(path)
 
         :regular ->
-          if video?(name),
-            do: [%{path: path, size: stat.size, mtime: DateTime.from_unix!(stat.mtime)}],
-            else: []
+          file = %{path: path, size: stat.size, mtime: DateTime.from_unix!(stat.mtime)}
+
+          cond do
+            video?(name) -> [{:video, file}]
+            Sidecars.subtitle?(name) -> [{:subtitle, file}]
+            true -> []
+          end
 
         _symlink_or_device ->
           []
@@ -116,10 +141,31 @@ defmodule Thalia.Scanner.Run do
     end)
   end
 
+  # :file has no raw list_dir; :prim_file's is the one the file server itself calls.
+  defp list_dir!(directory) do
+    case :prim_file.list_dir(directory) do
+      {:ok, names} ->
+        Enum.map(names, &IO.chardata_to_string/1)
+
+      {:error, reason} ->
+        raise File.Error, reason: reason, action: "list directory", path: directory
+    end
+  end
+
+  defp lstat!(path) do
+    case :file.read_link_info(path, [:raw, time: :posix]) do
+      {:ok, info} -> File.Stat.from_record(info)
+      {:error, reason} -> raise File.Error, reason: reason, action: "read file stats", path: path
+    end
+  end
+
   defp known_files(library_id) do
     from(f in MediaFile, where: f.library_id == ^library_id)
     |> Repo.all()
-    |> Map.new(fn it -> {it.path, %{path: it.path, size: it.size_bytes, mtime: it.mtime}} end)
+    |> Map.new(fn it ->
+      {it.path,
+       %{path: it.path, size: it.size_bytes, mtime: it.mtime, probe_version: it.probe_version}}
+    end)
   end
 
   defp diff(on_disk, known) do
@@ -149,8 +195,48 @@ defmodule Thalia.Scanner.Run do
     :ok
   end
 
-  defp same?(a, b) do
-    a.size == b.size && a.mtime == b.mtime
+  # Pairs the subtitle files with the library's videos and brings subtitle_files in line.
+  # After the media files are saved, so new ones have ids to pair subtitles with.
+  defp sync_subtitles!(library_id, found) do
+    videos =
+      from(f in MediaFile, where: f.library_id == ^library_id, select: {f.path, f.id})
+      |> Repo.all()
+      |> Map.new()
+
+    rows = Sidecars.match(videos, found)
+
+    # Chunked: SQLite limits the number of parameters in one statement.
+    for chunk <- Enum.chunk_every(rows, 500) do
+      Repo.insert_all(SubtitleFile, chunk,
+        on_conflict: {:replace_all_except, [:id]},
+        conflict_target: [:file_id, :path]
+      )
+    end
+
+    kept = MapSet.new(rows, &{&1.file_id, &1.path})
+
+    gone =
+      from(s in SubtitleFile,
+        join: f in MediaFile,
+        on: f.id == s.file_id,
+        where: f.library_id == ^library_id,
+        select: {s.id, s.file_id, s.path}
+      )
+      |> Repo.all()
+      |> Enum.reject(fn {_id, file_id, path} -> MapSet.member?(kept, {file_id, path}) end)
+      |> Enum.map(fn {id, _file_id, _path} -> id end)
+
+    for chunk <- Enum.chunk_every(gone, 500) do
+      Repo.delete_all(from s in SubtitleFile, where: s.id in ^chunk)
+    end
+
+    :ok
+  end
+
+  # A file read by an older prober counts as changed, so it's probed again.
+  defp same?(on_disk, known) do
+    on_disk.size == known.size && on_disk.mtime == known.mtime &&
+      known.probe_version == @probe_version
   end
 
   defp video?(name), do: String.downcase(Path.extname(name)) in @video_exts
@@ -175,7 +261,8 @@ defmodule Thalia.Scanner.Run do
       | container: result.container,
         duration_ms: result.duration_ms,
         bit_rate: result.bit_rate,
-        streams: result.streams
+        streams: result.streams,
+        chapters: result.chapters
     }
   end
 
@@ -194,6 +281,7 @@ defmodule Thalia.Scanner.Run do
       duration_ms: nil,
       bit_rate: nil,
       streams: [],
+      chapters: [],
       probe_error: nil,
       probe_version: @probe_version,
       probed_at: now,

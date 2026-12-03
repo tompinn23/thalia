@@ -317,7 +317,7 @@ defmodule ThaliaWeb.MediaComponents do
       <p :if={@items == []} class="px-[clamp(16px,4vw,48px)] py-6 text-sm text-muted">{@empty}</p>
       <ul
         :if={@items != []}
-        class="scroller mt-3 flex gap-4 overflow-x-auto px-[clamp(16px,4vw,48px)] pb-3"
+        class="scroller mt-2 flex gap-4 overflow-x-auto px-[clamp(16px,4vw,48px)] pt-1 pb-3"
       >
         <li :for={item <- @items} class="shrink-0"><.poster_card item={item} /></li>
       </ul>
@@ -331,7 +331,7 @@ defmodule ThaliaWeb.MediaComponents do
     ~H"""
     <section id="continue-watching" class="mt-8">
       <h2 class="px-[clamp(16px,4vw,48px)] font-display text-lg">Continue watching</h2>
-      <ul class="scroller mt-3 flex gap-4 overflow-x-auto px-[clamp(16px,4vw,48px)] pb-3">
+      <ul class="scroller mt-2 flex gap-4 overflow-x-auto px-[clamp(16px,4vw,48px)] pt-1 pb-3">
         <li :for={entry <- @entries} class="shrink-0"><.continue_card entry={entry} /></li>
       </ul>
     </section>
@@ -352,16 +352,19 @@ defmodule ThaliaWeb.MediaComponents do
 
   def item_hero(assigns) do
     ~H"""
-    <section id={@id} class="relative -mt-16 flex min-h-[70vh] items-end overflow-hidden">
-      <.artwork
-        :if={:backdrop in @item.images}
-        item={@item}
-        kind={:backdrop}
-        width={1920}
-        class="absolute inset-0 size-full"
-      />
-      <div class="absolute inset-0 bg-gradient-to-t from-bg via-bg/70 to-bg/10" />
-      <div class="absolute inset-0 bg-gradient-to-r from-bg/90 via-bg/30 to-transparent" />
+    <section id={@id} class="relative -mt-16 flex min-h-[70vh] items-end">
+      <%!-- Only the backdrop is clipped: the actions' menu opens past the hero's bottom. --%>
+      <div class="absolute inset-0 overflow-hidden">
+        <.artwork
+          :if={:backdrop in @item.images}
+          item={@item}
+          kind={:backdrop}
+          width={1920}
+          class="absolute inset-0 size-full"
+        />
+        <div class="absolute inset-0 bg-gradient-to-t from-bg via-bg/70 to-bg/10" />
+        <div class="absolute inset-0 bg-gradient-to-r from-bg/90 via-bg/30 to-transparent" />
+      </div>
       <div class="relative max-w-2xl px-[clamp(16px,4vw,48px)] pt-32 pb-10">
         <h1 class="font-display text-4xl leading-tight md:text-5xl">
           <img

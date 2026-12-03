@@ -24,6 +24,37 @@ config :thalia,
   ecto_repos: [Thalia.Repo],
   generators: [timestamp_type: :utc_datetime]
 
+# Where the server keeps what it makes or downloads, e.g. provider artwork.
+config :thalia, :data_dir, Path.expand("../data", __DIR__)
+
+# The ffmpeg command-line tool, for trickplay, intro and credits detection and transcoding: the
+# static build native/ffmpeg/cli/fetch-cli.sh downloads. See Thalia.FFmpeg.
+config :thalia,
+       :ffmpeg,
+       Path.expand(
+         case :os.type() do
+           {:win32, _} -> "../native/ffmpeg/build/cli/windows-x86_64/ffmpeg.exe"
+           {:unix, :darwin} -> "../native/ffmpeg/build/cli/macos-aarch64/ffmpeg"
+           {:unix, _} -> "../native/ffmpeg/build/cli/linux-x86_64/ffmpeg"
+         end,
+         __DIR__
+       )
+
+# Seek-bar thumbnails. See Thalia.Trickplay and Thalia.Trickplay.Queue for every setting.
+config :thalia, :trickplay, enabled: true, width: 320, interval_seconds: 10, columns: 10, rows: 10
+
+# Chapter pictures (Thalia.ChapterImages), made as files are first asked for their chapters
+config :thalia, :chapter_images, enabled: true, width: 320
+
+# Announces the server on the local network (Thalia.Discovery). InetMonitor: mdns_lite's
+# default monitor is for Nerves.
+config :thalia, :discovery, enabled: true
+config :mdns_lite, if_monitor: MdnsLite.InetMonitor, hosts: [:hostname], services: []
+
+# Intro and credits detection, nightly between window's times (server local time). See
+# Thalia.Segments.Queue.
+config :thalia, :segments, enabled: true, threads: 4, window: {~T[02:00:00], ~T[06:00:00]}
+
 # Configure the endpoint
 config :thalia, ThaliaWeb.Endpoint,
   url: [host: "localhost"],
@@ -53,10 +84,27 @@ config :thalia, Thalia.Mailer, adapter: Swoosh.Adapters.Local
 config :esbuild,
   version: "0.25.4",
   thalia: [
+    # JASSUB's WebAssembly and default font are files the worker fetches by URL. Its own
+    # import.meta.url fallbacks go unused (the URLs are passed in), so their warning is noise.
     args:
-      ~w(js/app.js --bundle --target=es2022 --outdir=../priv/static/assets/js --external:/fonts/* --external:/images/* --alias:@=.),
+      ~w(js/app.js --bundle --target=es2022 --outdir=../priv/static/assets/js --external:/fonts/* --external:/images/* --alias:@=.) ++
+        ~w(--loader:.wasm=file --loader:.woff2=file --public-path=/assets/js --log-override:empty-import-meta=silent),
     cd: Path.expand("../assets", __DIR__),
-    env: %{"NODE_PATH" => [Path.expand("../deps", __DIR__), Mix.Project.build_path()]}
+    # assets/vendor/packages: npm packages vendored as published (JASSUB and what it imports).
+    env: %{
+      "NODE_PATH" => [
+        Path.expand("../deps", __DIR__),
+        Mix.Project.build_path(),
+        Path.expand("../assets/vendor/packages", __DIR__)
+      ]
+    }
+  ],
+  # JASSUB's worker (libass in WebAssembly), served beside app.js: a module worker, so ESM.
+  jassub_worker: [
+    args:
+      ~w(vendor/packages/jassub/dist/worker/worker.js --bundle --format=esm --target=es2022 --outfile=../priv/static/assets/js/jassub-worker.js),
+    cd: Path.expand("../assets", __DIR__),
+    env: %{"NODE_PATH" => Path.expand("../assets/vendor/packages", __DIR__)}
   ]
 
 # Configure tailwind (the version is required)

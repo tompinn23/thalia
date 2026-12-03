@@ -8,11 +8,12 @@ defmodule Thalia.Lists.ItemList do
   use Ecto.Schema
   import Ecto.Changeset
 
+  # id and name are nil on a list not yet inserted, which changeset/2 is given.
   @type t :: %__MODULE__{
-          id: integer(),
+          id: integer() | nil,
           kind: :collection | :playlist,
           owner_id: integer() | nil,
-          name: String.t(),
+          name: String.t() | nil,
           overview: String.t() | nil,
           source: :manual | :tmdb,
           external_id: String.t() | nil,

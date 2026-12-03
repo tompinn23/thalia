@@ -1,7 +1,7 @@
 defmodule Thalia.Libraries.Scan do
   @moduledoc """
   One scan of a library: walking its folders, probing new and changed files,
-  and (movie libraries) reading keyframes. Renders as the API's `Scan` schema.
+  and reading keyframes. Renders as the API's `Scan` schema.
   """
 
   use Ecto.Schema
@@ -31,7 +31,8 @@ defmodule Thalia.Libraries.Scan do
   # files_found: known once the folder walk is done.
   # files_updated: changed on disk, or probed by an older probe version.
   # files_failed: couldn't be probed; retried only when the file changes.
-  # keyframes_*: movie libraries; the scan stays :running until they're read.
+  # keyframes_*: files whose keyframes were read (see Thalia.Keyframes); the scan stays
+  # :running until they are.
   # error: why a failed or cancelled scan stopped.
   schema "scans" do
     belongs_to :library, Library

@@ -11,6 +11,8 @@ defmodule Thalia.Media.PlaybackRequest do
     * `subtitle_stream` - a stream index, or -1 for none; default from preferences
     * `start_ms` - where to start (a transcode starts there)
     * `max_bitrate` - bits/s the connection allows right now
+    * `media_tokens` - whether the answer's URLs carry a media token (`?t=`, see
+      `Thalia.MediaTokens`): true, unless the client authenticates every request itself
   """
   use Ecto.Schema
   import Ecto.Changeset
@@ -23,6 +25,7 @@ defmodule Thalia.Media.PlaybackRequest do
           subtitle_stream: integer() | nil,
           start_ms: non_neg_integer() | nil,
           max_bitrate: pos_integer() | nil,
+          media_tokens: boolean(),
           device: Device.t()
         }
 
@@ -33,6 +36,7 @@ defmodule Thalia.Media.PlaybackRequest do
     field :subtitle_stream, :integer
     field :start_ms, :integer
     field :max_bitrate, :integer
+    field :media_tokens, :boolean, default: true
     embeds_one :device, Device
   end
 
@@ -40,7 +44,14 @@ defmodule Thalia.Media.PlaybackRequest do
   @spec new(map()) :: {:ok, t()} | {:error, Ecto.Changeset.t()}
   def new(params) do
     %__MODULE__{}
-    |> cast(params, [:file_id, :audio_stream, :subtitle_stream, :start_ms, :max_bitrate])
+    |> cast(params, [
+      :file_id,
+      :audio_stream,
+      :subtitle_stream,
+      :start_ms,
+      :max_bitrate,
+      :media_tokens
+    ])
     |> cast_embed(:device, required: true)
     |> validate_number(:start_ms, greater_than_or_equal_to: 0)
     |> validate_number(:max_bitrate, greater_than: 0)

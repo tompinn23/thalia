@@ -2,7 +2,14 @@ defmodule ThaliaWeb.Router do
   use ThaliaWeb, :router
 
   import ThaliaWeb.UserAuth
-  import ThaliaWeb.API.Auth, only: [require_api_user: 2, fetch_bearer_scope: 2, require_bearer: 2]
+
+  import ThaliaWeb.API.Auth,
+    only: [
+      require_api_user: 2,
+      require_same_origin_cookie: 2,
+      fetch_bearer_scope: 2,
+      require_bearer: 2
+    ]
 
   pipeline :browser do
     plug :accepts, ["html"]
@@ -25,6 +32,7 @@ defmodule ThaliaWeb.Router do
     plug :fetch_current_scope_for_user
     plug :fetch_bearer_scope
     plug :require_api_user
+    plug :require_same_origin_cookie
   end
 
   # The endpoints apps call directly (/oauth/token, /device_authorization,
@@ -46,6 +54,12 @@ defmodule ThaliaWeb.Router do
     plug :cache_for_five_minutes
   end
 
+  # Public JSON that mustn't be cached: /api/health.
+  pipeline :public_json do
+    plug :accepts, ["json"]
+    plug :no_store
+  end
+
   # /oauth/userinfo: an access token, never the cookie.
   pipeline :bearer do
     plug :accepts, ["json"]
@@ -60,10 +74,103 @@ defmodule ThaliaWeb.Router do
   defp cache_for_five_minutes(conn, _opts),
     do: put_resp_header(conn, "cache-control", "public, max-age=300")
 
+  # Liveness, for load balancers and monitors: no credentials.
+  scope "/api", ThaliaWeb.API do
+    pipe_through :public_json
+
+    get "/health", HealthController, :show
+    get "/v1/system/info", SystemController, :info
+    get "/v1/setup", SetupController, :show
+    post "/v1/setup", SetupController, :create
+  end
+
   scope "/api/v1", ThaliaWeb.API do
     pipe_through :api
 
+    get "/libraries", LibraryController, :index
+    get "/libraries/:libraryId", LibraryController, :show
+    get "/libraries/:libraryId/filters", LibraryController, :filters
+    get "/libraries/:libraryId/recent", LibraryController, :recent
     get "/libraries/:libraryId/items", ItemController, :index
+    post "/libraries", LibraryManageController, :create
+    put "/libraries/:libraryId/naming", LibraryManageController, :naming
+    put "/libraries/:libraryId/settings", LibraryManageController, :settings
+    post "/libraries/:libraryId/roots", LibraryManageController, :add_root
+    delete "/libraries/:libraryId/roots/:rootId", LibraryManageController, :remove_root
+    post "/libraries/:libraryId/trickplay", LibraryManageController, :trickplay
+    get "/libraries/:libraryId/scans", ScanController, :index
+    post "/libraries/:libraryId/scans", ScanController, :create
+    # Before /scans/:scanId, which would take "events" for an id.
+    get "/scans/events", ScanController, :events
+    get "/scans/:scanId", ScanController, :show
+    get "/tasks", TaskController, :index
+    get "/settings", SettingController, :index
+    get "/system/addresses", SystemController, :addresses
+    put "/settings/:key", SettingController, :update
+    delete "/trickplay/queue", TaskController, :clear_trickplay
+    get "/search/:query", ItemController, :search
+    get "/items/:itemId", ItemController, :show
+    get "/items/:itemId/children", ItemController, :children
+    get "/items/:itemId/episodes", ItemController, :episodes
+    get "/items/:itemId/files", ItemController, :files
+    get "/items/:itemId/images/:kind", ImageController, :show
+    put "/items/:itemId/progress", WatchController, :progress
+    put "/items/:itemId/played", WatchController, :played
+    delete "/items/:itemId/played", WatchController, :unplayed
+
+    get "/me", MeController, :show
+    get "/me/preferences", MeController, :preferences
+    put "/me/preferences", MeController, :save_preferences
+    get "/me/continue", MeController, :continue
+    get "/me/history", MeController, :history
+    get "/me/devices", MeController, :devices
+    delete "/me/devices/:deviceId", MeController, :revoke_device
+    post "/me/password", MeController, :password
+    post "/me/sign-out", MeController, :sign_out
+
+    get "/users", UserController, :index
+    post "/users", UserController, :create
+    patch "/users/:userId", UserController, :update
+    delete "/users/:userId", UserController, :delete
+    post "/users/:userId/sign-out", UserController, :sign_out
+    get "/users/:userId/devices", UserController, :devices
+    delete "/users/:userId/devices/:deviceId", UserController, :revoke_device
+
+    get "/clients", ClientController, :index
+    get "/audit", SecurityController, :audit
+    get "/keys", SecurityController, :keys
+    post "/keys/rotate", SecurityController, :rotate
+    post "/clients", ClientController, :create
+    delete "/clients/:clientId", ClientController, :delete
+
+    get "/now-playing", NowPlayingController, :index
+
+    for {path, kind} <- [{"/collections", :collection}, {"/playlists", :playlist}] do
+      get path, ListController, :index, assigns: %{kind: kind}
+      post path, ListController, :create, assigns: %{kind: kind}
+      get "#{path}/:listId", ListController, :show, assigns: %{kind: kind}
+      patch "#{path}/:listId", ListController, :update, assigns: %{kind: kind}
+      delete "#{path}/:listId", ListController, :delete, assigns: %{kind: kind}
+      get "#{path}/:listId/items", ListController, :items, assigns: %{kind: kind}
+      post "#{path}/:listId/items", ListController, :add_items, assigns: %{kind: kind}
+
+      delete "#{path}/:listId/items/:itemId", ListController, :remove_item, assigns: %{kind: kind}
+    end
+
+    put "/playlists/:listId/items", ListController, :set_items, assigns: %{kind: :playlist}
+
+    get "/files/:fileId/trickplay", TrickplayController, :show
+    get "/files/:fileId/trickplay/:name", TrickplayController, :sheet
+    get "/files/:fileId/segments", SegmentController, :index
+    get "/files/:fileId/chapters", ChapterController, :index
+    get "/files/:fileId/chapters/:name", ChapterController, :image
+    # HEAD too: Plug.Head turns it into a GET, and the adapter leaves out the body.
+    get "/files/:fileId/stream", StreamController, :show
+    get "/files/:fileId/subtitles/:name", SubtitleController, :show
+    get "/files/:fileId/fonts/:streamIndex", SubtitleController, :font
+    post "/items/:itemId/playback", PlaybackController, :start
+    get "/sessions/:sessionId/:name", SessionController, :show
+    delete "/sessions/:sessionId", SessionController, :delete
   end
 
   scope "/", ThaliaWeb.OAuth do
@@ -155,6 +262,8 @@ defmodule ThaliaWeb.Router do
     end
 
     post "/users/update-password", UserSessionController, :update_password
+
+    get "/media/items/:id/images/:kind", ImageController, :show
   end
 
   # Admin pages: the same plug, plus :require_admin, which sends anyone who
@@ -170,6 +279,7 @@ defmodule ThaliaWeb.Router do
         ThaliaWeb.Nav
       ] do
       live "/", Libraries, :index
+      live "/metadata", Metadata, :index
       live "/tasks", Tasks, :index
       live "/health", Health, :index
       live "/server", Server, :index

@@ -34,6 +34,7 @@ defmodule Thalia.OAuth do
   alias Thalia.Apps.Client
   alias Thalia.OAuth.{AuthorizationCode, DeviceCode, JWT, Keys, RefreshToken}
   alias Thalia.Repo
+  alias Thalia.Security
 
   # Protocol rules, not settings, so they live here rather than in config.
   @code_ttl 60
@@ -261,15 +262,17 @@ defmodule Thalia.OAuth do
 
   @doc """
   Answers a `/oauth/token` request (its form params) with tokens or an error.
-  `user_agent` is remembered with refresh tokens, for the Devices pages.
+  `user_agent` is remembered with refresh tokens, for the Devices pages; `ip`, the client's
+  address, goes in the audit log with a replayed code or a reused refresh token.
   """
-  @spec token(map(), String.t() | nil) :: {:ok, map()} | {:error, String.t(), String.t()}
-  def token(params, user_agent \\ nil) do
+  @spec token(map(), String.t() | nil, :inet.ip_address() | nil) ::
+          {:ok, map()} | {:error, String.t(), String.t()}
+  def token(params, user_agent, ip) do
     grant_type = params["grant_type"]
 
     with {:ok, client} <- token_client(params["client_id"]),
          :ok <- check_grant(client, grant_type) do
-      grant(grant_type, client, params, user_agent)
+      grant(grant_type, client, params, user_agent, ip)
     end
   end
 
@@ -297,12 +300,12 @@ defmodule Thalia.OAuth do
   # one UPDATE ... WHERE used_at IS NULL, so two requests racing with the
   # same code can't both win. The loser, or anyone using it later, is a
   # replay: RFC 6749 §4.1.2 says to revoke what the code gave out.
-  defp grant("authorization_code", client, params, user_agent) do
+  defp grant("authorization_code", client, params, user_agent, ip) do
     family_id = new_id()
 
     with {:ok, code} <- find_by_hash(AuthorizationCode, :code_hash, params["code"]),
          :ok <- same_client(code, client),
-         :ok <- claim_code(code, family_id),
+         :ok <- claim_code(code, family_id, ip),
          :ok <- not_expired(code.expires_at, "invalid_grant", "The code has expired"),
          :ok <- check_redirect_uri(code, client, params["redirect_uri"]),
          :ok <- check_pkce(params["code_verifier"], code.code_challenge),
@@ -317,13 +320,13 @@ defmodule Thalia.OAuth do
     end
   end
 
-  defp grant("refresh_token", client, params, user_agent) do
+  defp grant("refresh_token", client, params, user_agent, ip) do
     with {:ok, token} <- find_by_hash(RefreshToken, :token_hash, params["refresh_token"]),
          :ok <- same_client(token, client),
-         :ok <- usable_refresh_token(token),
+         :ok <- usable_refresh_token(token, ip),
          {:ok, user} <- active_user(token.user_id, token.family_id),
          {:ok, scopes} <- narrow_scopes(token.scopes, params["scope"]),
-         :ok <- claim_refresh_token(token) do
+         :ok <- claim_refresh_token(token, ip) do
       # Re-check against the role: an admin made a user since the sign-in
       # loses admin scopes at the next refresh.
       scopes = Enum.filter(scopes, &(&1 in role_scopes(user)))
@@ -337,7 +340,7 @@ defmodule Thalia.OAuth do
     end
   end
 
-  defp grant(@device_grant, client, params, user_agent) do
+  defp grant(@device_grant, client, params, user_agent, _ip) do
     with {:ok, device} <- find_by_hash(DeviceCode, :device_code_hash, params["device_code"]),
          :ok <- same_client(device, client),
          :ok <- if(device.used_at, do: {:error, "invalid_grant", "Already used"}, else: :ok),
@@ -358,7 +361,7 @@ defmodule Thalia.OAuth do
   defp same_client(%{client_id: id}, %Client{client_id: id}), do: :ok
   defp same_client(_row, _client), do: {:error, "invalid_grant", "Issued to another client"}
 
-  defp claim_code(code, family_id) do
+  defp claim_code(code, family_id, ip) do
     query = from c in AuthorizationCode, where: c.id == ^code.id and is_nil(c.used_at)
 
     case Repo.update_all(query, set: [used_at: DateTime.utc_now(:second), family_id: family_id]) do
@@ -368,6 +371,13 @@ defmodule Thalia.OAuth do
       {0, _} ->
         Logger.warning("OAuth: authorization code replayed (user #{code.user_id})")
         if code.family_id, do: revoke_family(code.family_id)
+
+        Security.record("code_replayed",
+          user: Repo.get(User, code.user_id),
+          ip: ip,
+          detail: "client #{code.client_id}"
+        )
+
         {:error, "invalid_grant", "The code has been used already"}
     end
   end
@@ -402,7 +412,7 @@ defmodule Thalia.OAuth do
   def check_pkce(_verifier, _challenge),
     do: {:error, "invalid_request", "code_verifier is required"}
 
-  defp usable_refresh_token(token) do
+  defp usable_refresh_token(token, ip) do
     cond do
       token.revoked_at ->
         {:error, "invalid_grant", "The refresh token has been revoked"}
@@ -410,6 +420,7 @@ defmodule Thalia.OAuth do
       token.replaced_at ->
         Logger.warning("OAuth: refresh token reused, revoking family #{token.family_id}")
         revoke_family(token.family_id)
+        record_reuse(token, ip)
         {:error, "invalid_grant", "The refresh token has been used already"}
 
       true ->
@@ -418,7 +429,7 @@ defmodule Thalia.OAuth do
   end
 
   # Same race-proof claim as codes: two refreshes with one token can't both win.
-  defp claim_refresh_token(token) do
+  defp claim_refresh_token(token, ip) do
     query = from t in RefreshToken, where: t.id == ^token.id and is_nil(t.replaced_at)
 
     case Repo.update_all(query, set: [replaced_at: DateTime.utc_now(:second)]) do
@@ -427,8 +438,19 @@ defmodule Thalia.OAuth do
 
       {0, _} ->
         revoke_family(token.family_id)
+        record_reuse(token, ip)
         {:error, "invalid_grant", "The refresh token has been used already"}
     end
+  end
+
+  # A used refresh token sent again: a copy got out, or two refreshes raced. Its device is
+  # signed out either way.
+  defp record_reuse(token, ip) do
+    Security.record("refresh_token_reused",
+      user: Repo.get(User, token.user_id),
+      ip: ip,
+      detail: "client #{token.client_id}, device signed out"
+    )
   end
 
   # On a refresh a client may ask for less than it has, never more.

@@ -2277,7 +2277,7 @@ paths:
             application/json:
               schema:
                 type: array
-                items: { $ref: "#/components/schemas/Device" }
+                items: { $ref: "#/components/schemas/SignedInDevice" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
@@ -2308,7 +2308,7 @@ paths:
             application/json:
               schema:
                 type: array
-                items: { $ref: "#/components/schemas/Device" }
+                items: { $ref: "#/components/schemas/SignedInDevice" }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
   /api/v1/me/devices/{deviceId}:
@@ -3235,21 +3235,21 @@ components:
         grantTypes: { type: array, items: { $ref: "#/components/schemas/GrantType" } }
         builtIn: { type: boolean, description: "Made by the server (calliope-web, calliope-ios, calliope-tv); cannot be deleted" }
         createdAt: { type: string, format: date-time }
-    Device:
+    SignedInDevice:
       type: object
       required: [id, clientId, device, signedIn, lastUsed]
       properties:
         id: { type: string, description: "Signs it out: DELETE .../devices/{id}" }
         clientId: { type: string }
         device: { type: [string, "null"], description: The User-Agent it last refreshed with }
-        signedIn: { type: integer, format: int64 }
-        lastUsed: { type: integer, format: int64 }
+        signedIn: { type: string, format: date-time }
+        lastUsed: { type: string, format: date-time }
     AuditEvent:
       type: object
       required: [id, at, type, userId, username, actorId, ip, detail]
       properties:
         id: { type: integer, format: int64 }
-        at: { type: integer, format: int64 }
+        at: { type: string, format: date-time }
         type:
           type: string
           example: sign_in_failed
@@ -3626,6 +3626,26 @@ components:
           items: { $ref: "#/components/schemas/ScanTimer" }
         trickplay: { $ref: "#/components/schemas/TrickplayStatus" }
         segments: { $ref: "#/components/schemas/SegmentStatus" }
+        metadata: { $ref: "#/components/schemas/MetadataRefreshStatus" }
+
+    MetadataRefreshStatus:
+      type: object
+      description: "Thalia's own: admins' metadata refreshes, running and failed (not the ones scans do)"
+      required: [running, failed]
+      properties:
+        running:
+          type: array
+          items:
+            type: object
+            required: [libraryId, startedAt, done, total]
+            properties:
+              libraryId: { type: integer, format: int64 }
+              startedAt: { type: string, format: date-time }
+              done: { type: integer, description: Shows and movies refreshed so far }
+              total: { type: integer, description: 0 until the refresh has counted them }
+        failed:
+          type: array
+          items: { $ref: "#/components/schemas/SegmentFailure" }
 
     SegmentStatus:
       type: object
@@ -3664,7 +3684,7 @@ components:
       properties:
         libraryId: { type: integer, format: int64 }
         message: { type: string }
-        at: { type: integer, format: int64 }
+        at: { type: string, format: date-time }
 
     ScanTimer:
       type: object
@@ -3723,7 +3743,7 @@ components:
         subtitle: { type: [string, "null"] }
         path: { type: string, description: Where the file is, for finding it }
         message: { type: string, description: What ffmpeg said }
-        at: { type: integer, format: int64 }
+        at: { type: string, format: date-time }
 
     TrickplayQueued:
       type: object

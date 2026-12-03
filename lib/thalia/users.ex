@@ -25,6 +25,7 @@ defmodule Thalia.Users do
   alias Thalia.OAuth
   alias Thalia.OAuth.RefreshToken
   alias Thalia.Repo
+  alias Thalia.Security
   alias Thalia.Users.Device
 
   @roles ~w(user admin)
@@ -33,16 +34,21 @@ defmodule Thalia.Users do
   @spec list_users(Scope.t()) :: [User.t()]
   def list_users(%Scope{} = _scope), do: Repo.all(from(u in User, order_by: u.username))
 
+  @doc "One account, or nil."
+  @spec get_user(Scope.t(), integer()) :: User.t() | nil
+  def get_user(%Scope{} = _scope, user_id), do: Repo.get(User, user_id)
+
   @doc """
   Creates an account: `attrs` has `"username"`, `"password"` and optionally
   `"role"` ("user" or "admin").
   """
   @spec create_user(Scope.t(), map()) :: {:ok, User.t()} | {:error, Ecto.Changeset.t()}
-  def create_user(%Scope{} = _scope, attrs) do
-    %User{}
-    |> User.registration_changeset(attrs)
-    |> put_role(attrs)
-    |> Repo.insert()
+  def create_user(%Scope{} = scope, attrs) do
+    with {:ok, user} <-
+           %User{} |> User.registration_changeset(attrs) |> put_role(attrs) |> Repo.insert() do
+      Security.record("user_created", user: user, by: scope, detail: user.role)
+      {:ok, user}
+    end
   end
 
   @doc """
@@ -52,7 +58,7 @@ defmodule Thalia.Users do
   """
   @spec update_user(Scope.t(), integer(), map()) ::
           {:ok, User.t()} | {:error, :not_found | :last_admin | Ecto.Changeset.t()}
-  def update_user(%Scope{} = _scope, user_id, attrs) do
+  def update_user(%Scope{} = scope, user_id, attrs) do
     with {:ok, user} <- fetch_user(user_id) do
       changeset =
         user
@@ -67,8 +73,13 @@ defmodule Thalia.Users do
       with :ok <- keep_an_admin(user, still_admin?) do
         Repo.transact(fn ->
           with {:ok, updated} <- Repo.update(changeset) do
-            signs_out? = changeset.changes[:disabled] == true or changeset.changes[:password]
+            # password_changeset hashes the password and drops :password from the changes.
+            signs_out? =
+              changeset.changes[:disabled] == true or
+                Map.has_key?(changeset.changes, :hashed_password)
+
             if signs_out?, do: sign_out_user(updated.id)
+            record_changes(scope, user, updated, changeset.changes)
             {:ok, updated}
           end
         end)
@@ -76,10 +87,27 @@ defmodule Thalia.Users do
     end
   end
 
+  @doc """
+  Changes the caller's own password. Needs the current one when the account has one, so a
+  token alone can't take the account over; signs the account out everywhere, like an admin
+  setting it. There's no throttling of wrong current passwords yet.
+  """
+  @spec change_own_password(Scope.t(), String.t() | nil, String.t()) ::
+          :ok | {:error, :wrong_password | Ecto.Changeset.t()}
+  def change_own_password(%Scope{user: user} = scope, current, new) do
+    if is_nil(user.hashed_password) or User.valid_password?(user, current || "") do
+      with {:ok, _user} <- update_user(scope, user.id, %{"password" => new}), do: :ok
+    else
+      {:error, :wrong_password}
+    end
+  end
+
   @spec delete_user(Scope.t(), integer()) :: :ok | {:error, :not_found | :last_admin}
-  def delete_user(%Scope{} = _scope, user_id) do
+  def delete_user(%Scope{} = scope, user_id) do
     with {:ok, user} <- fetch_user(user_id),
          :ok <- keep_an_admin(user, false) do
+      # While the account exists: the event's user_id refers to it, and is nulled with it.
+      Security.record("user_deleted", user: user, by: scope)
       Repo.delete!(user)
       :ok
     end
@@ -114,16 +142,32 @@ defmodule Thalia.Users do
     owners = from(t in RefreshToken, where: t.family_id == ^device_id, select: t.user_id)
 
     case Repo.all(owners) |> Enum.uniq() do
-      [owner_id] when owner_id == scope.user.id -> OAuth.revoke_family(device_id)
-      [_other] -> if Scope.admin?(scope), do: OAuth.revoke_family(device_id), else: not_found()
-      [] -> not_found()
+      [owner_id] when owner_id == scope.user.id ->
+        revoke_device(scope, owner_id, device_id)
+
+      [owner_id] ->
+        if Scope.admin?(scope), do: revoke_device(scope, owner_id, device_id), else: not_found()
+
+      [] ->
+        not_found()
     end
+  end
+
+  defp revoke_device(scope, owner_id, device_id) do
+    :ok = OAuth.revoke_family(device_id)
+
+    Security.record("device_revoked",
+      user: Repo.get(User, owner_id),
+      by: scope,
+      detail: device_id
+    )
   end
 
   @doc "Signs an account out on every device and browser. `user_id` nil means the caller's own."
   @spec sign_out_everywhere(Scope.t(), integer() | nil) :: :ok | {:error, :not_found}
   def sign_out_everywhere(%Scope{} = scope, user_id \\ nil) do
     with {:ok, user} <- fetch_user(user_id || scope.user.id) do
+      Security.record("signed_out_everywhere", user: user, by: scope)
       sign_out_user(user.id)
     end
   end
@@ -136,6 +180,28 @@ defmodule Thalia.Users do
       from(t in RefreshToken, where: t.user_id == ^user_id and is_nil(t.revoked_at)),
       set: [revoked_at: DateTime.utc_now(:second)]
     )
+
+    :ok
+  end
+
+  # One event per thing an update changed: role, switched off or on, password.
+  defp record_changes(scope, before, updated, changes) do
+    if Map.has_key?(changes, :role),
+      do:
+        Security.record("role_changed",
+          user: updated,
+          by: scope,
+          detail: "#{before.role} → #{updated.role}"
+        )
+
+    case changes[:disabled] do
+      true -> Security.record("user_disabled", user: updated, by: scope)
+      false -> Security.record("user_enabled", user: updated, by: scope)
+      nil -> :ok
+    end
+
+    if Map.has_key?(changes, :hashed_password),
+      do: Security.record("password_changed", user: updated, by: scope)
 
     :ok
   end

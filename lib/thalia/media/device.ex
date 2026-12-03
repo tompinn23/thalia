@@ -51,8 +51,9 @@ defmodule Thalia.Media.Device do
     embeds_one :subtitles, Subtitles
   end
 
-  @codec_limits ~w(profiles maxLevel maxBitDepth dynamicRange maxWidth maxHeight
-                   maxFrameRate interlaced maxChannels maxSampleRate maxBitrate)
+  @positive_integers ~w(maxLevel maxBitDepth maxWidth maxHeight maxChannels maxSampleRate maxBitrate)
+  @codec_limits @positive_integers ++ ~w(profiles dynamicRange maxFrameRate interlaced)
+  @dynamic_ranges ~w(SDR HDR10 HLG DOLBY_VISION DOLBY_VISION_HDR10 DOLBY_VISION_HLG DOLBY_VISION_SDR)
 
   def changeset(device, attrs) do
     device
@@ -66,12 +67,46 @@ defmodule Thalia.Media.Device do
   end
 
   defp validate_codecs(:codecs, codecs) do
-    if Enum.all?(codecs, fn {_name, limits} ->
-         is_map(limits) and Enum.all?(Map.keys(limits), &(&1 in @codec_limits))
-       end),
-       do: [],
-       else: [codecs: "each codec's limits must be a map of #{Enum.join(@codec_limits, ", ")}"]
+    Enum.flat_map(codecs, fn
+      {name, limits} when is_map(limits) ->
+        Enum.flat_map(limits, fn {key, value} ->
+          case limit_error(key, value) do
+            nil -> []
+            message -> [codecs: "#{name} #{key} #{message}"]
+          end
+        end)
+
+      {name, _limits} ->
+        [codecs: "#{name}'s limits must be a map of #{Enum.join(@codec_limits, ", ")}"]
+    end)
   end
+
+  # Why a codec limit is invalid; nil when it's fine. Leaving a limit out means
+  # no limit, so an empty list (which would allow nothing) is refused.
+  defp limit_error(key, value) when key in @positive_integers do
+    if !(is_integer(value) and value > 0), do: "must be a positive integer"
+  end
+
+  defp limit_error("maxFrameRate", value) do
+    if !(is_number(value) and value > 0), do: "must be a positive number"
+  end
+
+  defp limit_error("interlaced", value) do
+    if !is_boolean(value), do: "must be true or false"
+  end
+
+  defp limit_error("profiles", value) do
+    if !(is_list(value) and value != [] and Enum.all?(value, &is_binary/1)),
+      do: "must be a non-empty list of profile names; leave it out for no limit"
+  end
+
+  defp limit_error("dynamicRange", value) do
+    if !(is_list(value) and value != [] and Enum.all?(value, &(&1 in @dynamic_ranges))),
+      do:
+        "must be a non-empty list of #{Enum.join(@dynamic_ranges, ", ")}; leave it out for no limit"
+  end
+
+  defp limit_error(_key, _value), do: "is not a codec limit (#{Enum.join(@codec_limits, ", ")})"
 
   # Every codec in direct_play and streaming must be a key of codecs. Only
   # checked once the rest is valid, so the embeds' codecs are lists.

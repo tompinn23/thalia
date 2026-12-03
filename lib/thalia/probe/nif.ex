@@ -20,9 +20,25 @@ defmodule Thalia.Probe.NIF do
 
   @doc """
   Opens `path` and returns FFmpeg's fields as they are: `{:ok, %{format: map, streams: [map],
-  chapters: [map]}}` or `{:error, {:open_failed | :no_stream_info, message}}`. Raises
+  chapters: [map]}}` or `{:error, {:open_failed | :no_stream_info, message, log}}`. Raises
   `ArgumentError` for a path that isn't a binary, is 4096 bytes or longer, or contains a NUL.
   Runs on a dirty IO scheduler.
   """
   def probe(_path), do: :erlang.nif_error(:not_loaded)
+
+  @doc """
+  Reads the keyframes of stream `stream_index` of `path`: `{:ok, %{time_base: {num, den},
+  start_time: int | nil, duration: int | nil, pts: [int], log: binary}}` (start_time and
+  duration in microseconds, pts in time_base, in file order) or `{:error, {:open_failed |
+  :no_stream_info | :read_failed, message, log}}`. Raises `ArgumentError` as `probe/1` does, and
+  for a stream the file doesn't have. Reads the whole file; runs on a dirty IO scheduler.
+  """
+  def keyframes(_path, _stream_index), do: :erlang.nif_error(:not_loaded)
+
+  @doc """
+  As `keyframes/2`, but from the container's index (Matroska's Cues) instead of its packets,
+  so it reads only the headers and the index. `{:error, {:no_index, message, log}}` for any
+  other container, and when the index doesn't list the stream. Runs on a dirty IO scheduler.
+  """
+  def index_keyframes(_path, _stream_index), do: :erlang.nif_error(:not_loaded)
 end

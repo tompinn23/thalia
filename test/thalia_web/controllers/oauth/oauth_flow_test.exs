@@ -23,10 +23,8 @@ defmodule ThaliaWeb.OAuth.FlowTest do
   @verifier "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
   @challenge "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 
-  setup do
-    Thalia.Apps.ensure_built_in_clients()
-    :ok
-  end
+  # The built-in clients aren't made here: the app makes them as it starts (Thalia.Application),
+  # as it does on a server that never ran the seeds.
 
   defp authorize_params(extra \\ %{}) do
     Map.merge(
@@ -371,6 +369,9 @@ defmodule ThaliaWeb.OAuth.FlowTest do
 
       assert %{"error" => "invalid_grant"} = code |> exchange() |> json_response(400)
       assert %{"error" => "invalid_grant"} = rt |> refresh() |> json_response(400)
+
+      assert [%{type: "code_replayed", ip: "127.0.0.1"}] =
+               Repo.all(from e in Thalia.Security.AuditEvent, where: e.type == "code_replayed")
     end
 
     test "answers with no-store", %{conn: conn} do
@@ -411,6 +412,11 @@ defmodule ThaliaWeb.OAuth.FlowTest do
       # The old one came back, so it must have been copied: both stop working.
       assert %{"error" => "invalid_grant"} = first |> refresh() |> json_response(400)
       assert %{"error" => "invalid_grant"} = second |> refresh() |> json_response(400)
+
+      assert [%{type: "refresh_token_reused", ip: "127.0.0.1"} | _] =
+               Repo.all(
+                 from e in Thalia.Security.AuditEvent, where: e.type == "refresh_token_reused"
+               )
     end
 
     test "stops once the account is disabled" do

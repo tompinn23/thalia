@@ -51,7 +51,7 @@ defmodule ThaliaWeb.AdminLive.Server do
     {:ok,
      socket
      |> assign(:page_title, "Server")
-     |> assign(:info, Server.system_info(scope))
+     |> assign(:info, Server.system_info())
      |> assign(:settings, Server.list_settings(scope, @groups))
      |> assign(:addresses, Server.detected_addresses(scope))}
   end

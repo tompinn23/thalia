@@ -4,11 +4,11 @@
  * classification); Elixir does that. Unknown or unset values that are C sentinels
  * (AV_NOPTS_VALUE, NULL strings) become nil; everything else is passed through as FFmpeg has it.
  */
+#include <stdarg.h>
 #include <stddef.h>
 #include <string.h>
 
 #include <erl_nif.h>
-#include <vadefs.h>
 #include "libavcodec/avcodec.h"
 #include "libavformat/avformat.h"
 #include "libavutil/channel_layout.h"
@@ -330,8 +330,8 @@ static ERL_NIF_TERM avcodec_version_nif(ErlNifEnv *env, int argc, const ERL_NIF_
 }
 
 /*
- * probe(path) -> {:ok, %{format: map, streams: [map], chapters: [map]}}
- *              | {:error, {:open_failed | :no_stream_info, message}}
+ * probe(path) -> {:ok, %{format: map, streams: [map], chapters: [map], log: binary}}
+ *              | {:error, {:open_failed | :no_stream_info, message, log}}
  * Every term is built before the file is closed: FFmpeg frees its strings with the context.
  */
 static ERL_NIF_TERM probe_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]) {
@@ -374,6 +374,193 @@ static ERL_NIF_TERM probe_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[
     avformat_close_input(&ctx);
     put(env, &result, "log", take_log(env, &log));
 
+    return enif_make_tuple2(env, atom_ok, make_map(env, &result));
+}
+
+/*
+ * keyframes(path, stream_index) -> {:ok, %{time_base: {num, den}, start_time: int | nil,
+ *                                         duration: int | nil, pts: [int], log: binary}}
+ *                                | {:error, {:open_failed | :no_stream_info | :read_failed, message, log}}
+ * The stream's keyframe packets' presentation timestamps (in time_base), in file order; packets
+ * without one are left out. Every other stream is discarded, and the stream's own non-keyframes
+ * too, so demuxers that can skip their data do. start_time and duration are the format's, in
+ * AV_TIME_BASE units. Raises badarg for a stream index the file doesn't have.
+ */
+static ERL_NIF_TERM keyframes_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]) {
+    ErlNifBinary path;
+    AVFormatContext *ctx = NULL;
+    AVPacket *packet = NULL;
+    char pathbuf[4096];
+    int index;
+    int ret;
+    int64_t *pts = NULL;
+    size_t count = 0, capacity = 0;
+
+    if(!enif_inspect_binary(env, argv[0], &path) || !enif_get_int(env, argv[1], &index)) {
+        return enif_make_badarg(env);
+    }
+    if(path.size >= sizeof(pathbuf) || memchr(path.data, '\0', path.size) != NULL) {
+        return enif_make_badarg(env);
+    }
+    memcpy(pathbuf, path.data, path.size);
+    pathbuf[path.size] = '\0';
+
+    struct tls_log log = {.used = 0, .print_prefix = 1, .truncated = 0};
+    if(!enif_alloc_binary(LOG_LIMIT + sizeof LOG_TRUNCATED - 1, &log.logbuf)) {
+        return enif_raise_exception(env, enif_make_atom(env, "enomem"));
+    }
+    logger = &log;
+
+    ret = avformat_open_input(&ctx, pathbuf, NULL, NULL);
+    if(ret < 0) {
+        return make_av_error(env, atom_open_failed, ret, take_log(env, &log));
+    }
+    ret = avformat_find_stream_info(ctx, NULL);
+    if(ret < 0) {
+        avformat_close_input(&ctx);
+        return make_av_error(env, atom_no_stream_info, ret, take_log(env, &log));
+    }
+    if(index < 0 || (unsigned)index >= ctx->nb_streams) {
+        avformat_close_input(&ctx);
+        take_log(env, &log);
+        return enif_make_badarg(env);
+    }
+    for(unsigned i = 0; i < ctx->nb_streams; i++) {
+        ctx->streams[i]->discard = (int)i == index ? AVDISCARD_NONKEY : AVDISCARD_ALL;
+    }
+
+    packet = av_packet_alloc();
+    if(packet == NULL) {
+        avformat_close_input(&ctx);
+        take_log(env, &log);
+        return enif_raise_exception(env, enif_make_atom(env, "enomem"));
+    }
+    while((ret = av_read_frame(ctx, packet)) >= 0) {
+        if(packet->stream_index == index && (packet->flags & AV_PKT_FLAG_KEY) && packet->pts != AV_NOPTS_VALUE) {
+            if(count == capacity) {
+                capacity = capacity == 0 ? 1024 : capacity * 2;
+                int64_t *grown = enif_realloc(pts, capacity * sizeof *pts);
+                if(grown == NULL) {
+                    enif_free(pts);
+                    av_packet_free(&packet);
+                    avformat_close_input(&ctx);
+                    take_log(env, &log);
+                    return enif_raise_exception(env, enif_make_atom(env, "enomem"));
+                }
+                pts = grown;
+            }
+            pts[count++] = packet->pts;
+        }
+        av_packet_unref(packet);
+    }
+    av_packet_free(&packet);
+    if(ret != AVERROR_EOF) {
+        enif_free(pts);
+        avformat_close_input(&ctx);
+        return make_av_error(env, enif_make_atom(env, "read_failed"), ret, take_log(env, &log));
+    }
+
+    /* Built from the end, so the list comes out in file order without reversing it. */
+    ERL_NIF_TERM list = enif_make_list(env, 0);
+    for(size_t i = count; i > 0; i--) {
+        list = enif_make_list_cell(env, enif_make_int64(env, pts[i - 1]), list);
+    }
+    enif_free(pts);
+
+    MapBuilder result = {0};
+    put(env, &result, "time_base", make_rational(env, ctx->streams[index]->time_base));
+    put(env, &result, "start_time", make_timestamp(env, ctx->start_time));
+    put(env, &result, "duration", make_timestamp(env, ctx->duration));
+    put(env, &result, "pts", list);
+    avformat_close_input(&ctx);
+    put(env, &result, "log", take_log(env, &log));
+    return enif_make_tuple2(env, atom_ok, make_map(env, &result));
+}
+
+/*
+ * index_keyframes(path, stream_index) -> {:ok, %{time_base: {num, den}, start_time: int | nil,
+ *                                               duration: int | nil, pts: [int], log: binary}}
+ *                                      | {:error, {:open_failed | :no_stream_info | :no_index, message, log}}
+ * As keyframes/2, but from the container's index instead of its packets: Matroska's Cues, whose
+ * times are presentation times. Reads only the headers, the Cues and the first cluster (for the
+ * start time). :no_index for any other container, and for a Matroska file whose Cues don't list
+ * the stream. Only for a file with Cues (Thalia.Probe.Matroska): without them the seek that
+ * loads them falls back to reading packets, which can go through the whole file.
+ */
+static ERL_NIF_TERM index_keyframes_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]) {
+    ErlNifBinary path;
+    AVFormatContext *ctx = NULL;
+    char pathbuf[4096];
+    int index;
+    int ret;
+
+    if(!enif_inspect_binary(env, argv[0], &path) || !enif_get_int(env, argv[1], &index)) {
+        return enif_make_badarg(env);
+    }
+    if(path.size >= sizeof(pathbuf) || memchr(path.data, '\0', path.size) != NULL) {
+        return enif_make_badarg(env);
+    }
+    memcpy(pathbuf, path.data, path.size);
+    pathbuf[path.size] = '\0';
+
+    struct tls_log log = {.used = 0, .print_prefix = 1, .truncated = 0};
+    if(!enif_alloc_binary(LOG_LIMIT + sizeof LOG_TRUNCATED - 1, &log.logbuf)) {
+        return enif_raise_exception(env, enif_make_atom(env, "enomem"));
+    }
+    logger = &log;
+
+    ret = avformat_open_input(&ctx, pathbuf, NULL, NULL);
+    if(ret < 0) {
+        return make_av_error(env, atom_open_failed, ret, take_log(env, &log));
+    }
+    if(index < 0 || (unsigned)index >= ctx->nb_streams) {
+        avformat_close_input(&ctx);
+        take_log(env, &log);
+        return enif_make_badarg(env);
+    }
+    if(strcmp(ctx->iformat->name, "matroska,webm") != 0) {
+        avformat_close_input(&ctx);
+        return enif_make_tuple2(env, atom_error,
+            enif_make_tuple3(env, enif_make_atom(env, "no_index"),
+                             make_string(env, "only Matroska's Cues are read"), take_log(env, &log)));
+    }
+
+    /* The demuxer parses the Cues on the first seek. Nothing has read a packet yet, so every
+       entry is a Cue. */
+    AVStream *st = ctx->streams[index];
+    av_seek_frame(ctx, index, 0, AVSEEK_FLAG_BACKWARD);
+    int count = avformat_index_get_entries_count(st);
+    if(count < 2) {
+        avformat_close_input(&ctx);
+        return enif_make_tuple2(env, atom_error,
+            enif_make_tuple3(env, enif_make_atom(env, "no_index"),
+                             make_string(env, "the Cues don't list this stream"), take_log(env, &log)));
+    }
+
+    /* Built from the end, so the list comes out in index (time) order. Before the stream info
+       is found, as that reads packets and adds their keyframes to the index. */
+    ERL_NIF_TERM list = enif_make_list(env, 0);
+    for(int i = count; i > 0; i--) {
+        const AVIndexEntry *entry = avformat_index_get_entry(st, i - 1);
+        if(entry->flags & AVINDEX_KEYFRAME) {
+            list = enif_make_list_cell(env, enif_make_int64(env, entry->timestamp), list);
+        }
+    }
+
+    /* For the start time, which keyframes/2 measures from too. */
+    ret = avformat_find_stream_info(ctx, NULL);
+    if(ret < 0) {
+        avformat_close_input(&ctx);
+        return make_av_error(env, atom_no_stream_info, ret, take_log(env, &log));
+    }
+
+    MapBuilder result = {0};
+    put(env, &result, "time_base", make_rational(env, st->time_base));
+    put(env, &result, "start_time", make_timestamp(env, ctx->start_time));
+    put(env, &result, "duration", make_timestamp(env, ctx->duration));
+    put(env, &result, "pts", list);
+    avformat_close_input(&ctx);
+    put(env, &result, "log", take_log(env, &log));
     return enif_make_tuple2(env, atom_ok, make_map(env, &result));
 }
 
@@ -424,6 +611,8 @@ static int load_cb(ErlNifEnv *env, void **priv_data, ERL_NIF_TERM load_info) {
 static ErlNifFunc nif_funcs[] = {
     {"avcodec_version", 0, avcodec_version_nif},
     {"probe", 1, probe_nif, ERL_NIF_DIRTY_JOB_IO_BOUND},
+    {"keyframes", 2, keyframes_nif, ERL_NIF_DIRTY_JOB_IO_BOUND},
+    {"index_keyframes", 2, index_keyframes_nif, ERL_NIF_DIRTY_JOB_IO_BOUND},
 };
 
 ERL_NIF_INIT(Elixir.Thalia.Probe.NIF, nif_funcs, load_cb, NULL, NULL, NULL)

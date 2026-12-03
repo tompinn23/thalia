@@ -82,6 +82,16 @@ defmodule Thalia.MediaTest do
     assert unplayed.watch.unplayed_count == 4
   end
 
+  test "a next-up episode opened and left within a minute stays next up", %{scope: scope} do
+    firefly = Repo.get_by!(Item, type: :show, title: "Firefly")
+    {:ok, _} = Media.set_watched(scope, episode("Serenity").id, true)
+    {:ok, _} = Media.report_progress(scope, episode("The Train Job").id, 20_000)
+
+    assert [%{item: %Item{title: "The Train Job"}}] = Media.dashboard(scope).continue_watching
+    assert [%Item{title: "The Train Job"}] = Media.continue_watching(scope, []).items
+    assert Media.get_show_page(scope, firefly.id, nil).up_next.episode.title == "The Train Job"
+  end
+
   test "each user has their own progress", %{scope: scope} do
     {:ok, _} = Media.set_watched(scope, episode("Pilot").id, true)
 

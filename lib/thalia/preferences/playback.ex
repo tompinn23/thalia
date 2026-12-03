@@ -6,6 +6,8 @@ defmodule Thalia.Preferences.Playback do
   use Ecto.Schema
   import Ecto.Changeset
 
+  alias Thalia.Scanner.Languages
+
   @type t :: %__MODULE__{
           user_id: integer(),
           audio_languages: [String.t()],
@@ -41,14 +43,20 @@ defmodule Thalia.Preferences.Playback do
   defp languages(changeset, field) do
     changeset
     |> update_change(field, fn codes ->
-      codes |> Enum.map(&(&1 |> String.trim() |> String.downcase())) |> Enum.uniq()
+      codes |> Enum.map(&three_letters/1) |> Enum.uniq()
     end)
     |> validate_length(field, max: @max_languages)
     |> validate_change(field, fn field, codes ->
       case Enum.reject(codes, &Regex.match?(~r/^[a-z]{3}$/, &1)) do
         [] -> []
-        bad -> [{field, "#{Enum.join(bad, ", ")}: use three-letter language codes, like eng"}]
+        bad -> [{field, "#{Enum.join(bad, ", ")}: use language codes, like en or eng"}]
       end
     end)
+  end
+
+  # en and eng are eng; a code that isn't a language is kept as typed, for the error to name.
+  defp three_letters(code) do
+    code = code |> String.trim() |> String.downcase()
+    Languages.code(code) || code
   end
 end

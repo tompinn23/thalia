@@ -63,7 +63,7 @@ defmodule ThaliaWeb.AdminLive.Health do
                     :if={problem.path || problem.subtitle}
                     class="truncate font-mono text-xs text-muted"
                   >
-                    {problem.path || problem.subtitle}
+                    {if problem.path, do: display_path(problem.path), else: problem.subtitle}
                   </p>
                 </div>
                 <span :if={problem.detail} class="text-xs text-muted">{problem.detail}</span>

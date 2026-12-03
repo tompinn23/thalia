@@ -7,7 +7,7 @@ defmodule Thalia.Media.MediaFile do
 
   use Ecto.Schema
 
-  alias Thalia.Media.{Library, MediaStream}
+  alias Thalia.Media.{Chapter, Library, MediaStream}
 
   @type t :: %__MODULE__{
           id: integer(),
@@ -23,7 +23,8 @@ defmodule Thalia.Media.MediaFile do
           probed_at: DateTime.t() | nil,
           added_at: DateTime.t() | nil,
           updated_at: DateTime.t() | nil,
-          streams: [MediaStream.t()]
+          streams: [MediaStream.t()],
+          chapters: [Chapter.t()]
         }
 
   # path: absolute, on the server. mtime: the file's modification time when probed.
@@ -43,6 +44,7 @@ defmodule Thalia.Media.MediaFile do
     field :probed_at, :utc_datetime
 
     embeds_many :streams, MediaStream, on_replace: :delete
+    embeds_many :chapters, Chapter, on_replace: :delete
 
     timestamps(type: :utc_datetime, inserted_at: :added_at)
   end

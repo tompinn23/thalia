@@ -24,6 +24,13 @@ defmodule ThaliaWeb.AdminLive.Tasks do
           bar={scan_fraction(scan)}
         />
         <.task_card
+          :for={refresh <- @tasks.metadata.running}
+          kind="Metadata refresh"
+          title={library_name(@tasks, refresh.library_id)}
+          meta={refresh_detail(refresh)}
+          bar={fraction(refresh.done, refresh.total)}
+        />
+        <.task_card
           :if={@tasks.segments.running}
           kind="Intros and credits"
           title={library_name(@tasks, @tasks.segments.running.library_id)}
@@ -87,6 +94,13 @@ defmodule ThaliaWeb.AdminLive.Tasks do
           meta={"next #{ago(timer.next_scan_at)}"}
         />
         <.task_card
+          :for={failure <- @tasks.metadata.failed}
+          kind="Metadata refresh failed"
+          title={library_name(@tasks, failure.library_id)}
+          meta={ago(failure.at)}
+          error={failure.message}
+        />
+        <.task_card
           :for={failure <- @tasks.segments.failed}
           kind="Intros and credits failed"
           title={library_name(@tasks, failure.library_id)}
@@ -124,10 +138,8 @@ defmodule ThaliaWeb.AdminLive.Tasks do
 
   @impl true
   def handle_event("clear_trickplay", _params, socket) do
-    case Tasks.clear_trickplay_queue(socket.assigns.current_scope) do
-      {:ok, dropped} -> {:noreply, socket |> put_flash(:info, "Dropped #{dropped}.") |> load()}
-      {:error, reason} -> {:noreply, put_flash(socket, :error, error_message(reason))}
-    end
+    dropped = Tasks.clear_trickplay_queue(socket.assigns.current_scope)
+    {:noreply, socket |> put_flash(:info, "Dropped #{dropped}.") |> load()}
   end
 
   defp load(socket) do
@@ -152,6 +164,9 @@ defmodule ThaliaWeb.AdminLive.Tasks do
   defp scan_fraction(%{status: :running} = scan), do: fraction(processed(scan), scan.files_found)
   defp scan_fraction(_scan), do: nil
 
+  defp refresh_detail(%{total: 0}), do: "Starting…"
+  defp refresh_detail(%{done: done, total: total}), do: "#{done} of #{total} titles"
+
   defp segment_detail(%{phase: phase, done: done, total: total}) do
     {name, unit} =
       if phase == :chapters, do: {"Chapters", "files"}, else: {"Fingerprints", "seasons"}
@@ -168,7 +183,8 @@ defmodule ThaliaWeb.AdminLive.Tasks do
   defp trickplay_busy?(t), do: t.enabled and (t.running != [] or t.queued > 0)
 
   defp idle?(tasks) do
-    tasks.scans == [] and tasks.timers == [] and not trickplay_busy?(tasks.trickplay) and
+    tasks.scans == [] and tasks.timers == [] and tasks.metadata.running == [] and
+      tasks.metadata.failed == [] and not trickplay_busy?(tasks.trickplay) and
       tasks.trickplay.failed == [] and tasks.segments.running == nil and
       tasks.segments.queued == [] and tasks.segments.failed == []
   end

@@ -8,9 +8,9 @@ defmodule Thalia.Apps do
 
   ## Built-in clients
 
-  calliope's iOS and TV apps are made by `ensure_built_in_clients/0` (run by
-  `priv/repo/seeds.exs`) with fixed UUIDs, so they're the same on every
-  server. Released builds of those apps send the old readable ids
+  calliope's iOS and TV apps are made by `ensure_built_in_clients/0` (run as
+  the app starts, `Thalia.Application`) with fixed UUIDs, so they're the same
+  on every server. Released builds of those apps send the old readable ids
   ("calliope-ios", "calliope-tv"); `get_client/1` accepts those as aliases,
   so they keep working until the apps are updated to the UUIDs.
   """
@@ -20,6 +20,7 @@ defmodule Thalia.Apps do
   alias Thalia.Accounts.Scope
   alias Thalia.Apps.Client
   alias Thalia.Repo
+  alias Thalia.Security
 
   @scopes ~w(openid profile library:read playback library:manage admin)
   @grants [
@@ -88,9 +89,15 @@ defmodule Thalia.Apps do
           {:ok, Client.t()} | {:error, :forbidden | Ecto.Changeset.t()}
   def create_client(%Scope{} = scope, attrs) do
     if Scope.admin?(scope) do
-      %Client{}
-      |> Client.changeset(attrs, @scopes)
-      |> Repo.insert()
+      with {:ok, client} <- %Client{} |> Client.changeset(attrs, @scopes) |> Repo.insert() do
+        Security.record("client_created",
+          user: scope.user,
+          by: scope,
+          detail: "#{client.name} (#{client.client_id})"
+        )
+
+        {:ok, client}
+      end
     else
       {:error, :forbidden}
     end
@@ -104,7 +111,12 @@ defmodule Thalia.Apps do
          %Client{built_in: false} = client <- get_client(client_id) || {:error, :not_found} do
       # The codes and tokens go with it (on_delete: :delete_all).
       Repo.delete!(client)
-      :ok
+
+      Security.record("client_deleted",
+        user: scope.user,
+        by: scope,
+        detail: "#{client.name} (#{client.client_id})"
+      )
     else
       %Client{built_in: true} -> {:error, :built_in}
       error -> error

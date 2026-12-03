@@ -1,11 +1,8 @@
 defmodule Thalia.Libraries do
   @moduledoc """
-  Managing libraries (admin): adding them, their folders, scans, timed scans
-  and naming templates. See `Thalia.Media.Library` and `Thalia.Libraries.Scan`.
-
-  > #### Stubs {: .warning}
-  >
-  > Reads return empty data; changes return `{:error, :not_implemented}`.
+  Managing libraries (admin): adding, renaming and deleting them, their folders, scans,
+  timed scans, trickplay and naming templates. See `Thalia.Media.Library` and
+  `Thalia.Libraries.Scan`.
 
   ## Live progress
 
@@ -21,8 +18,9 @@ defmodule Thalia.Libraries do
   alias Thalia.Accounts.Scope
   alias Thalia.Libraries.Scan
   alias Thalia.Media.Library
-  alias Thalia.Stub
+  alias Thalia.Metadata.Refresher
   alias Thalia.Scanner
+  alias Thalia.Trickplay
 
   alias Thalia.Repo
   alias Thalia.Media.LibraryRoot
@@ -82,6 +80,31 @@ defmodule Thalia.Libraries do
     |> Repo.insert()
   end
 
+  @doc "Renames a library: `attrs` has `\"name\"`."
+  @spec rename_library(Scope.t(), integer(), map()) ::
+          {:ok, Library.t()} | {:error, :not_found | Ecto.Changeset.t()}
+  def rename_library(%Scope{} = _scope, library_id, attrs) do
+    with {:ok, library} <- fetch_library(library_id) do
+      library |> Library.rename_changeset(attrs) |> Repo.update()
+    end
+  end
+
+  @doc """
+  Deletes a library and everything the server knows about it: its files, titles, scans,
+  metadata, and users' progress on and list entries for its titles. The files on disk are
+  left alone. Its scan and metadata refresh are stopped first.
+  """
+  @spec delete_library(Scope.t(), integer()) :: {:ok, Library.t()} | {:error, :not_found}
+  def delete_library(%Scope{} = _scope, library_id) do
+    with {:ok, library} <- fetch_library(library_id) do
+      :ok = Scanner.cancel_scan(library.id)
+      :ok = Refresher.cancel(library.id)
+      :ok = Thalia.Segments.Queue.cancel(library.id)
+      # The rest goes with it: every table under libraries deletes on cascade.
+      {:ok, Repo.delete!(library)}
+    end
+  end
+
   @doc """
   Adds a folder that doesn't overlap another library's, and starts a scan to
   read it. A scan already queued or running doesn't see it: the next one does.
@@ -123,7 +146,11 @@ defmodule Thalia.Libraries do
           {:ok, Library.t()} | {:error, :not_found | Ecto.Changeset.t()}
   def update_automation(%Scope{} = _scope, library_id, attrs) do
     with {:ok, library} <- fetch_library(library_id) do
-      library |> Library.automation_changeset(attrs) |> Repo.update()
+      with {:ok, library} <- library |> Library.automation_changeset(attrs) |> Repo.update() do
+        # Switching auto trickplay on queues what's there already.
+        Trickplay.Queue.queue_automatically(library.id)
+        {:ok, library}
+      end
     end
   end
 
@@ -141,16 +168,46 @@ defmodule Thalia.Libraries do
 
   @doc "Queues a scan. `{:error, :already_scanning}` when one is queued or running."
   @spec start_scan(Scope.t(), integer()) ::
-          {:ok, Scan.t()} | {:error, :not_implemented | :not_found | :already_scanning}
-  def start_scan(%Scope{} = _scope, library_id), do: Scanner.start_scan(library_id)
+          {:ok, Scan.t()} | {:error, :not_found | :already_scanning}
+  def start_scan(%Scope{} = _scope, library_id) do
+    with {:ok, library} <- fetch_library(library_id), do: Scanner.start_scan(library.id)
+  end
+
+  @doc """
+  The library's newest scans (at most 20), newest first. Queued and running ones are the
+  scanner's live copies, with their counters as they are now.
+  """
+  @spec list_scans(Scope.t(), integer()) :: {:ok, [Scan.t()]} | {:error, :not_found}
+  def list_scans(%Scope{} = _scope, library_id) do
+    with {:ok, library} <- fetch_library(library_id) do
+      live = Enum.filter(Scanner.list_scans(), &(&1.library_id == library.id))
+      {:ok, recent_scans(library.id, live)}
+    end
+  end
+
+  @doc "Every scan queued or running now, oldest first: the scanner's live copies."
+  @spec list_active_scans(Scope.t()) :: [Scan.t()]
+  def list_active_scans(%Scope{} = _scope),
+    do: Enum.sort_by(Scanner.list_scans(), & &1.queued_at, DateTime)
+
+  @doc "One scan; the scanner's live copy while it's queued or running. Nil when there's none."
+  @spec get_scan(Scope.t(), integer()) :: Scan.t() | nil
+  def get_scan(%Scope{} = _scope, scan_id) do
+    Enum.find(Scanner.list_scans(), &(&1.id == scan_id)) || Repo.get(Scan, scan_id)
+  end
 
   @doc """
   Queues trickplay (seek-bar thumbnails) for the library's files that have
-  none. Returns how many files were queued (0 when all are made or queued).
+  none, retrying those that failed. Returns how many files were queued (0 when
+  all are made or queued). See `Thalia.Trickplay.Queue.queue_library/1`.
   """
   @spec queue_trickplay(Scope.t(), integer()) ::
-          {:ok, non_neg_integer()} | {:error, :not_implemented | :not_found}
-  def queue_trickplay(%Scope{} = _scope, _library_id), do: Stub.not_implemented()
+          {:ok, non_neg_integer()} | {:error, :not_found | :trickplay_disabled}
+  def queue_trickplay(%Scope{} = _scope, library_id) do
+    with {:ok, library} <- fetch_library(library_id) do
+      Trickplay.Queue.queue_library(library.id)
+    end
+  end
 
   @doc "Subscribes the caller to `{:scan, %Scan{}}` messages."
   def subscribe_scans do

@@ -3,6 +3,7 @@
 
 @import "tailwindcss" source(none);
 @import "phoenix-colocated/thalia/colocated.css";
+@import "./player.css";
 @source "../css";
 @source "../js";
 @source "../../lib/thalia_web";

@@ -8,6 +8,19 @@ config :pbkdf2_elixir, :rounds, 1
 # The MIX_TEST_PARTITION environment variable can be used
 # to provide built-in test partitioning in CI environment.
 # Run `mix help test` for more information.
+config :thalia, :data_dir, Path.expand("../tmp/test-data", __DIR__)
+
+# Timed scans would start on their own in the middle of tests: tests call
+# Thalia.Scanner.Timer.start_due_scans/0 themselves.
+config :thalia, :timed_scans, false
+
+# Every scan would queue intro and credits detection, which would outlive the test that
+# scanned. Tests run Thalia.Segments.Detector themselves.
+config :thalia, :segments, enabled: false
+config :thalia, :discovery, enabled: false
+config :thalia, :chapter_images, enabled: false
+config :mdns_lite, skip_udp: true
+
 config :thalia, Thalia.Repo,
   database: Path.expand("../thalia_test.db", __DIR__),
   pool_size: 5,

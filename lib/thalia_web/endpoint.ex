@@ -1,6 +1,8 @@
 defmodule ThaliaWeb.Endpoint do
   use Phoenix.Endpoint, otp_app: :thalia
 
+  require Logger
+
   # The session will be stored in the cookie and signed,
   # this means its contents can be read but not tampered with.
   # Set :encryption_salt if you would also like to encrypt it.
@@ -12,8 +14,9 @@ defmodule ThaliaWeb.Endpoint do
   ]
 
   socket "/live", Phoenix.LiveView.Socket,
-    websocket: [connect_info: [session: @session_options]],
-    longpoll: [connect_info: [session: @session_options]]
+    # peer_data: the client's address, for the audit log (ThaliaWeb.UserAuth).
+    websocket: [connect_info: [:peer_data, session: @session_options]],
+    longpoll: [connect_info: [:peer_data, session: @session_options]]
 
   # Serve at "/" the static files from "priv/static" directory.
   #
@@ -41,7 +44,8 @@ defmodule ThaliaWeb.Endpoint do
     cookie_key: "request_logger"
 
   plug Plug.RequestId
-  plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
+  plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint], log: {__MODULE__, :log_level, []}
+  plug :log_failed_get
 
   plug Plug.Parsers,
     parsers: [:urlencoded, :multipart, :json],
@@ -52,4 +56,27 @@ defmodule ThaliaWeb.Endpoint do
   plug Plug.Head
   plug Plug.Session, @session_options
   plug ThaliaWeb.Router
+
+  @doc """
+  The level Phoenix logs a request at: debug for GETs (segments, artwork and browsing, many a
+  minute), info for the rest. A GET that fails is logged at info by `log_failed_get/2`.
+  """
+  @spec log_level(Plug.Conn.t()) :: Logger.level()
+  def log_level(%Plug.Conn{method: "GET"}), do: :debug
+  def log_level(%Plug.Conn{}), do: :info
+
+  # One info line for a GET that fails (status 400 and up), with its path and query, which
+  # Phoenix's own lines for it (at debug) would have shown.
+  defp log_failed_get(%Plug.Conn{method: "GET"} = conn, _opts) do
+    Plug.Conn.register_before_send(conn, fn conn ->
+      if conn.status >= 400 do
+        query = if conn.query_string == "", do: "", else: "?" <> conn.query_string
+        Logger.info("GET #{conn.request_path}#{query} failed: #{conn.status}")
+      end
+
+      conn
+    end)
+  end
+
+  defp log_failed_get(conn, _opts), do: conn
 end

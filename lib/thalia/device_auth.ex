@@ -14,6 +14,7 @@ defmodule Thalia.DeviceAuth do
 
   alias Thalia.Accounts.Scope
   alias Thalia.OAuth
+  alias Thalia.Security
 
   @doc """
   What a code is asking for: `{:ok, %{user_code: "BCDF-GHJK", client: "calliope
@@ -39,6 +40,10 @@ defmodule Thalia.DeviceAuth do
   end
 
   @spec decide(Scope.t(), String.t(), boolean()) :: :ok | {:error, :not_found | :disabled}
-  def decide(%Scope{user: user}, user_code, approve?),
-    do: OAuth.decide_device(user, user_code, approve?)
+  def decide(%Scope{user: user} = scope, user_code, approve?) do
+    with :ok <- OAuth.decide_device(user, user_code, approve?) do
+      type = if approve?, do: "device_approved", else: "device_denied"
+      Security.record(type, user: user, by: scope, detail: "code #{user_code}")
+    end
+  end
 end

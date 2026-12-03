@@ -5,7 +5,9 @@ config :thalia, Thalia.Repo,
   database: Path.expand("../thalia_dev.db", __DIR__),
   pool_size: 5,
   stacktrace: true,
-  show_sensitive_data_on_connection_error: true
+  show_sensitive_data_on_connection_error: true,
+  # Every query, at debug, drowns the rest of the debug log: THALIA_SQL_LOG=1 shows them.
+  log: if(System.get_env("THALIA_SQL_LOG") == "1", do: :debug, else: false)
 
 # For development, we disable any cache and enable
 # debugging and code reloading.
@@ -16,13 +18,14 @@ config :thalia, Thalia.Repo,
 config :thalia, ThaliaWeb.Endpoint,
   # Binding to loopback ipv4 address prevents access from other machines.
   # Change to `ip: {0, 0, 0, 0}` to allow access from other machines.
-  http: [ip: {127, 0, 0, 1}],
+  http: [ip: {0, 0, 0, 0}],
   check_origin: false,
   code_reloader: true,
   debug_errors: true,
   secret_key_base: "YfkV3BCnM8WyycMNZ/4jJhTSVfjCiSS9ZQtA9sMwESorn07aXzULV+amlsPGXnA/",
   watchers: [
     esbuild: {Esbuild, :install_and_run, [:thalia, ~w(--sourcemap=inline --watch)]},
+    esbuild: {Esbuild, :install_and_run, [:jassub_worker, ~w(--sourcemap=inline)]},
     tailwind: {Tailwind, :install_and_run, [:thalia, ~w(--watch)]}
   ]
 

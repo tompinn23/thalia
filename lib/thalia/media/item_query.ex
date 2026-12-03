@@ -1,10 +1,11 @@
 defmodule Thalia.Media.ItemQuery do
   @moduledoc """
   Loads items with what isn't stored on their row: how many children and episodes they
-  have, how long they play, and one user's `Thalia.Media.WatchState` (for shows and
-  seasons, rolled up from their episodes).
+  have, how long they play, what the metadata providers know about them
+  (`Thalia.Metadata.ItemMetadata`), and one user's `Thalia.Media.WatchState` (for shows
+  and seasons, rolled up from their episodes).
 
-  Build a query from `items/1` (bindings `:item` and `:watch`), add `where`/`order_by`,
+  Build a query from `items/1` (bindings `:item`, `:metadata` and `:watch`), add `where`/`order_by`,
   and load it with `all/2` or `one/2`. `watched/1` filters by the same played rule the
   watch state uses.
   """
@@ -12,13 +13,20 @@ defmodule Thalia.Media.ItemQuery do
   import Ecto.Query
 
   alias Thalia.Media.{Item, WatchState}
+  alias Thalia.Metadata.ItemMetadata
   alias Thalia.Repo
 
-  @doc "Every item, with `user_id`'s watch row joined as `:watch` (nil where there is none)."
+  @doc """
+  Every item, with its metadata joined as `:metadata` and `user_id`'s watch row as
+  `:watch` (nil where there is none).
+  """
   @spec items(integer()) :: Ecto.Query.t()
   def items(user_id) do
     from(i in Item,
       as: :item,
+      left_join: m in ItemMetadata,
+      as: :metadata,
+      on: m.item_id == i.id,
       left_join: w in "watch_states",
       as: :watch,
       on: w.item_id == i.id and w.user_id == ^user_id
@@ -65,6 +73,7 @@ defmodule Thalia.Media.ItemQuery do
   @spec extras(integer()) :: %{atom() => Ecto.Query.dynamic_expr()}
   defp extras(user_id) do
     %{
+      metadata: dynamic([metadata: m], m),
       child_count:
         dynamic(
           [item: i],
@@ -166,6 +175,45 @@ defmodule Thalia.Media.ItemQuery do
         duration_ms: x.duration_ms,
         watch: watch_state(item.type, x)
     }
+    |> with_metadata(x.metadata)
+  end
+
+  # The providers' title wins over the one from the file name; ids found from the names
+  # stay, and the providers' fill the gaps. Their artwork kinds are served by
+  # ThaliaWeb.ImageController.
+  @spec with_metadata(Item.t(), ItemMetadata.t() | nil) :: Item.t()
+  defp with_metadata(item, nil), do: item
+
+  defp with_metadata(item, metadata) do
+    %{
+      item
+      | title: metadata.title || item.title,
+        year: item.year || (metadata.air_date && metadata.air_date.year),
+        imdb_id: item.imdb_id || metadata.imdb_id,
+        tmdb_id: item.tmdb_id || metadata.tmdb_id,
+        tvdb_id: item.tvdb_id || metadata.tvdb_id,
+        overview: metadata.overview,
+        genres: metadata.genres,
+        rating: metadata.rating,
+        air_date: metadata.air_date,
+        network: metadata.network,
+        images: metadata.images |> Map.keys() |> Enum.flat_map(&image_kind/1) |> Enum.sort()
+    }
+  end
+
+  @image_kinds %{
+    "backdrop" => :backdrop,
+    "banner" => :banner,
+    "logo" => :logo,
+    "poster" => :poster,
+    "thumb" => :thumb
+  }
+
+  defp image_kind(kind) do
+    case @image_kinds do
+      %{^kind => atom} -> [atom]
+      _ -> []
+    end
   end
 
   @spec watch_state(Item.item_type(), map()) :: WatchState.t()

@@ -69,7 +69,7 @@ defmodule ThaliaWeb.UserAuth do
     with {token, conn} <- ensure_user_token(conn),
          {user, token_inserted_at} <- Accounts.get_user_by_session_token(token) do
       conn
-      |> assign(:current_scope, Scope.for_user(user))
+      |> assign(:current_scope, user |> Scope.for_user() |> Scope.put_ip(conn.remote_ip))
       |> maybe_reissue_user_session_token(user, token_inserted_at)
     else
       nil -> assign(conn, :current_scope, Scope.for_user(nil))
@@ -267,7 +267,11 @@ defmodule ThaliaWeb.UserAuth do
           Accounts.get_user_by_session_token(user_token)
         end || {nil, nil}
 
-      Scope.for_user(user)
+      # The client's address when the socket has it (connect_info: [:peer_data]).
+      case Phoenix.LiveView.get_connect_info(socket, :peer_data) do
+        %{address: address} -> user |> Scope.for_user() |> Scope.put_ip(address)
+        nil -> Scope.for_user(user)
+      end
     end)
   end
 

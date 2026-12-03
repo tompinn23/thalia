@@ -213,13 +213,9 @@ defmodule Thalia.Scanner.NamingTemplate do
         [] ->
           {".*?", false, fields}
 
-        [:episode] ->
-          {episode, fields} = capture(fields, :episode, "\\d{1,4}")
-          {[episode, @more_episodes], true, fields}
-
         [field] ->
           {body, fields} = capture(fields, field, pattern(field))
-          {body, field in @required, fields}
+          {[body, more_episodes(field)], field in @required, fields}
       end
 
     {[literal(prefix), body, literal(suffix)], required, fields}
@@ -231,7 +227,12 @@ defmodule Thalia.Scanner.NamingTemplate do
   defp pattern(:tmdb), do: "\\d+"
   defp pattern(:tvdb), do: "\\d+"
   defp pattern(:season), do: "\\d{1,4}"
+  defp pattern(:episode), do: "\\d{1,4}"
   defp pattern(:episode_title), do: ".*?"
+
+  # An episode token also takes the further episodes of a multi-episode file.
+  defp more_episodes(:episode), do: @more_episodes
+  defp more_episodes(_field), do: ""
 
   # A named group the first time a field appears; a plain group for repeats (PCRE forbids
   # duplicate names).

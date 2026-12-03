@@ -10,6 +10,7 @@ defmodule Thalia.MixProject do
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
       deps: deps(),
+      dialyzer: [ignore_warnings: ".dialyzer_ignore.exs"],
       compilers: [:phoenix_live_view, :elixir_make] ++ Mix.compilers(),
       # The probe NIF: see Makefile. On Windows, mingw-w64's make (on PATH) rather than nmake.
       make_executable: if(match?({:win32, _}, :os.type()), do: "mingw32-make", else: "make"),
@@ -25,7 +26,7 @@ defmodule Thalia.MixProject do
   def application do
     [
       mod: {Thalia.Application, []},
-      extra_applications: [:logger, :runtime_tools]
+      extra_applications: [:logger, :runtime_tools, :xmerl]
     ]
   end
 
@@ -77,6 +78,8 @@ defmodule Thalia.MixProject do
       {:swoosh, "~> 1.16"},
       {:req, "~> 0.5"},
       {:nimble_pool, "~> 1.2"},
+      {:mdns_lite, "~> 0.9.3"},
+      {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
       {:gettext, "~> 1.0"},
@@ -101,10 +104,11 @@ defmodule Thalia.MixProject do
       "ecto.reset": ["ecto.drop", "ecto.setup"],
       test: ["ecto.create --quiet", "ecto.migrate --quiet", "test"],
       "assets.setup": ["tailwind.install --if-missing", "esbuild.install --if-missing"],
-      "assets.build": ["compile", "tailwind thalia", "esbuild thalia"],
+      "assets.build": ["compile", "tailwind thalia", "esbuild thalia", "esbuild jassub_worker"],
       "assets.deploy": [
         "tailwind thalia --minify",
         "esbuild thalia --minify",
+        "esbuild jassub_worker --minify",
         "phx.digest"
       ],
       precommit: ["compile --warnings-as-errors", "deps.unlock --unused", "format", "test"]

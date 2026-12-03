@@ -9,7 +9,7 @@ defmodule ThaliaWeb.OAuth.TokenController do
   alias Thalia.OAuth
 
   def token(conn, params) do
-    case OAuth.token(params, user_agent(conn)) do
+    case OAuth.token(params, user_agent(conn), conn.remote_ip) do
       {:ok, tokens} -> render(conn, :token, tokens: tokens)
       {:error, error, description} -> error(conn, error, description)
     end

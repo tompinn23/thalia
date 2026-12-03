@@ -150,13 +150,8 @@ defmodule ThaliaWeb.AdminLive.Security do
   def handle_event("rotate", params, socket) do
     immediate? = params["immediate"] == "true"
 
-    case Security.rotate_keys(socket.assigns.current_scope, immediate: immediate?) do
-      {:ok, _kid} ->
-        {:noreply, assign(socket, :keys, Security.list_keys(socket.assigns.current_scope))}
-
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, error_message(reason))}
-    end
+    {:ok, _kid} = Security.rotate_keys(socket.assigns.current_scope, immediate: immediate?)
+    {:noreply, assign(socket, :keys, Security.list_keys(socket.assigns.current_scope))}
   end
 
   def handle_event("filter", %{"filter" => %{"problems" => problems}}, socket) do

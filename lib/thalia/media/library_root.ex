@@ -2,6 +2,13 @@ defmodule Thalia.Media.LibraryRoot do
   use Ecto.Schema
   import Ecto.Changeset
 
+  @type t :: %__MODULE__{
+          id: integer() | nil,
+          path: String.t() | nil,
+          library_id: integer() | nil,
+          inserted_at: DateTime.t() | nil
+        }
+
   schema "library_roots" do
     field :path, :string
     belongs_to :library, Thalia.Media.Library

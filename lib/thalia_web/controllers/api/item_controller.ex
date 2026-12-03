@@ -1,8 +1,13 @@
 defmodule ThaliaWeb.API.ItemController do
   @moduledoc """
-  `GET /api/v1/libraries/:libraryId/items` (`listLibraryItems` in
-  priv/openapi.yaml): a library's top-level items, filtered and sorted
-  before paging.
+  Items, for browsing (`library:read`):
+
+    * `GET /api/v1/libraries/:libraryId/items` (`listLibraryItems`): a library's shows and
+      movies, filtered and sorted before paging
+    * `GET /api/v1/items/:itemId` (`getItem`): an `ItemDetail`
+    * `GET /api/v1/items/:itemId/children` (`listItemChildren`), `.../episodes`
+      (`listItemEpisodes`), `.../files` (`listItemFiles`)
+    * `GET /api/v1/search/:query` (`search`)
 
   The shape of every API action: check the params, call the context with the
   caller's scope, render with a `*JSON` module. Failures fall through to
@@ -13,22 +18,59 @@ defmodule ThaliaWeb.API.ItemController do
   import Ecto.Changeset
 
   alias Thalia.Media
+  alias ThaliaWeb.API.{MediaFileJSON, Params}
 
   import ThaliaWeb.API.Auth, only: [require_scope: 2]
 
   action_fallback ThaliaWeb.API.FallbackController
 
-  # The spec's `security: [{bearer: [library:read]}]` for this operation.
+  # The spec's `security: [{bearer: [library:read]}]` for these operations.
   plug :require_scope, "library:read"
 
   def index(conn, params) do
     scope = conn.assigns.current_scope
 
     with {:ok, opts} <- list_params(params),
-         {:ok, library_id} <- id(params["libraryId"]),
+         {:ok, library_id} <- Params.id(params["libraryId"]),
          %Media.Library{} = library <- Media.get_library(scope, library_id) do
       page = Media.list_library_items(scope, library.id, opts)
       render(conn, :index, page: page)
+    end
+  end
+
+  def show(conn, %{"itemId" => item_id}) do
+    with {:ok, id} <- Params.id(item_id),
+         %{} = detail <- Media.get_item_detail(conn.assigns.current_scope, id) do
+      render(conn, :detail, detail: detail)
+    end
+  end
+
+  def children(conn, %{"itemId" => item_id} = params) do
+    with {:ok, id} <- Params.id(item_id),
+         {:ok, page} <- Params.page(params),
+         {:ok, page} <- Media.list_children(conn.assigns.current_scope, id, page) do
+      render(conn, :index, page: page)
+    end
+  end
+
+  def episodes(conn, %{"itemId" => item_id} = params) do
+    with {:ok, id} <- Params.id(item_id),
+         {:ok, page} <- Params.page(params),
+         {:ok, page} <- Media.list_episodes(conn.assigns.current_scope, id, page) do
+      render(conn, :index, page: page)
+    end
+  end
+
+  def files(conn, %{"itemId" => item_id}) do
+    with {:ok, id} <- Params.id(item_id),
+         {:ok, files} <- Media.list_files(conn.assigns.current_scope, id) do
+      conn |> put_view(json: MediaFileJSON) |> render(:index, files: files)
+    end
+  end
+
+  def search(conn, %{"query" => query} = params) do
+    with {:ok, page} <- Params.page(params) do
+      render(conn, :index, page: Media.search(conn.assigns.current_scope, query, page))
     end
   end
 
@@ -67,13 +109,6 @@ defmodule ThaliaWeb.API.ItemController do
 
       error ->
         error
-    end
-  end
-
-  defp id(param) do
-    case ThaliaWeb.MediaHelpers.parse_id(param) do
-      nil -> {:error, :not_found}
-      id -> {:ok, id}
     end
   end
 end

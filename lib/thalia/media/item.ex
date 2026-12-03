@@ -53,12 +53,12 @@ defmodule Thalia.Media.Item do
   # child_count: seasons of a show, episodes of a season; 0 for movies and episodes.
   # episode_count: episodes of a show or season; nil for movies and episodes.
   # duration_ms: movies and episodes, the longest of their files.
-  # images: which artwork kinds exist, alphabetically.
+  # images: which artwork kinds there are (local files or the providers'), alphabetically.
   # rating: 0.0..10.0. air_date: first aired, or released (movies).
   # network: TV network, or a movie's studio.
   # watch: the current user's progress; nil when not loaded.
-  # Virtual fields aren't stored yet: counts and duration will be computed when
-  # loading, artwork and metadata come with the scrapers, watch is per user.
+  # Virtual fields are filled by Thalia.Media.ItemQuery: counts and duration are computed,
+  # metadata and artwork kinds come from Thalia.Metadata.ItemMetadata, watch is per user.
   schema "items" do
     belongs_to :library, Library
     belongs_to :parent, __MODULE__

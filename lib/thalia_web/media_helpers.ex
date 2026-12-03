@@ -35,11 +35,8 @@ defmodule ThaliaWeb.MediaHelpers do
   def play_path(%Item{}), do: nil
 
   @doc """
-  Artwork URL, scaled by the server to fit `width`; nil when the item has
-  none of that kind.
-
-  > The `/media/...` route doesn't exist yet: it's yours to add, probably as
-  > a controller that sends the cached image file.
+  Artwork URL (see `ThaliaWeb.ImageController`), to be scaled by the server to fit
+  `width`; nil when the item has none of that kind.
   """
   def image_url(nil, _kind, _width), do: nil
 
@@ -48,6 +45,15 @@ defmodule ThaliaWeb.MediaHelpers do
   end
 
   ## Text
+
+  @doc ~S"""
+  A path as people expect to read it: a Windows drive letter in capitals ("e:/TV" to
+  "E:/TV"). Paths are stored as `Path.expand/1` leaves them, which lowercases the letter.
+  """
+  def display_path(<<drive, ?:, rest::binary>>) when drive in ?a..?z,
+    do: <<drive - 32, ?:, rest::binary>>
+
+  def display_path(path) when is_binary(path), do: path
 
   @doc ~S'"2019 · 1h 52m" for a movie, "3 seasons · 24 episodes" for a show.'
   def item_subtitle(%Item{} = item) do
@@ -210,7 +216,21 @@ defmodule ThaliaWeb.MediaHelpers do
   def error_message(:not_implemented), do: "That isn't implemented yet."
   def error_message(:not_found), do: "That doesn't exist (any more)."
   def error_message(:already_scanning), do: "It's being scanned already."
+  def error_message(:already_refreshing), do: "Its metadata is being refreshed already."
+  def error_message(:trickplay_disabled), do: "Trickplay is turned off on this server."
+  def error_message({:unavailable, message}), do: message
+
+  def error_message({kind, message}) when kind in [:open_failed, :no_stream_info, :read_failed],
+    do: "The file couldn't be read: #{message}"
+
+  def error_message(reason) when reason in [:probe_crashed, :probe_timeout],
+    do: "The file couldn't be read (#{reason})."
+
   def error_message(:last_root), do: "A library keeps at least one folder."
+
+  def error_message(:local_provider),
+    do: "The local provider can't be removed. Switch it off instead."
+
   def error_message(:built_in), do: "Built-in apps can't be removed."
   def error_message(:forbidden), do: "You aren't allowed to do that."
   def error_message(:disabled), do: "This account is switched off."
@@ -221,6 +241,8 @@ defmodule ThaliaWeb.MediaHelpers do
   def error_message(:last_admin),
     do: "The last working admin can't be removed, demoted or disabled."
 
+  def error_message(:locked), do: "It's set in the server's config, so it can't be changed here."
+  def error_message({:invalid, message}), do: "It #{message}."
   def error_message(:wrong_token), do: "That setup token is wrong."
   def error_message(:already_set_up), do: "This server is already set up."
   def error_message(:too_many_attempts), do: "Too many attempts. Wait a while and try again."

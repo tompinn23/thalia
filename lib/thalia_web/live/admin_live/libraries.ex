@@ -1,18 +1,19 @@
 defmodule ThaliaWeb.AdminLive.Libraries do
   @moduledoc """
-  Libraries (admin): scan them, see how scans went, manage folders, timed
-  scans and naming templates, and add new ones.
+  Libraries (admin): scan them, refresh their metadata, see how scans went, manage
+  folders, timed scans and naming templates, rename and delete them, and add new ones.
 
   Each card can open one panel at a time (`@panels`, library id => panel).
   There are only ever a handful of libraries and each has its own UI state,
   so this page keeps them in a plain assign rather than a stream.
 
   Scan progress arrives as `{:scan, scan}` messages from
-  `Thalia.Libraries.subscribe_scans/0`.
+  `Thalia.Libraries.subscribe_scans/0`, metadata refreshes as `{:metadata_refresh, ...}`
+  from `Thalia.Metadata.Refresher.subscribe/0`.
   """
   use ThaliaWeb, :live_view
 
-  alias Thalia.Libraries
+  alias Thalia.{Libraries, Metadata}
 
   @naming_fields [
     {:show_folder, "Show folder", "{Series TitleYear} {imdb-{ImdbId}}", :shows},
@@ -83,6 +84,25 @@ defmodule ThaliaWeb.AdminLive.Libraries do
           </.form>
         </.admin_card>
 
+        <script :type={Phoenix.LiveView.ColocatedHook} name=".RenameOnDoubleClick">
+          export default {
+            mounted() {
+              this.el.addEventListener("dblclick", () =>
+                this.pushEvent("start_rename", {id: Number(this.el.dataset.libraryId)})
+              )
+            }
+          }
+        </script>
+
+        <script :type={Phoenix.LiveView.ColocatedHook} name=".SelectOnMount">
+          export default {
+            mounted() {
+              this.el.focus()
+              this.el.select()
+            }
+          }
+        </script>
+
         <.empty :if={@libraries == []} id="no-libraries">
           No libraries yet. Add one, pointing at a folder of shows or movies.
         </.empty>
@@ -95,23 +115,78 @@ defmodule ThaliaWeb.AdminLive.Libraries do
           <% library = entry.library %> <% latest = List.first(entry.scans) %>
           <header class="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <h3 class="text-lg font-semibold">{library.name}</h3>
+              <.form
+                :if={@renaming == library.id}
+                for={to_form(%{"name" => library.name}, as: :library)}
+                id={"rename-#{library.id}"}
+                phx-submit="rename"
+              >
+                <input type="hidden" name="library_id" value={library.id} />
+                <input
+                  type="text"
+                  name="library[name]"
+                  id={"name-#{library.id}"}
+                  value={library.name}
+                  aria-label="Library name"
+                  required
+                  phx-hook=".SelectOnMount"
+                  phx-keydown="cancel_rename"
+                  phx-key="Escape"
+                  phx-blur="cancel_rename"
+                  class="w-full border border-accent bg-bg px-2 py-0.5 text-lg font-semibold outline-none"
+                />
+              </.form>
+
+              <h3
+                :if={@renaming != library.id}
+                id={"library-name-#{library.id}"}
+                phx-hook=".RenameOnDoubleClick"
+                data-library-id={library.id}
+                title="Double-click to rename"
+                class="cursor-text text-lg font-semibold"
+              >
+                {library.name}
+              </h3>
 
               <.meta>{summary(entry)}</.meta>
 
               <p :for={root <- library.roots} class="mt-1 font-mono text-xs text-muted">
-                {root.path}
+                {display_path(root.path)}
               </p>
             </div>
 
-            <.button
-              variant="ghost"
-              phx-click="scan"
-              phx-value-id={library.id}
-              disabled={latest && latest.status in [:queued, :running]}
-            >
-              {if latest && latest.status in [:queued, :running], do: "Scanning…", else: "Scan now"}
-            </.button>
+            <div class="flex flex-wrap gap-2">
+              <.button
+                id={"refresh-metadata-#{library.id}"}
+                variant="ghost"
+                phx-click="refresh_metadata"
+                phx-value-id={library.id}
+                disabled={MapSet.member?(@refreshing, library.id)}
+              >
+                {if MapSet.member?(@refreshing, library.id),
+                  do: "Refreshing…",
+                  else: "Refresh metadata"}
+              </.button>
+
+              <.button
+                variant="ghost"
+                phx-click="scan"
+                phx-value-id={library.id}
+                disabled={latest && latest.status in [:queued, :running]}
+              >
+                {if latest && latest.status in [:queued, :running], do: "Scanning…", else: "Scan now"}
+              </.button>
+
+              <.button
+                id={"delete-library-#{library.id}"}
+                variant="danger"
+                phx-click="delete"
+                phx-value-id={library.id}
+                data-confirm={"Delete #{library.name}? Its titles, scans, metadata, and everyone's progress on them go. The files on disk are left alone."}
+              >
+                Delete
+              </.button>
+            </div>
           </header>
 
           <div class="mt-4">
@@ -123,6 +198,10 @@ defmodule ThaliaWeb.AdminLive.Libraries do
                 {ago(latest.finished_at || latest.started_at || latest.queued_at)} · {latest.files_found} found, {latest.files_added} added, {latest.files_updated} updated, {latest.files_removed} removed
                 <span :if={latest.files_failed > 0} class="text-danger">
                   , {latest.files_failed} failed
+                </span>
+
+                <span :if={latest.keyframes_total > 0} id={"keyframes-#{library.id}"}>
+                  · keyframes read {latest.keyframes_done}/{latest.keyframes_total}
                 </span>
               </span>
             </div>
@@ -169,7 +248,7 @@ defmodule ThaliaWeb.AdminLive.Libraries do
                     :for={root <- library.roots}
                     class="flex items-center justify-between gap-3 px-3 py-2"
                   >
-                    <code class="text-sm">{root.path}</code>
+                    <code class="text-sm">{display_path(root.path)}</code>
                     <.button
                       variant="ghost"
                       size="sm"
@@ -299,11 +378,18 @@ defmodule ThaliaWeb.AdminLive.Libraries do
 
   @impl true
   def mount(_params, _session, socket) do
-    if connected?(socket), do: Libraries.subscribe_scans()
+    if connected?(socket) do
+      Libraries.subscribe_scans()
+      Metadata.Refresher.subscribe()
+    end
+
+    refreshing = MapSet.new(Metadata.refreshing_libraries(socket.assigns.current_scope))
 
     {:ok,
      socket
      |> assign(page_title: "Libraries", add_form: nil, panels: %{}, naming_fields: @naming_fields)
+     |> assign(:renaming, nil)
+     |> assign(:refreshing, refreshing)
      |> load()}
   end
 
@@ -324,6 +410,55 @@ defmodule ThaliaWeb.AdminLive.Libraries do
       end)
 
     {:noreply, assign(socket, :libraries, libraries)}
+  end
+
+  def handle_info({:metadata_refresh, library_id, :running}, socket) do
+    {:noreply, update(socket, :refreshing, &MapSet.put(&1, library_id))}
+  end
+
+  def handle_info({:metadata_refresh, library_id, {:done, result}}, socket) do
+    counts =
+      if library_type(socket, library_id) == :shows,
+        do: "#{result.shows} shows, #{result.seasons} seasons, #{result.episodes} episodes",
+        else: "#{result.movies} movies"
+
+    failures =
+      case result.failures do
+        [] -> ""
+        failures -> ". Provider errors: " <> Enum.join(failures, "; ")
+      end
+
+    {:noreply,
+     socket
+     |> update(:refreshing, &MapSet.delete(&1, library_id))
+     |> put_flash(
+       if(result.failures == [], do: :info, else: :error),
+       "Metadata of #{library_name(socket, library_id)} refreshed: #{counts}#{failures}"
+     )}
+  end
+
+  def handle_info({:metadata_refresh, library_id, {:failed, message}}, socket) do
+    {:noreply,
+     socket
+     |> update(:refreshing, &MapSet.delete(&1, library_id))
+     |> put_flash(:error, "Refreshing #{library_name(socket, library_id)} failed: #{message}")}
+  end
+
+  defp library_entry(socket, library_id),
+    do: Enum.find(socket.assigns.libraries, &(&1.library.id == library_id))
+
+  defp library_name(socket, library_id) do
+    case library_entry(socket, library_id) do
+      nil -> "library #{library_id}"
+      entry -> entry.library.name
+    end
+  end
+
+  defp library_type(socket, library_id) do
+    case library_entry(socket, library_id) do
+      nil -> nil
+      entry -> entry.library.type
+    end
   end
 
   @impl true
@@ -398,6 +533,14 @@ defmodule ThaliaWeb.AdminLive.Libraries do
     end
   end
 
+  def handle_event("refresh_metadata", %{"id" => id}, socket) do
+    # The button updates from the {:metadata_refresh, ...} messages.
+    case Metadata.refresh_library(socket.assigns.current_scope, String.to_integer(id)) do
+      :ok -> {:noreply, socket}
+      {:error, reason} -> {:noreply, put_flash(socket, :error, error_message(reason))}
+    end
+  end
+
   def handle_event("queue_trickplay", %{"id" => id}, socket) do
     socket.assigns.current_scope
     |> Libraries.queue_trickplay(String.to_integer(id))
@@ -434,6 +577,35 @@ defmodule ThaliaWeb.AdminLive.Libraries do
     socket.assigns.current_scope
     |> Libraries.update_automation(String.to_integer(id), attrs)
     |> reply(socket, "Saved.")
+  end
+
+  # The name's double-click (the .RenameOnDoubleClick hook) turns it into a text box.
+  def handle_event("start_rename", %{"id" => id}, socket) when is_integer(id),
+    do: {:noreply, assign(socket, :renaming, id)}
+
+  def handle_event("cancel_rename", _params, socket),
+    do: {:noreply, assign(socket, :renaming, nil)}
+
+  def handle_event("rename", %{"library_id" => id, "library" => params}, socket) do
+    socket.assigns.current_scope
+    |> Libraries.rename_library(String.to_integer(id), params)
+    |> reply(assign(socket, :renaming, nil), "Renamed.")
+  end
+
+  def handle_event("delete", %{"id" => id}, socket) do
+    id = String.to_integer(id)
+
+    case Libraries.delete_library(socket.assigns.current_scope, id) do
+      {:ok, library} ->
+        {:noreply,
+         socket
+         |> update(:panels, &Map.delete(&1, id))
+         |> put_flash(:info, "Deleted #{library.name}.")
+         |> load()}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, error_message(reason))}
+    end
   end
 
   def handle_event("save_naming", %{"library_id" => id, "naming" => params}, socket) do

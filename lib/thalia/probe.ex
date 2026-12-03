@@ -1,18 +1,18 @@
 defmodule Thalia.Probe do
   @moduledoc """
-  What a media file contains, for `Thalia.Media.MediaFile`: its container, duration, bit rate and
-  `Thalia.Media.MediaStream`s.
+  What a media file contains, for `Thalia.Media.MediaFile`: its container, duration, bit rate,
+  `Thalia.Media.MediaStream`s and `Thalia.Media.Chapter`s.
 
   `Thalia.Probe.NIF` returns FFmpeg's own values, run in a separate VM by `Thalia.Probe.Worker`;
   this decides what they mean. FFmpeg uses 0 or -99 for "not known" in many fields, and those
   become nil here.
 
-  Not done yet: `complexity` of ASS/SSA subtitles (always nil), which needs the track's styles
-  and events rather than its stream parameters.
+  Subtitles' `complexity` is left nil: it needs the track's events, not its stream parameters,
+  so it's measured when a playback needs it (`Thalia.Subtitles.complexity/3`).
   """
 
-  alias Thalia.Media.MediaStream
-  alias Thalia.Probe.Worker
+  alias Thalia.Media.{Chapter, MediaStream}
+  alias Thalia.Probe.{Matroska, Worker}
 
   require Logger
 
@@ -20,7 +20,8 @@ defmodule Thalia.Probe do
           container: String.t(),
           duration_ms: non_neg_integer() | nil,
           bit_rate: pos_integer() | nil,
-          streams: [MediaStream.t()]
+          streams: [MediaStream.t()],
+          chapters: [Chapter.t()]
         }
 
   # AV_PROFILE_UNKNOWN / AV_LEVEL_UNKNOWN in libavcodec/defs.h.
@@ -44,7 +45,7 @@ defmodule Thalia.Probe do
           | {:error, :probe_crashed | :probe_timeout}
   def probe(path) when is_binary(path) do
     case Worker.probe(Worker, path) do
-      {:ok, %{format: format, streams: streams, log: log}} ->
+      {:ok, %{format: format, streams: streams, chapters: chapters, log: log}} ->
         log_ffmpeg(path, log)
 
         {:ok,
@@ -53,7 +54,8 @@ defmodule Thalia.Probe do
            # The format's start_time and duration are in AV_TIME_BASE units: microseconds.
            duration_ms: format.duration && div(format.duration, 1000),
            bit_rate: positive(format.bit_rate),
-           streams: Enum.map(streams, &stream/1)
+           streams: Enum.map(streams, &stream/1),
+           chapters: Enum.map(chapters, &chapter/1)
          }}
 
       {:error, {kind, message, log}} ->
@@ -65,8 +67,83 @@ defmodule Thalia.Probe do
     end
   end
 
+  @doc """
+  Where stream `stream_index`'s keyframes are, in ms of file time (what `ffmpeg -ss` means:
+  from the file's start time), ascending; and the file's duration. A copied stream can only be
+  cut at its keyframes. Reads the whole file.
+  """
+  @spec keyframes(String.t(), non_neg_integer()) ::
+          {:ok, %{keyframes_ms: [non_neg_integer()], duration_ms: non_neg_integer() | nil}}
+          | {:error, {:open_failed | :no_stream_info | :read_failed, String.t()}}
+          | {:error, :probe_crashed | :probe_timeout}
+  def keyframes(path, stream_index) when is_binary(path),
+    do: keyframes_result(path, Worker.keyframes(Worker, path, stream_index))
+
+  @doc """
+  As `keyframes/2`, but from the container's index (Matroska's Cues), reading only the headers
+  and the index: `{:error, {:no_index, message}}` for a file without one. The index is the
+  muxer's list, not the packets' flags ffmpeg cuts at, so it may leave some out.
+  """
+  @spec index_keyframes(String.t(), non_neg_integer()) ::
+          {:ok, %{keyframes_ms: [non_neg_integer()], duration_ms: non_neg_integer() | nil}}
+          | {:error, {:open_failed | :no_stream_info | :no_index, String.t()}}
+          | {:error, :probe_crashed | :probe_timeout}
+  def index_keyframes(path, stream_index) when is_binary(path) do
+    case Matroska.cues?(path) do
+      {:ok, true} ->
+        keyframes_result(path, Worker.index_keyframes(Worker, path, stream_index))
+
+      {:ok, false} ->
+        {:error, {:no_index, "not Matroska with Cues"}}
+
+      {:error, reason} ->
+        {:error, {:open_failed, :file.format_error(reason) |> to_string()}}
+    end
+  end
+
+  defp keyframes_result(path, result) do
+    case result do
+      {:ok, %{time_base: {num, den}, start_time: start, duration: duration, pts: pts, log: log}} ->
+        log_ffmpeg(path, log)
+        start_ms = div(start || 0, 1000)
+
+        {:ok,
+         %{
+           keyframes_ms: pts |> Enum.map(&(div(&1 * num * 1000, den) - start_ms)) |> ascending(),
+           duration_ms: duration && div(duration, 1000)
+         }}
+
+      {:error, {kind, message, log}} ->
+        log_ffmpeg(path, log)
+        {:error, {kind, message}}
+
+      {:error, reason} when reason in [:probe_crashed, :probe_timeout] ->
+        {:error, reason}
+    end
+  end
+
+  # Keyframes come in file order, which a reordered or broken stream can make go back; only
+  # those after the last are kept, and none before the start.
+  defp ascending(times) do
+    times
+    |> Enum.reduce([], fn
+      ms, [last | _] = kept when ms <= last -> kept
+      ms, kept when ms < 0 -> kept
+      ms, kept -> [ms | kept]
+    end)
+    |> Enum.reverse()
+  end
+
   defp log_ffmpeg(_path, nil), do: :ok
   defp log_ffmpeg(path, log), do: Logger.debug(fn -> "FFmpeg on #{path}:\n#{log}" end, path: path)
+
+  defp chapter(%{time_base: {num, den}, start: start, end: stop, metadata: metadata}) do
+    %Chapter{
+      start_ms: div(start * num * 1000, den),
+      end_ms: div(stop * num * 1000, den),
+      title: Map.get(metadata, "title")
+    }
+  end
 
   defp stream(%{index: index, type: type, metadata: metadata, disposition: disposition} = raw) do
     %MediaStream{

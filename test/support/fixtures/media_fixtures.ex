@@ -4,7 +4,7 @@ defmodule Thalia.MediaFixtures do
   given paths, organized into items by `Thalia.Scanner.Organize` and `ItemSync`.
   """
 
-  alias Thalia.Media.{Library, MediaFile}
+  alias Thalia.Media.{Library, LibraryRoot, MediaFile}
   alias Thalia.Repo
   alias Thalia.Scanner.{ItemSync, Organize}
 
@@ -21,7 +21,13 @@ defmodule Thalia.MediaFixtures do
   the root). Files play for `duration_ms`.
   """
   def library_fixture(type, root, paths, duration_ms \\ 1_500_000) do
-    library = Repo.insert!(%Library{name: "#{type} #{root}", type: type})
+    library =
+      Repo.insert!(%Library{
+        name: "#{type} #{root}",
+        type: type,
+        roots: [%LibraryRoot{path: root}]
+      })
+
     now = DateTime.utc_now(:second)
 
     files =
@@ -31,7 +37,8 @@ defmodule Thalia.MediaFixtures do
           path: root <> "/" <> path,
           size_bytes: 1,
           mtime: now,
-          duration_ms: duration_ms
+          duration_ms: duration_ms,
+          probed_at: now
         })
       end
 

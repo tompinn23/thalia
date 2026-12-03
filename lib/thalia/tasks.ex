@@ -1,16 +1,16 @@
 defmodule Thalia.Tasks do
   @moduledoc """
-  What the server is doing in the background: scans, scheduled scans,
-  trickplay thumbnails, and intro/credit detection. The overview is the API's
+  What the server is doing in the background: scans, scheduled scans, metadata
+  refreshes, trickplay thumbnails, and intro/credit detection. The overview is the API's
   `Tasks` schema, plus `libraries` so the page can name them.
-
-  > #### Stubs {: .warning}
-  >
-  > `overview/1` reports nothing running.
 
       %{
         scans: [%Thalia.Libraries.Scan{}],          # queued and running, oldest first
         timers: [%{library_id: 1, next_scan_at: ~U[...]}],   # soonest first
+        metadata: %{
+          running: [%{library_id: 1, started_at: ~U[...], done: 40, total: 120}],  # titles
+          failed: [%{library_id: 1, message: "…", at: ~U[...]}]
+        },
         trickplay: %{
           enabled: true,          # false: trickplay is off, nothing is queued or made
           workers: 2,             # files made at once, at most
@@ -36,13 +36,21 @@ defmodule Thalia.Tasks do
   """
 
   alias Thalia.Accounts.Scope
-  alias Thalia.Stub
+  alias Thalia.Media.Library
+  alias Thalia.Repo
+  alias Thalia.Scanner
+  alias Thalia.Segments
+  alias Thalia.Trickplay
 
   @type trickplay_file :: %{file_id: integer(), title: String.t(), subtitle: String.t() | nil}
 
   @type overview :: %{
           scans: [Thalia.Libraries.Scan.t()],
           timers: [%{library_id: integer(), next_scan_at: DateTime.t()}],
+          metadata: %{
+            running: [Thalia.Metadata.Refresher.running()],
+            failed: [Thalia.Metadata.Refresher.failure()]
+          },
           trickplay: %{
             enabled: boolean(),
             workers: non_neg_integer(),
@@ -94,33 +102,17 @@ defmodule Thalia.Tasks do
 
   @spec overview(Scope.t()) :: overview()
   def overview(%Scope{} = _scope) do
-    Stub.reply(%{
-      scans: [],
-      timers: [],
-      trickplay: %{
-        enabled: false,
-        workers: 0,
-        queued: 0,
-        next: [],
-        running: [],
-        completed: 0,
-        batch_done: 0,
-        batch_total: 0,
-        failed: []
-      },
-      segments: %{
-        enabled: false,
-        fingerprints: false,
-        queued: [],
-        running: nil,
-        completed: 0,
-        failed: []
-      },
-      libraries: []
-    })
+    %{
+      scans: Enum.sort_by(Scanner.list_scans(), & &1.queued_at, DateTime),
+      timers: Scanner.Timer.timers(),
+      metadata: Thalia.Metadata.Refresher.status(),
+      trickplay: Trickplay.Queue.status(),
+      segments: Segments.Queue.status(),
+      libraries: Repo.all(Library)
+    }
   end
 
   @doc "Drops every file waiting for trickplay. Returns how many were dropped."
-  @spec clear_trickplay_queue(Scope.t()) :: {:ok, non_neg_integer()} | {:error, :not_implemented}
-  def clear_trickplay_queue(%Scope{} = _scope), do: Stub.not_implemented()
+  @spec clear_trickplay_queue(Scope.t()) :: non_neg_integer()
+  def clear_trickplay_queue(%Scope{} = _scope), do: Trickplay.Queue.clear()
 end

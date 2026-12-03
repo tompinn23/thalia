@@ -50,12 +50,14 @@ defmodule ThaliaWeb.SetupLive do
     {:ok,
      socket
      |> assign(page_title: "Set up", open?: Setup.open?())
+     # The client's address, for the audit log: the socket only has it while mounting.
+     |> assign(:ip, get_connect_info(socket, :peer_data)[:address])
      |> assign(:form, to_form(%{}, as: :setup))}
   end
 
   @impl true
   def handle_event("create", %{"setup" => attrs}, socket) do
-    case Setup.create_admin(attrs) do
+    case Setup.create_admin(attrs, socket.assigns.ip) do
       {:ok, _user} ->
         {:noreply,
          socket

@@ -14,7 +14,7 @@ defmodule ThaliaWeb.API.ItemJSON do
   alias Thalia.Media.Item
   alias ThaliaWeb.API.WatchStateJSON
 
-  @doc "`GET /api/v1/libraries/:libraryId/items`: an `ItemPage`."
+  @doc "An `ItemPage`: a library's items, an item's children or episodes, search, continue, history."
   def index(%{page: page}) do
     %{
       items: Enum.map(page.items, &data/1),
@@ -22,6 +22,27 @@ defmodule ThaliaWeb.API.ItemJSON do
       limit: page.limit,
       offset: page.offset
     }
+  end
+
+  @doc "One `Item`, as the watch endpoints answer."
+  def show(%{item: item}), do: data(item)
+
+  @doc "An `ItemDetail`: the item, the items above it, and for a show or season what to play."
+  def detail(%{detail: detail}) do
+    detail.item
+    |> data()
+    |> Map.merge(%{
+      ancestors:
+        Enum.map(detail.ancestors, fn ancestor ->
+          %{
+            id: ancestor.id,
+            type: enum(ancestor.type),
+            title: ancestor.title,
+            seasonNumber: ancestor.season_number
+          }
+        end),
+      nextUp: detail.next_up && data(detail.next_up)
+    })
   end
 
   @doc "One `Item`."

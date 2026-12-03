@@ -43,11 +43,11 @@ defmodule ThaliaWeb.AdminLive.Playback do
       <.admin_section id="hardware" title="Hardware">
         <.empty :if={!@hardware} id="no-hardware">Not checked yet.</.empty>
 
-        <.admin_card :if={@hardware}>
+        <.admin_card :if={@hardware} id="hardware-report">
           <.meta>
             ffmpeg {@hardware.ffmpeg_version} · hardware {if @hardware.hardware_enabled,
               do: "on",
-              else: "off"} · {@hardware.load.transcodes} of {@hardware.load.max_transcodes} transcodes
+              else: "off"} · playing now: {@hardware.load.transcodes} transcoded, {@hardware.load.remuxes} remuxed, {@hardware.load.direct_plays} direct
           </.meta>
 
           <ul class="mt-3 flex flex-wrap gap-2">

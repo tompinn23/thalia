@@ -66,6 +66,13 @@ defmodule Thalia.Media.Library do
     |> cast_assoc(:roots, required: true)
   end
 
+  @doc "A new name."
+  def rename_changeset(library, attrs) do
+    library
+    |> cast(attrs, [:name])
+    |> validate_required([:name])
+  end
+
   @doc "Timed scans and automatic trickplay, replaced as a whole."
   def automation_changeset(library, attrs) do
     library

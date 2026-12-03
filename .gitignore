@@ -35,6 +35,9 @@ thalia-*.tar
 npm-debug.log
 /assets/node_modules/
 
+# What the server keeps in development (config :thalia, :data_dir)
+/data/
+
 # Database files
 *.db
 *.db-*
@@ -42,6 +45,8 @@ npm-debug.log
 
 # FFmpeg build output (native/ffmpeg/build-ffmpeg.sh)
 /native/ffmpeg/build/
+# libvips build output (native/vips/build-vips.sh)
+/native/vips/build/
 
 # The probe NIF and the FFmpeg libraries next to it (Makefile)
 /priv/native/
@@ -49,3 +54,6 @@ npm-debug.log
 # Editor and Python caches
 /.elixir_ls/
 __pycache__/
+
+# Linux packages (scripts/package-linux.ps1)
+/dist/

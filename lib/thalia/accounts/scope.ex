@@ -22,14 +22,17 @@ defmodule Thalia.Accounts.Scope do
   `scopes` and `client_id` are set when the caller used an OAuth access
   token: what that token grants, and which app it was issued to. They're nil
   for the browser session, which may do whatever the user's role allows.
+  `ip` is the client's address, for the audit log (`put_ip/2`); nil where there
+  was no request (tasks, tests).
   """
   @type t :: %__MODULE__{
           user: User.t() | nil,
           scopes: [String.t()] | nil,
-          client_id: String.t() | nil
+          client_id: String.t() | nil,
+          ip: String.t() | nil
         }
 
-  defstruct user: nil, scopes: nil, client_id: nil
+  defstruct user: nil, scopes: nil, client_id: nil, ip: nil
 
   @doc """
   Creates a scope for the given user.
@@ -42,6 +45,14 @@ defmodule Thalia.Accounts.Scope do
 
   def for_user(nil), do: nil
 
+  @doc """
+  The scope with the client's address (an `:inet` tuple, as `Plug.Conn.remote_ip` and a
+  socket's peer data have it). A nil scope (no one signed in) stays nil.
+  """
+  @spec put_ip(t() | nil, :inet.ip_address()) :: t() | nil
+  def put_ip(nil, _ip), do: nil
+  def put_ip(%__MODULE__{} = scope, ip), do: %{scope | ip: ip |> :inet.ntoa() |> to_string()}
+
   @doc "A scope for a request made with an access token."
   def for_token(%User{} = user, scopes, client_id) when is_list(scopes) do
     %__MODULE__{user: user, scopes: scopes, client_id: client_id}
@@ -49,10 +60,12 @@ defmodule Thalia.Accounts.Scope do
 
   @doc """
   Whether the caller may use `oauth_scope` (like "library:read"): a browser
-  session always may (the role is checked elsewhere), a token only if it
-  was granted it.
+  session if the account's role has it (`Thalia.OAuth.role_scopes/1`), a
+  token only if it was granted it.
   """
-  def allows?(%__MODULE__{scopes: nil}, _oauth_scope), do: true
+  def allows?(%__MODULE__{scopes: nil, user: user}, oauth_scope),
+    do: oauth_scope in Thalia.OAuth.role_scopes(user)
+
   def allows?(%__MODULE__{scopes: scopes}, oauth_scope), do: oauth_scope in scopes
 
   @doc "Whether the caller may do admin things: an admin, and for a token, the admin scope."

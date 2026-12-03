@@ -88,4 +88,11 @@ defmodule Thalia.Media.MediaStream do
     field :sample_rate, :integer
     field :complexity, Ecto.Enum, values: [:plain, :styled, :typeset]
   end
+
+  @doc "The main video: the default video stream that isn't cover art, else the first such; nil for none."
+  @spec main_video([t()]) :: t() | nil
+  def main_video(streams) do
+    videos = Enum.filter(streams, &(&1.type == :video and not &1.attached_pic))
+    Enum.find(videos, & &1.default) || List.first(videos)
+  end
 end

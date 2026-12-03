@@ -4,11 +4,6 @@ defmodule Thalia.Media do
   browsing pages (home, library, movie, show, search, watch) read from, and
   later what the `/api/v1/libraries`, `/items` and `/search` endpoints use.
 
-  > #### Stubs {: .warning}
-  >
-  > `start_playback/3` is still a stub (see `Thalia.Stub`). Items carry no
-  > metadata (overview, genres, rating) or artwork until those are scraped.
-
   Everything takes the caller's `Thalia.Accounts.Scope` first, so results can
   be per user (watch progress; which libraries they may see isn't modelled yet).
   Items come with their counts and the caller's watch state (see
@@ -22,9 +17,27 @@ defmodule Thalia.Media do
 
   alias Thalia.Repo
   alias Thalia.Accounts.Scope
-  alias Thalia.Media.{Item, ItemQuery, Library, MediaFile, Playback, PlaybackRequest}
+
+  alias Thalia.Media.{
+    Item,
+    ItemQuery,
+    Library,
+    Device,
+    MediaFile,
+    MediaStream,
+    Playback,
+    PlaybackRequest,
+    SubtitleTrack,
+    SubtitleFile
+  }
+
+  alias Thalia.Metadata.ItemMetadata
+  alias Thalia.Playback.{Decider, Decision}
+  alias Thalia.Preferences
   alias Thalia.Scanner.SortTitles
-  alias Thalia.Stub
+  alias Thalia.{MediaTokens, NowPlaying, Subtitles, Transcode}
+
+  require Logger
 
   @typedoc "A movie or episode, with the season and show an episode belongs to."
   @type watch_entry :: %{item: Item.t(), season: Item.t() | nil, show: Item.t() | nil}
@@ -80,13 +93,19 @@ defmodule Thalia.Media do
 
   ## Libraries
 
-  @doc "The libraries the user can browse, for the sidebar and home page."
+  @doc "The libraries the user can browse, by name, with their roots."
   @spec list_libraries(Scope.t()) :: [Library.t()]
-  def list_libraries(%Scope{} = _scope), do: Repo.all(Library)
+  def list_libraries(%Scope{} = _scope),
+    do: from(l in Library, order_by: [l.name, l.id], preload: :roots) |> Repo.all()
 
-  @doc "A library by id, or nil."
+  @doc "A library by id, with its roots, or nil."
   @spec get_library(Scope.t(), integer()) :: Library.t() | nil
-  def get_library(%Scope{} = _scope, library_id), do: Repo.get(Library, library_id)
+  def get_library(%Scope{} = _scope, library_id),
+    do: Library |> Repo.get(library_id) |> Repo.preload(:roots)
+
+  @doc "A media file by id, or nil."
+  @spec get_file(Scope.t(), integer()) :: MediaFile.t() | nil
+  def get_file(%Scope{} = _scope, file_id), do: Repo.get(MediaFile, file_id)
 
   @doc """
   A page of a library's top-level items (shows and movies), filtered and
@@ -214,8 +233,9 @@ defmodule Thalia.Media do
     %{hero: hero, rows: rows, continue_watching: continue}
   end
 
-  # Movies stopped part-way through, and per show either the latest-played episode (if
-  # stopped part-way) or the next unplayed one after it (specials aside); latest first.
+  # Movies stopped part-way through, and per show either the latest-played episode (if stopped
+  # part-way, or left unfinished within a minute) or the next unplayed one after it (specials
+  # aside); latest first.
   @continue_watching """
   WITH eps AS (
     SELECT e.id, s.parent_id AS show_id, s.season_number AS sn, e.episode_number AS en
@@ -231,7 +251,7 @@ defmodule Thalia.Media do
   ),
   resume AS (
     SELECT CASE
-             WHEN l.position_ms > 0 THEN l.id
+             WHEN l.position_ms > 0 OR NOT l.played THEN l.id
              WHEN l.played THEN (
                SELECT n.id FROM eps n
                LEFT JOIN watch_states nw ON nw.item_id = n.id AND nw.user_id = ?1
@@ -334,7 +354,7 @@ defmodule Thalia.Media do
       |> ItemQuery.all(user_id)
 
     up_next =
-      case next_up(show.id, user_id) do
+      case next_up(show, user_id) do
         nil -> nil
         episode -> %{episode: episode, season: Enum.find(seasons, &(&1.id == episode.parent_id))}
       end
@@ -357,8 +377,10 @@ defmodule Thalia.Media do
     %{show: show, seasons: seasons, season: season, episodes: episodes, up_next: up_next}
   end
 
-  # Where a show is picked up: the episode stopped part-way through, else the first unplayed
-  # one after the latest finished, else the first unplayed one. Specials aside.
+  # Where a show or season (?1) is picked up: the latest episode played, when it's stopped
+  # part-way through or wasn't finished (left within a minute, so there's no position to resume
+  # at), else the first unplayed one after it, else the first unplayed one. Episodes of
+  # seasons numbered below ?3 aside: 1 leaves specials out, except for the specials season itself.
   @next_up """
   WITH eps AS (
     SELECT e.id, s.season_number AS sn, e.episode_number AS en,
@@ -366,27 +388,202 @@ defmodule Thalia.Media do
            ws.last_played_at
     FROM items e JOIN items s ON s.id = e.parent_id
     LEFT JOIN watch_states ws ON ws.item_id = e.id AND ws.user_id = ?2
-    WHERE e.type = 'episode' AND s.parent_id = ?1
+    WHERE e.type = 'episode' AND (s.parent_id = ?1 OR s.id = ?1)
   ),
   latest AS (
     SELECT * FROM eps WHERE last_played_at IS NOT NULL
     ORDER BY last_played_at DESC, sn DESC, en DESC LIMIT 1
   )
   SELECT coalesce(
-    (SELECT id FROM latest WHERE position_ms > 0),
+    (SELECT id FROM latest WHERE position_ms > 0 OR NOT played),
     (SELECT n.id FROM eps n, latest l
-     WHERE l.played AND NOT n.played AND n.sn >= 1 AND (n.sn, n.en) > (l.sn, l.en)
+     WHERE l.played AND NOT n.played AND n.sn >= ?3 AND (n.sn, n.en) > (l.sn, l.en)
      ORDER BY n.sn, n.en LIMIT 1),
-    (SELECT n.id FROM eps n WHERE NOT n.played AND n.sn >= 1 ORDER BY n.sn, n.en LIMIT 1)
+    (SELECT n.id FROM eps n WHERE NOT n.played AND n.sn >= ?3 ORDER BY n.sn, n.en LIMIT 1)
   )
   """
 
-  @spec next_up(integer(), integer()) :: Item.t() | nil
-  defp next_up(show_id, user_id) do
-    case Repo.query!(@next_up, [show_id, user_id]).rows do
+  @spec next_up(Item.t(), integer()) :: Item.t() | nil
+  defp next_up(%Item{} = show_or_season, user_id) do
+    min_season = if show_or_season.season_number == 0, do: 0, else: 1
+
+    case Repo.query!(@next_up, [show_or_season.id, user_id, min_season]).rows do
       [[nil]] -> nil
       [[id]] -> get_item(id, user_id)
     end
+  end
+
+  @doc """
+  An item with the items above it, outermost first (an episode's show, then its season), and
+  for a show or season the episode to play (see the next-up rules on `get_show_page/3`); nil
+  when there's no such item.
+  """
+  @spec get_item_detail(Scope.t(), integer()) ::
+          %{item: Item.t(), ancestors: [Item.t()], next_up: Item.t() | nil} | nil
+  def get_item_detail(%Scope{} = scope, item_id) do
+    user_id = scope.user.id
+
+    with %Item{} = item <- get_item(item_id, user_id) do
+      next_up = if item.type in [:show, :season], do: next_up(item, user_id)
+      %{item: item, ancestors: ancestors(item), next_up: next_up}
+    end
+  end
+
+  defp ancestors(%Item{parent_id: nil}), do: []
+
+  defp ancestors(%Item{parent_id: parent_id}) do
+    parent = Repo.get!(Item, parent_id)
+    ancestors(parent) ++ [parent]
+  end
+
+  @doc """
+  A page of a show's seasons or a season's episodes, in number order (specials first).
+  `{:error, :not_found}` for no such item. Options as `search/3`.
+  """
+  @spec list_children(Scope.t(), integer(), keyword()) ::
+          {:ok, item_page()} | {:error, :not_found}
+  def list_children(%Scope{} = scope, item_id, opts \\ []) do
+    user_id = scope.user.id
+
+    with %Item{} = item <- get_item(item_id, user_id) || {:error, :not_found} do
+      order = [
+        asc: dynamic([item: i], i.season_number),
+        asc: dynamic([item: i], i.episode_number),
+        asc: dynamic([item: i], i.sort_title),
+        asc: dynamic([item: i], i.id)
+      ]
+
+      {:ok,
+       ItemQuery.items(user_id)
+       |> where([item: i], i.parent_id == ^item.id)
+       |> page(order, user_id, opts)}
+    end
+  end
+
+  @doc """
+  A page of every episode of a show or season, flat, in season then episode order (specials
+  first). `{:error, :not_found}` for no such item, `{:error, :no_episodes}` for a movie or
+  an episode. Options as `search/3`.
+  """
+  @spec list_episodes(Scope.t(), integer(), keyword()) ::
+          {:ok, item_page()} | {:error, :not_found | :no_episodes}
+  def list_episodes(%Scope{} = scope, item_id, opts \\ []) do
+    user_id = scope.user.id
+
+    case get_item(item_id, user_id) do
+      %Item{type: type} = item when type in [:show, :season] ->
+        order = [
+          asc: dynamic([season: s], s.season_number),
+          asc: dynamic([item: i], i.episode_number),
+          asc: dynamic([item: i], i.id)
+        ]
+
+        {:ok,
+         ItemQuery.items(user_id)
+         |> join(:inner, [item: i], s in Item, as: :season, on: s.id == i.parent_id)
+         |> where(
+           [item: i, season: s],
+           i.type == :episode and (s.parent_id == ^item.id or s.id == ^item.id)
+         )
+         |> page(order, user_id, opts)}
+
+      %Item{} ->
+        {:error, :no_episodes}
+
+      nil ->
+        {:error, :not_found}
+    end
+  end
+
+  @doc """
+  The files behind a movie or episode, with their streams (subtitle files beside them
+  included, as external streams), by path. Shows and seasons have none of their own.
+  `{:error, :not_found}` for no such item.
+  """
+  @spec list_files(Scope.t(), integer()) :: {:ok, [MediaFile.t()]} | {:error, :not_found}
+  def list_files(%Scope{} = scope, item_id) do
+    with %Item{} = item <- get_item(item_id, scope.user.id) || {:error, :not_found} do
+      {:ok,
+       from(f in MediaFile,
+         join: l in "item_files",
+         on: l.file_id == f.id,
+         where: l.item_id == ^item.id,
+         order_by: [f.path, f.id]
+       )
+       |> Repo.all()
+       |> with_sidecars()}
+    end
+  end
+
+  @doc "The genres and years of a library's shows and movies, for filtering by: sorted, each once."
+  @spec library_filters(Scope.t(), integer()) :: %{genres: [String.t()], years: [integer()]}
+  def library_filters(%Scope{} = _scope, library_id) do
+    top = from(i in Item, where: i.library_id == ^library_id and is_nil(i.parent_id))
+
+    genres =
+      from([i] in top, join: m in ItemMetadata, on: m.item_id == i.id, select: m.genres)
+      |> Repo.all()
+      |> List.flatten()
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    years =
+      from([i] in top,
+        where: not is_nil(i.year),
+        distinct: true,
+        select: i.year,
+        order_by: [desc: i.year]
+      )
+      |> Repo.all()
+
+    %{genres: genres, years: years}
+  end
+
+  @doc """
+  A page of what to watch next, most recently played first (see `dashboard/1`'s continue
+  watching): movies stopped part-way through, and one episode per show.
+  """
+  @spec continue_watching(Scope.t(), keyword()) :: item_page()
+  def continue_watching(%Scope{} = scope, opts) do
+    limit = Keyword.get(opts, :limit, 100)
+    offset = Keyword.get(opts, :offset, 0)
+    # The query has no offset of its own, and what follows the page only counts it.
+    all = Repo.query!(@continue_watching, [scope.user.id, -1]).rows |> Enum.map(fn [id] -> id end)
+    ids = all |> Enum.drop(offset) |> Enum.take(limit)
+
+    items =
+      ItemQuery.items(scope.user.id)
+      |> where([item: i], i.id in ^ids)
+      |> ItemQuery.all(scope.user.id)
+      |> Map.new(&{&1.id, &1})
+
+    %{
+      items: Enum.map(ids, &Map.fetch!(items, &1)),
+      total: length(all),
+      limit: limit,
+      offset: offset
+    }
+  end
+
+  @doc """
+  A page of the movies and episodes the user played or started, most recently played first:
+  one entry per item, at its last play. Options as `search/3`.
+  """
+  @spec watch_history(Scope.t(), keyword()) :: item_page()
+  def watch_history(%Scope{} = scope, opts) do
+    user_id = scope.user.id
+
+    ItemQuery.items(user_id)
+    |> join(:inner, [item: i], w in "watch_states",
+      as: :history,
+      on: w.item_id == i.id and w.user_id == ^user_id
+    )
+    |> where([item: i, history: w], i.type in [:movie, :episode] and not is_nil(w.last_played_at))
+    |> page(
+      [desc: dynamic([history: w], w.last_played_at), asc: dynamic([item: i], i.id)],
+      user_id,
+      opts
+    )
   end
 
   @doc """
@@ -554,6 +751,7 @@ defmodule Thalia.Media do
         # Raw queries bind booleans as text, which SQLite reads as false: pass 1 or 0.
         finished = if finished?, do: 1, else: 0
         Repo.query!(@progress, [user_id, item_id, resume_at, finished, now])
+        NowPlaying.progress(user_id, item_id, position_ms)
         {:ok, get_item(item_id, user_id)}
     end
   end
@@ -564,12 +762,309 @@ defmodule Thalia.Media do
   Decides how to play a movie or episode on the requesting device: picks the
   file and tracks, then the cheapest delivery (direct play, remux, or
   transcode). See `Thalia.Media.PlaybackRequest` and `Thalia.Media.Playback`.
+  A remux or transcode starts an HLS session (`Thalia.Transcode`).
 
   An item nothing can play on this device is `{:ok, %Playback{method: :unplayable}}`,
   not an error: `reasons` says why.
   """
   @spec start_playback(Scope.t(), integer(), PlaybackRequest.t()) ::
-          {:ok, Playback.t()} | {:error, :not_implemented | :not_found | Ecto.Changeset.t()}
-  def start_playback(%Scope{} = _scope, _item_id, %PlaybackRequest{} = _request),
-    do: Stub.not_implemented()
+          {:ok, Playback.t()}
+          | {:error, :not_found | Ecto.Changeset.t() | {:unavailable, String.t()}}
+          | {:error, {:open_failed | :no_stream_info | :read_failed, String.t()}}
+          | {:error, :probe_crashed | :probe_timeout}
+  def start_playback(%Scope{} = scope, item_id, %PlaybackRequest{} = request) do
+    log_request(scope, item_id, request)
+    started = System.monotonic_time(:millisecond)
+    result = decide_and_deliver(scope, item_id, request)
+    took = System.monotonic_time(:millisecond) - started
+
+    case result do
+      {:ok, %Playback{} = playback} ->
+        Logger.info(
+          "Item #{item_id}: #{playback.method} ready in #{took} ms" <>
+            if(playback.session,
+              do: ", session #{String.slice(playback.session, 0, 8)}",
+              else: ""
+            )
+        )
+
+      {:error, reason} ->
+        Logger.warning("Item #{item_id}: playback failed after #{took} ms: #{inspect(reason)}")
+    end
+
+    result
+  end
+
+  defp log_request(scope, item_id, %PlaybackRequest{device: device} = request) do
+    policy = device.subtitles || %Device.Subtitles{}
+
+    Logger.info(
+      "Item #{item_id}: user #{scope.user.username} asks to play it on #{device.name}: " <>
+        "file #{request.file_id || "any"}, audio #{request.audio_stream || "default"}, " <>
+        "subtitle #{request.subtitle_stream || "default"}, from #{div(request.start_ms || 0, 1000)} s, " <>
+        "max bitrate #{request.max_bitrate || "none"}; device decodes " <>
+        "#{device.codecs |> Map.keys() |> Enum.sort() |> Enum.join(" ")}; " <>
+        "subtitles convert=#{policy.convert} burn=#{policy.burn} burn_text=#{policy.burn_text}"
+    )
+  end
+
+  defp decide_and_deliver(scope, item_id, request) do
+    prefs = Preferences.get_playback(scope)
+    decide = &Decider.decide(&1, request, prefs, Transcode.capabilities())
+
+    with %{files: files} <- get_watch_info(scope, item_id) || {:error, :not_found},
+         files = with_sidecars(files),
+         {:ok, decision} <- decide.(files),
+         {:ok, files, decision} <- with_complexity(scope, files, decision, request, decide),
+         {:ok, burn_text} <- burn_text(scope, decision) do
+      file = Enum.find(files, &(&1.id == decision.file_id))
+
+      Logger.info(
+        "Item #{item_id} on #{request.device.name}: #{file && file.path}: " <>
+          "#{Decision.describe(decision)}; reasons: #{inspect(decision.reasons)}"
+      )
+
+      # The query each URL gets: a media token for what it opens, when the client wants them.
+      query =
+        if request.media_tokens,
+          do: &"?t=#{MediaTokens.issue(&1, scope.user.id)}",
+          else: fn _grant -> "" end
+
+      with {:ok, %Playback{method: method} = playback} when method != :unplayable <-
+             deliver(scope, file, decision, burn_text, request.start_ms || 0, query) do
+        NowPlaying.started(
+          scope.user.id,
+          item_id,
+          request.device.name,
+          decision,
+          playback.session
+        )
+
+        {:ok, playback}
+      end
+    end
+  end
+
+  # The device burns text subtitles in from some complexity, which the chosen track hasn't been
+  # measured for yet: it's measured (which can mean extracting the file's subtitles), and the
+  # files decided on again with it.
+  defp with_complexity(
+         scope,
+         files,
+         %Decision{subtitle: %{stream_index: index}} = decision,
+         request,
+         decide
+       ) do
+    policy = request.device.subtitles || %Device.Subtitles{}
+    file = Enum.find(files, &(&1.id == decision.file_id))
+    stream = Enum.find(file.streams, &(&1.stream_index == index))
+
+    if policy.burn and policy.burn_text != :none and stream.complexity == nil and
+         Decider.text_subtitle?(stream.codec) do
+      started = System.monotonic_time(:millisecond)
+
+      with {:ok, source} <- subtitle_source(scope, file.id, index),
+           {:ok, level} <- Subtitles.complexity(source.file, source.stream, source.sidecar) do
+        Logger.info(
+          "Subtitle #{index} (#{stream.codec}) of #{file.path} is #{level}, measured in " <>
+            "#{System.monotonic_time(:millisecond) - started} ms; the device burns " <>
+            "#{policy.burn_text} and above"
+        )
+
+        files = Enum.map(files, &put_complexity(&1, file.id, index, level))
+        with {:ok, decision} <- decide.(files), do: {:ok, files, decision}
+      end
+    else
+      {:ok, files, decision}
+    end
+  end
+
+  defp with_complexity(_scope, files, decision, _request, _decide), do: {:ok, files, decision}
+
+  defp put_complexity(%MediaFile{id: id} = file, id, index, level) do
+    streams =
+      Enum.map(file.streams, fn
+        %MediaStream{stream_index: ^index} = stream -> %{stream | complexity: level}
+        stream -> stream
+      end)
+
+    %{file | streams: streams}
+  end
+
+  defp put_complexity(file, _id, _index, _level), do: file
+
+  # The files libass paints a burned-in text subtitle from; nil for a picture subtitle or none.
+  defp burn_text(scope, %Decision{subtitle: %{delivery: :burn, stream_index: index}} = decision) do
+    with {:ok, source} <- subtitle_source(scope, decision.file_id, index) do
+      if Decider.text_subtitle?(source.stream.codec) do
+        with {:ok, files} <- Subtitles.burn_files(source.file, source.stream, source.sidecar) do
+          Logger.info(
+            "Burning text subtitle #{index} of #{source.file.path} in from #{files.ass}" <>
+              if(files.fonts, do: ", fonts in #{files.fonts}", else: ", no embedded fonts")
+          )
+
+          {:ok, files}
+        end
+      else
+        {:ok, nil}
+      end
+    end
+  end
+
+  defp burn_text(_scope, _decision), do: {:ok, nil}
+
+  defp deliver(
+         _scope,
+         _file,
+         %Decision{method: :unplayable} = decision,
+         _burn_text,
+         _start_ms,
+         _query
+       ),
+       do:
+         {:ok,
+          %Playback{method: :unplayable, file_id: decision.file_id, reasons: decision.reasons}}
+
+  defp deliver(_scope, file, %Decision{method: :direct} = decision, _burn_text, _start_ms, query) do
+    url = "/api/v1/files/#{file.id}/stream" <> query.({:file, file.id})
+    {:ok, playback(file, decision, url, nil, query)}
+  end
+
+  defp deliver(scope, file, %Decision{} = decision, burn_text, start_ms, query) do
+    with {:ok, session} <- Transcode.start_session(scope, file, decision, burn_text, start_ms) do
+      url = "/api/v1/sessions/#{session}/master.m3u8" <> query.({:session, session})
+      {:ok, playback(file, decision, url, session, query)}
+    end
+  end
+
+  defp playback(file, decision, url, session, query) do
+    %Playback{
+      method: decision.method,
+      file_id: decision.file_id,
+      url: url,
+      session: session,
+      audio_stream: decision.audio && decision.audio.stream_index,
+      subtitle: subtitle_track(file, decision.subtitle, query),
+      reasons: decision.reasons
+    }
+  end
+
+  # A subtitle the device loads as a file of its own gets its URL: in the format the
+  # device listed (external) or was converted to. Burned in, not shown, or a picture
+  # format the device renders from the file it plays: no URL. ASS comes with the fonts
+  # the file carries, with the same token.
+  defp subtitle_track(_file, nil, _query), do: nil
+
+  defp subtitle_track(file, subtitle, query) do
+    format =
+      subtitle.delivery in [:external, :convert] && Subtitles.format_of_codec(subtitle.codec)
+
+    if format do
+      token = query.({:subtitles, file.id})
+
+      fonts =
+        if format == :ass,
+          do:
+            file
+            |> Subtitles.fonts()
+            |> Map.keys()
+            |> Enum.sort()
+            |> Enum.map(&"/api/v1/files/#{file.id}/fonts/#{&1}#{token}"),
+          else: []
+
+      %SubtitleTrack{
+        stream_index: subtitle.stream_index,
+        delivery: subtitle.delivery,
+        format: format,
+        url: "/api/v1/files/#{file.id}/subtitles/#{subtitle.stream_index}.#{format}#{token}",
+        fonts: fonts
+      }
+    else
+      %SubtitleTrack{stream_index: subtitle.stream_index, delivery: subtitle.delivery}
+    end
+  end
+
+  @doc """
+  Where a media file is on disk, for direct play: `{:error, :not_found}` when
+  there's no such file, or its path isn't inside one of its library's roots
+  any more.
+  """
+  @spec file_path(Scope.t(), integer()) :: {:ok, String.t()} | {:error, :not_found}
+  def file_path(%Scope{} = _scope, file_id) do
+    with %MediaFile{} = file <- Repo.get(MediaFile, file_id) || {:error, :not_found},
+         %Library{roots: roots} <- Repo.get(Library, file.library_id) |> Repo.preload(:roots),
+         path = Path.expand(file.path),
+         true <- Enum.any?(roots, &inside?(path, Path.expand(&1.path))) do
+      {:ok, path}
+    else
+      _missing_or_outside -> {:error, :not_found}
+    end
+  end
+
+  defp inside?(path, root), do: String.starts_with?(path, String.trim_trailing(root, "/") <> "/")
+
+  @doc """
+  Subtitle stream `stream_index` of a media file, embedded or a subtitle file next to it
+  (then `sidecar` is that file), for `Thalia.Subtitles.subtitle/4`.
+  """
+  @spec subtitle_source(Scope.t(), integer(), non_neg_integer()) ::
+          {:ok, %{file: MediaFile.t(), stream: MediaStream.t(), sidecar: SubtitleFile.t() | nil}}
+          | {:error, :not_found}
+  def subtitle_source(%Scope{} = _scope, file_id, stream_index) do
+    with %MediaFile{} = file <- Repo.get(MediaFile, file_id) || {:error, :not_found} do
+      embedded =
+        Enum.find(file.streams, &(&1.stream_index == stream_index and &1.type == :subtitle))
+
+      sidecar =
+        from(s in SubtitleFile, where: s.file_id == ^file.id, order_by: s.path)
+        |> Repo.all()
+        |> numbered_sidecars(file)
+        |> Enum.find(fn {stream, _sidecar} -> stream.stream_index == stream_index end)
+
+      case {embedded, sidecar} do
+        {%MediaStream{} = stream, _} -> {:ok, %{file: file, stream: stream, sidecar: nil}}
+        {nil, {stream, sidecar}} -> {:ok, %{file: file, stream: stream, sidecar: sidecar}}
+        {nil, nil} -> {:error, :not_found}
+      end
+    end
+  end
+
+  # Each file's sidecar subtitles, appended to its streams as external subtitle streams.
+  defp with_sidecars(files) do
+    ids = Enum.map(files, & &1.id)
+
+    sidecars =
+      from(s in SubtitleFile, where: s.file_id in ^ids, order_by: [s.file_id, s.path])
+      |> Repo.all()
+      |> Enum.group_by(& &1.file_id)
+
+    Enum.map(files, fn file ->
+      external =
+        sidecars |> Map.get(file.id, []) |> numbered_sidecars(file) |> Enum.map(&elem(&1, 0))
+
+      %{file | streams: file.streams ++ external}
+    end)
+  end
+
+  # A file's sidecars (in path order) as external subtitle streams numbered after its own.
+  defp numbered_sidecars(sidecars, file) do
+    first = file.streams |> Enum.map(& &1.stream_index) |> Enum.max(fn -> -1 end)
+
+    sidecars
+    |> Enum.with_index(first + 1)
+    |> Enum.map(fn {sidecar, index} ->
+      stream = %MediaStream{
+        stream_index: index,
+        type: :subtitle,
+        codec: sidecar.codec,
+        language: sidecar.language,
+        title: sidecar.title,
+        default: sidecar.default,
+        forced: sidecar.forced,
+        external: true
+      }
+
+      {stream, sidecar}
+    end)
+  end
 end

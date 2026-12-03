@@ -11,15 +11,13 @@ defmodule ThaliaWeb.API.Auth do
       (`fetch_current_scope_for_user`, from `ThaliaWeb.UserAuth`).
 
   A bearer token wins over the cookie when both are sent, and a bad one is
-  refused rather than falling back to the cookie.
-
-  Calliope also requires an `X-CSRF` header on cookie requests that change
-  something; add that check when the first non-GET endpoint arrives.
+  refused rather than falling back to the cookie. Cookie requests must come
+  from Thalia's own pages (`require_same_origin_cookie/2`).
   """
   import Plug.Conn
 
   alias Thalia.Accounts.Scope
-  alias Thalia.OAuth
+  alias Thalia.{MediaTokens, OAuth}
 
   @doc """
   If the request has a bearer token, checks it and assigns `:current_scope`
@@ -29,18 +27,41 @@ defmodule ThaliaWeb.API.Auth do
   def fetch_bearer_scope(conn, _opts) do
     case bearer_token(conn) do
       nil ->
-        conn
+        fetch_media_token_scope(conn)
 
       token ->
         case OAuth.verify_access_token(token) do
           {:ok, %{user: user, scopes: scopes, client_id: client_id}} ->
-            assign(conn, :current_scope, Scope.for_token(user, scopes, client_id))
+            scope = user |> Scope.for_token(scopes, client_id) |> Scope.put_ip(conn.remote_ip)
+            assign(conn, :current_scope, scope)
 
           :error ->
             conn |> assign(:current_scope, nil) |> assign(:bearer_error, true)
         end
     end
   end
+
+  # A media token (?t=, Thalia.MediaTokens) instead of an Authorization header: GET and HEAD
+  # of the one session, file or artwork it was issued for, with its grant's scope. It wins over the
+  # cookie, and the token is kept (:media_token) for the URLs a playlist lists.
+  defp fetch_media_token_scope(%Plug.Conn{query_params: %{"t" => token}} = conn)
+       when is_binary(token) do
+    grant = MediaTokens.grant_for_path(conn.request_path)
+
+    with true <- conn.method in ["GET", "HEAD"] and grant != nil,
+         {:ok, user} <- MediaTokens.authenticate(token, grant) do
+      conn
+      |> assign(
+        :current_scope,
+        user |> Scope.for_token([MediaTokens.scope(grant)], nil) |> Scope.put_ip(conn.remote_ip)
+      )
+      |> assign(:media_token, token)
+    else
+      _refused -> conn |> assign(:current_scope, nil) |> assign(:bearer_error, true)
+    end
+  end
+
+  defp fetch_media_token_scope(conn), do: conn
 
   # The scheme is case-insensitive (RFC 9110 §11.1).
   defp bearer_token(conn) do
@@ -65,6 +86,41 @@ defmodule ThaliaWeb.API.Auth do
         |> Phoenix.Controller.put_view(json: ThaliaWeb.ErrorJSON)
         |> Phoenix.Controller.render(:error, status: 401, title: "Not signed in")
         |> halt()
+    end
+  end
+
+  @doc """
+  For `/api/v1`, calliope's CSRF defence for a browser signed in by its cookie,
+  which goes along with requests other sites start: 403 when the browser says
+  another site started it (`Sec-Fetch-Site: cross-site`), or when anything but
+  GET/HEAD/OPTIONS lacks `X-CSRF: 1`, a header only same-origin scripts can add.
+  A bearer token never rides along like that, so token requests skip this.
+  """
+  def require_same_origin_cookie(conn, _opts) do
+    case conn.assigns[:current_scope] do
+      %Scope{scopes: nil} -> check_same_origin(conn)
+      _token_scope -> conn
+    end
+  end
+
+  @safe_methods ~w(GET HEAD OPTIONS)
+
+  defp check_same_origin(conn) do
+    cross_site = get_req_header(conn, "sec-fetch-site") == ["cross-site"]
+    safe = conn.method in @safe_methods
+
+    if not cross_site and (safe or get_req_header(conn, "x-csrf") == ["1"]) do
+      conn
+    else
+      title =
+        "Cookie sign-in needs a same-origin request" <>
+          if(safe, do: "", else: " with an X-CSRF: 1 header")
+
+      conn
+      |> put_status(:forbidden)
+      |> Phoenix.Controller.put_view(json: ThaliaWeb.ErrorJSON)
+      |> Phoenix.Controller.render(:error, status: 403, title: title)
+      |> halt()
     end
   end
 
@@ -103,6 +159,22 @@ defmodule ThaliaWeb.API.Auth do
       |> put_status(:forbidden)
       |> Phoenix.Controller.put_view(json: ThaliaWeb.ErrorJSON)
       |> Phoenix.Controller.render(:error, status: 403, title: "Needs the #{oauth_scope} scope")
+      |> halt()
+    end
+  end
+
+  @doc """
+  A plug for admin endpoints: refuses (403) anyone but an admin, and an admin's token without
+  the `admin` scope (`Thalia.Accounts.Scope.admin?/1`).
+  """
+  def require_admin(conn, _opts) do
+    if Scope.admin?(conn.assigns.current_scope) do
+      conn
+    else
+      conn
+      |> put_status(:forbidden)
+      |> Phoenix.Controller.put_view(json: ThaliaWeb.ErrorJSON)
+      |> Phoenix.Controller.render(:error, status: 403, title: "Only admins may do this")
       |> halt()
     end
   end

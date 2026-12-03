@@ -8,6 +8,10 @@ defmodule ThaliaWeb.UserAuthTest do
 
   import Thalia.AccountsFixtures
 
+  # A socket as on_mount sees it while mounting: it has connect info (here without the
+  # client's address), which UserAuth reads for the scope's IP.
+  @mounting %{connect_info: %{}, live_temp: %{}}
+
   @remember_me_cookie "_thalia_web_user_remember_me"
   @remember_me_cookie_max_age 60 * 60 * 24 * 14
 
@@ -231,7 +235,7 @@ defmodule ThaliaWeb.UserAuthTest do
       session = conn |> put_session(:user_token, user_token) |> get_session()
 
       {:cont, updated_socket} =
-        UserAuth.on_mount(:mount_current_scope, %{}, session, %LiveView.Socket{})
+        UserAuth.on_mount(:mount_current_scope, %{}, session, %LiveView.Socket{private: @mounting})
 
       assert updated_socket.assigns.current_scope.user.id == user.id
     end
@@ -241,7 +245,7 @@ defmodule ThaliaWeb.UserAuthTest do
       session = conn |> put_session(:user_token, user_token) |> get_session()
 
       {:cont, updated_socket} =
-        UserAuth.on_mount(:mount_current_scope, %{}, session, %LiveView.Socket{})
+        UserAuth.on_mount(:mount_current_scope, %{}, session, %LiveView.Socket{private: @mounting})
 
       assert updated_socket.assigns.current_scope == nil
     end
@@ -250,7 +254,7 @@ defmodule ThaliaWeb.UserAuthTest do
       session = conn |> get_session()
 
       {:cont, updated_socket} =
-        UserAuth.on_mount(:mount_current_scope, %{}, session, %LiveView.Socket{})
+        UserAuth.on_mount(:mount_current_scope, %{}, session, %LiveView.Socket{private: @mounting})
 
       assert updated_socket.assigns.current_scope == nil
     end
@@ -262,7 +266,9 @@ defmodule ThaliaWeb.UserAuthTest do
       session = conn |> put_session(:user_token, user_token) |> get_session()
 
       {:cont, updated_socket} =
-        UserAuth.on_mount(:require_authenticated, %{}, session, %LiveView.Socket{})
+        UserAuth.on_mount(:require_authenticated, %{}, session, %LiveView.Socket{
+          private: @mounting
+        })
 
       assert updated_socket.assigns.current_scope.user.id == user.id
     end
@@ -272,6 +278,7 @@ defmodule ThaliaWeb.UserAuthTest do
       session = conn |> put_session(:user_token, user_token) |> get_session()
 
       socket = %LiveView.Socket{
+        private: @mounting,
         endpoint: ThaliaWeb.Endpoint,
         assigns: %{__changed__: %{}, flash: %{}}
       }
@@ -284,6 +291,7 @@ defmodule ThaliaWeb.UserAuthTest do
       session = conn |> get_session()
 
       socket = %LiveView.Socket{
+        private: @mounting,
         endpoint: ThaliaWeb.Endpoint,
         assigns: %{__changed__: %{}, flash: %{}}
       }
@@ -299,6 +307,7 @@ defmodule ThaliaWeb.UserAuthTest do
       session = conn |> put_session(:user_token, user_token) |> get_session()
 
       socket = %LiveView.Socket{
+        private: @mounting,
         endpoint: ThaliaWeb.Endpoint,
         assigns: %{__changed__: %{}, flash: %{}}
       }
@@ -316,6 +325,7 @@ defmodule ThaliaWeb.UserAuthTest do
       session = conn |> put_session(:user_token, user_token) |> get_session()
 
       socket = %LiveView.Socket{
+        private: @mounting,
         endpoint: ThaliaWeb.Endpoint,
         assigns: %{__changed__: %{}, flash: %{}}
       }

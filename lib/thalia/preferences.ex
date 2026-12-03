@@ -13,7 +13,7 @@ defmodule Thalia.Preferences do
       * `"always"` - a full track in the first subtitle language that has one
 
   Stored in `user_preferences` (see `Thalia.Preferences.Playback`). Codes are saved as
-  three letters; two-letter codes aren't converted yet, and are refused.
+  three letters (ISO 639-2/B, as files tag their streams): `en` is saved as `eng`.
   """
 
   alias Thalia.Accounts.Scope
@@ -27,7 +27,8 @@ defmodule Thalia.Preferences do
     {"Always", "always"}
   ]
 
-  @languages ~w(eng jpn fra deu spa ita por kor zho rus nld swe nor dan fin pol tur ara heb hin)
+  # As saved: ISO 639-2/B, what files tag their streams with.
+  @languages ~w(eng jpn fre ger spa ita por kor chi rus dut swe nor dan fin pol tur ara heb hin)
 
   def subtitle_modes, do: @subtitle_modes
   def languages, do: @languages

@@ -69,7 +69,9 @@ defmodule ThaliaWeb.BrowseLiveTest do
     assert has_element?(view, "#episode-#{second.id}")
 
     {:ok, view, _html} = live(conn, ~p"/watch/#{first.id}")
-    assert has_element?(view, "#next-episode[href='/watch/#{second.id}']")
+    assert has_element?(view, "#player[data-next-label]")
+    assert {:error, {:live_redirect, %{to: to}}} = render_hook(view, "next", %{})
+    assert to == "/watch/#{second.id}"
   end
 
   describe "search" do

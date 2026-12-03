@@ -17,6 +17,7 @@ defmodule ThaliaWeb.Layouts do
 
   @admin_links [
     %{path: "/admin", label: "Libraries", icon: "hero-building-library"},
+    %{path: "/admin/metadata", label: "Metadata", icon: "hero-identification"},
     %{path: "/admin/tasks", label: "Tasks", icon: "hero-cpu-chip"},
     %{path: "/admin/health", label: "Health", icon: "hero-heart"},
     %{path: "/admin/server", label: "Server", icon: "hero-server"},
