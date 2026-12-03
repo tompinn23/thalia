@@ -1,7 +1,6 @@
 # Builds the NIFs (c_src/) into $(MIX_APP_PATH)/priv/native, next to the libraries they link
-# against: the probe NIF with FFmpeg's (the release native/ffmpeg/fetch-libs.sh downloads, which
-# native/ffmpeg/build-ffmpeg.sh builds), the image NIF
-# with libvips' (built by native/vips/build-vips.sh). The fingerprint NIF needs no libraries. Run by mix through elixir_make, which sets
+# against: the probe NIF with FFmpeg's (the release native/ffmpeg/fetch-libs.sh downloads), the
+# image NIF with libvips' (built by native/vips/build-vips.sh). The fingerprint NIF needs no libraries. Run by mix through elixir_make, which sets
 # ERTS_INCLUDE_DIR and MIX_APP_PATH; on Windows it runs mingw32-make (see mix.exs).
 
 ifeq ($(OS),Windows_NT)

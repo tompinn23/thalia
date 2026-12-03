@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Downloads a released build of FFmpeg's shared libraries (avutil, avcodec, avformat; the output
-# of build-ffmpeg.sh, from the libs-* releases of tompinn23/ffmpeg) and their headers, checks
+# Downloads a released build of FFmpeg's shared libraries (avutil, avcodec, avformat; from the
+# libs-* releases of tompinn23/ffmpeg) and their headers, checks
 # them against the release's SHA256SUMS, and unpacks them where the Makefile builds the probe NIF
 # against them.
 #

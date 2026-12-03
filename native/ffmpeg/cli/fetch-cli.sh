@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Downloads a released build of the static ffmpeg executable (the output of build-cli.sh, from
+# Downloads a released build of the static ffmpeg executable (from
 # the cli-* releases of tompinn23/ffmpeg), checks it against the release's SHA256SUMS, and
 # unpacks it where config :thalia, :ffmpeg looks for it.
 #

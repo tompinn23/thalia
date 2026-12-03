@@ -43,7 +43,7 @@ npm-debug.log
 *.db-*
 
 
-# FFmpeg build output (native/ffmpeg/build-ffmpeg.sh)
+# FFmpeg releases fetch-libs.sh and fetch-cli.sh download (native/ffmpeg/)
 /native/ffmpeg/build/
 # libvips build output (native/vips/build-vips.sh)
 /native/vips/build/
