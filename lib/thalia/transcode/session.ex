@@ -19,8 +19,11 @@ defmodule Thalia.Transcode.Session do
 
   A remux cut on keyframes from the container's index (`Thalia.Keyframes`) checks every segment
   ffmpeg cuts, as its own playlist lists them, against the boundaries: the index is the muxer's
-  list, and one keyframe it leaves out shifts every segment after it. On a mismatch the session
-  fails and the index is marked bad, so the next play reads the keyframes from the packets.
+  list, and one keyframe it leaves out shifts every segment after it. On a mismatch the index is
+  marked bad, ffmpeg is stopped and the keyframes are read from the packets (players asking
+  meanwhile wait, then retry). The playlist the player has stays: when each of its segments
+  starts on a real keyframe, as it does when the index only left some out, the session cuts on
+  the real keyframes from then on. Otherwise it fails, and the next play uses the packets'.
   """
   use GenServer, restart: :temporary
 
@@ -149,8 +152,11 @@ defmodule Thalia.Transcode.Session do
       failure: nil,
       # the cut segment the player is at, for the read-ahead
       requested: 0,
-      # callers waiting for files: {from, reply when ready, paths}
+      # callers waiting for files: {from, {:segment, n} | :init}
       waiters: [],
+      # re-reading the keyframes after the index proved wrong: {:reading, task ref}, then
+      # {:read, keyframes} until the killed run has gone
+      reread: nil,
       last_access: now(),
       runs: 0,
       tag: "session #{String.slice(Keyword.fetch!(opts, :id), 0, 8)}"
@@ -188,24 +194,29 @@ defmodule Thalia.Transcode.Session do
   def handle_call({:segment, n}, _from, state) when n < 0 or n >= length(state.groups),
     do: {:reply, {:error, :not_found}, state}
 
-  def handle_call({:segment, n}, from, state) do
-    state = touch(state)
-    from_cut = Enum.at(state.groups, n)
-    to_cut = Enum.at(state.groups, n + 1, tuple_size(state.boundaries))
-    paths = Enum.map(from_cut..(to_cut - 1)//1, &cut_path(state, &1))
+  def handle_call(:init_segment, _from, %{decision: %{container: :ts}} = state),
+    do: {:reply, {:error, :not_found}, state}
 
-    case Enum.find(from_cut..(to_cut - 1)//1, &(not File.exists?(cut_path(state, &1)))) do
+  # The cuts move once the keyframes are read: answered after.
+  def handle_call(request, from, %{status: :rereading} = state)
+      when request == :init_segment or elem(request, 0) == :segment,
+      do: {:noreply, %{touch(state) | waiters: [{from, request} | state.waiters]}}
+
+  def handle_call({:segment, n} = request, from, state) do
+    state = touch(state)
+    cuts = cuts(state, n)
+
+    case Enum.find(cuts, &(not File.exists?(cut_path(state, &1)))) do
       nil ->
-        {:reply, {:ok, paths}, state |> Map.put(:requested, to_cut - 1) |> resume(to_cut - 1)}
+        last = cuts.last
+
+        {:reply, reply(state, request), state |> Map.put(:requested, last) |> resume(last)}
 
       missing ->
         state = %{state | requested: missing} |> request(missing)
-        {:noreply, %{state | waiters: [{from, {:ok, paths}, paths} | state.waiters]}}
+        {:noreply, %{state | waiters: [{from, request} | state.waiters]}}
     end
   end
-
-  def handle_call(:init_segment, _from, %{decision: %{container: :ts}} = state),
-    do: {:reply, {:error, :not_found}, state}
 
   def handle_call(:init_segment, from, state) do
     state = touch(state)
@@ -219,7 +230,7 @@ defmodule Thalia.Transcode.Session do
           do: start_run(state, state.requested, "init.mp4 asked for, nothing running"),
           else: state
 
-      {:noreply, %{state | waiters: [{from, {:ok, init}, :init} | state.waiters]}}
+      {:noreply, %{state | waiters: [{from, :init} | state.waiters]}}
     end
   end
 
@@ -296,10 +307,42 @@ defmodule Thalia.Transcode.Session do
         {port, {:exit_status, _status}},
         %{killing: %{port: port}, pending: pending} = state
       ) do
-    state = %{state | killing: nil, pending: nil}
+    state = %{state | killing: nil, pending: nil} |> rebase_when_stopped()
     state = if pending, do: start_run(state, pending, "after a seek"), else: state
-    {:noreply, state}
+    {:noreply, answer_waiters(state)}
   end
+
+  # The keyframes, read from the packets after the index proved wrong.
+  def handle_info({ref, result}, %{reread: {:reading, ref}} = state) do
+    Process.demonitor(ref, [:flush])
+
+    state =
+      case result do
+        {:ok, %FileKeyframes{keyframes_ms: keyframes}} ->
+          rebase_when_stopped(%{state | reread: {:read, keyframes}})
+
+        {:error, reason} ->
+          fail(
+            %{state | reread: nil},
+            "Reading the keyframes of #{state.file.path} from its packets failed: #{inspect(reason)}"
+          )
+      end
+
+    {:noreply, answer_waiters(state)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{reread: {:reading, ref}} = state) do
+    state =
+      fail(
+        %{state | reread: nil},
+        "Reading the keyframes of #{state.file.path} from its packets crashed: #{inspect(reason)}"
+      )
+
+    {:noreply, answer_waiters(state)}
+  end
+
+  # The keyframe reader's exit (trap_exit); a crash comes as :DOWN as well.
+  def handle_info({:EXIT, pid, _reason}, state) when is_pid(pid), do: {:noreply, state}
 
   # A killed run's lines, still in the mailbox after it was replaced.
   def handle_info({port, {:data, _line}}, state) when is_port(port), do: {:noreply, state}
@@ -325,7 +368,7 @@ defmodule Thalia.Transcode.Session do
 
   @impl true
   def terminate(_reason, state) do
-    for {from, _reply, _paths} <- state.waiters, do: GenServer.reply(from, {:error, :closed})
+    for {from, _request} <- state.waiters, do: GenServer.reply(from, {:error, :closed})
     if state.run, do: kill_os_process(state.run.os_pid)
     if state.killing, do: kill_os_process(state.killing.os_pid)
     File.rm_rf!(state.dir)
@@ -351,7 +394,8 @@ defmodule Thalia.Transcode.Session do
   # With no run, start one at the first missing segment after n once the player is within half
   # the read-ahead of it. Half, not all: a run stopped at the full read-ahead would otherwise be
   # restarted at the very next request, and stopped again a segment later.
-  defp resume(%{run: nil, killing: nil, status: status} = state, n) when status != :failed do
+  defp resume(%{run: nil, killing: nil, status: status} = state, n)
+       when status not in [:failed, :rereading] do
     last = tuple_size(state.boundaries)
     missing = Enum.find((n + 1)..(last - 1)//1, &(not File.exists?(cut_path(state, &1))))
 
@@ -457,7 +501,7 @@ defmodule Thalia.Transcode.Session do
     %{kill(state, "session failed") | status: :failed, failure: why}
   end
 
-  # Fails the session when ffmpeg cut a segment where the index's keyframes don't say: see the
+  # Re-reads the keyframes when ffmpeg cut a segment where the index's don't say: see the
   # moduledoc. A run's first cut starts where its seek landed, which isn't the index's doing,
   # and the file's last runs to its end, so neither is checked.
   defp check_cuts(%{index_keyframes: nil} = state), do: state
@@ -476,13 +520,7 @@ defmodule Thalia.Transcode.Session do
             state
 
           why ->
-            :ok = Keyframes.distrust(state.index_keyframes)
-
-            fail(
-              state,
-              "The keyframes in #{state.file.path}'s index don't match its video: #{why}. " <>
-                "They'll be read from the whole file at the next play."
-            )
+            reread(state, why)
         end
 
       {:error, :enoent} ->
@@ -502,6 +540,75 @@ defmodule Thalia.Transcode.Session do
       do: "ffmpeg cut segment #{n} #{ms} ms long, where the index says #{expected} ms"
   end
 
+  defp reread(state, why) do
+    :ok = Keyframes.distrust(state.index_keyframes)
+    %{file: file, decision: %{video: %{stream_index: index}}} = state
+
+    Logger.warning(
+      "#{state.tag}: the keyframes in #{file.path}'s index don't match its video: #{why}. " <>
+        "Reading them from its packets"
+    )
+
+    task = Task.async(fn -> Keyframes.fetch(file, index) end)
+
+    %{
+      kill(state, "index keyframes wrong")
+      | status: :rereading,
+        index_keyframes: nil,
+        pending: nil,
+        reread: {:reading, task.ref}
+    }
+  end
+
+  # Cuts on the keyframes read, once the killed run has gone (it could still write a segment
+  # under the old numbering). Every playlist segment must start on one of them: the player
+  # has the playlist, so its segments' times can't move.
+  defp rebase_when_stopped(%{reread: {:read, keyframes}, killing: nil} = state) do
+    boundaries =
+      Enum.filter(Segmenting.keyframe_boundaries(keyframes), &(&1 < state.file.duration_ms))
+
+    starts = Enum.map(state.groups, &cut_ms(state, &1))
+    at = cut_ms(state, state.requested)
+    state = %{state | reread: nil}
+
+    case match_starts(starts, boundaries, 0, []) do
+      {:ok, groups} ->
+        File.rm_rf!(state.dir)
+        state = %{state | boundaries: List.to_tuple(boundaries), groups: groups, status: :stopped}
+        requested = cut_at(state, at)
+
+        Logger.info(
+          "#{state.tag}: #{length(keyframes)} keyframes read from the packets, " <>
+            "#{tuple_size(state.boundaries)} segments; the playlist stays"
+        )
+
+        start_run(%{state | requested: requested}, requested, "keyframes read from the packets")
+
+      {:error, ms} ->
+        fail(
+          state,
+          "The keyframes in #{state.file.path}'s index don't match its video, and the " <>
+            "playlist has a segment at #{seconds(ms)} s, where the video has no keyframe. " <>
+            "Play it again: its keyframes are now read from the packets."
+        )
+    end
+  end
+
+  defp rebase_when_stopped(state), do: state
+
+  # Each playlist segment's start (ascending) as an index into the boundaries (ascending), to
+  # within the rounding of either to ms; else the first start without a keyframe.
+  defp match_starts([], _boundaries, _i, acc), do: {:ok, Enum.reverse(acc)}
+  defp match_starts([ms | _starts], [], _i, _acc), do: {:error, ms}
+
+  defp match_starts([ms | rest] = starts, [boundary | boundaries], i, acc) do
+    cond do
+      abs(boundary - ms) <= @cut_tolerance_ms -> match_starts(rest, boundaries, i + 1, [i | acc])
+      boundary < ms -> match_starts(starts, boundaries, i + 1, acc)
+      true -> {:error, ms}
+    end
+  end
+
   # The cut segments ffmpeg's own playlist lists, in order: {n, length in ms}.
   defp ffmpeg_cuts(playlist) do
     ~r/^#EXTINF:([0-9.]+),\s*\n([^#\s][^\r\n]*)/m
@@ -515,24 +622,37 @@ defmodule Thalia.Transcode.Session do
 
   # Answers every caller whose files are written; on failure, all of them.
   defp answer_waiters(%{status: :failed} = state) do
-    for {from, _reply, _paths} <- state.waiters,
+    for {from, _request} <- state.waiters,
         do: GenServer.reply(from, {:error, {:failed, state.failure}})
 
     %{state | waiters: []}
   end
 
+  # Nothing is ready while the cuts are about to move.
+  defp answer_waiters(%{status: :rereading} = state), do: state
+
   defp answer_waiters(state) do
     # A caller that gave up (its call timed out) has nothing more to wait for.
-    live = Enum.filter(state.waiters, fn {{pid, _tag}, _reply, _paths} -> Process.alive?(pid) end)
+    live = Enum.filter(state.waiters, fn {{pid, _tag}, _request} -> Process.alive?(pid) end)
 
     {ready, waiting} =
       Enum.split_with(live, fn
-        {_from, _reply, :init} -> init_written?(state)
-        {_from, _reply, paths} -> Enum.all?(paths, &File.exists?/1)
+        {_from, :init} -> init_written?(state)
+        {_from, {:segment, n}} -> Enum.all?(cuts(state, n), &File.exists?(cut_path(state, &1)))
       end)
 
-    for {from, reply, _paths} <- ready, do: GenServer.reply(from, reply)
+    for {from, request} <- ready, do: GenServer.reply(from, reply(state, request))
     %{state | waiters: waiting}
+  end
+
+  defp reply(state, :init), do: {:ok, Path.join(state.dir, Segmenting.init_segment())}
+  defp reply(state, {:segment, n}), do: {:ok, Enum.map(cuts(state, n), &cut_path(state, &1))}
+
+  # The cut segments playlist segment n joins.
+  defp cuts(state, n) do
+    from_cut = Enum.at(state.groups, n)
+    to_cut = Enum.at(state.groups, n + 1, tuple_size(state.boundaries))
+    from_cut..(to_cut - 1)//1
   end
 
   # ffmpeg writes init.mp4 in place (temp_file only covers media segments), so it exists, empty,

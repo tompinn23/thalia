@@ -1,22 +1,24 @@
 openapi: 3.1.0
 info:
-  title: calliope
+  title: thalia
   version: 1.0.0
-  summary: API-first media server
+  summary: Media server
   description: |
-    calliope scans media libraries, probes every file in-process with FFmpeg, and organizes them into
-    movies and shows. Every client is a client of this API.
+    thalia scans media libraries, probes every file in-process with FFmpeg, and organizes them into
+    movies and shows. It speaks calliope's API, so calliope's apps work with it unchanged; this file
+    describes what thalia serves.
 
     Conventions:
-    - Resources are addressed by path. The only query parameters are `limit`/`offset` for paging lists.
+    - Resources are addressed by path. Query parameters are `limit`/`offset` for paging lists, plus
+      the few an operation lists (filters, image sizes, `mediaTokens`).
     - Timestamps are ISO 8601 date-times in UTC, e.g. `2024-05-01T12:30:00Z`.
     - Every field of a response object is always present; unknown values are `null`.
     - Every error has the same shape (`Error`), whatever the request's `Accept` header.
     - Lists are paged: `{items, total, limit, offset}`.
-    - Metadata (titles, overviews, genres, ratings, artwork) comes from a chain of providers, in the
-      order set by `metadata.providers` (default `local,sonarr,radarr,tmdb,tvdb`): local .nfo
-      files, then your own Sonarr/Radarr, then TMDB, then TVDB. Each only fills what the ones before
-      it left empty; unconfigured providers are skipped. Refreshed after scans.
+    - Metadata (titles, overviews, genres, ratings, cast, artwork) comes from a chain of providers
+      that admins set up in the web UI: local .nfo files first, then their own Sonarr and Radarr,
+      and fanart.tv for artwork. Each only fills what the ones before it left empty. Refreshed
+      after scans.
     - Images: an item lists the kinds it has in `images`; fetch one from
       `/api/v1/items/{itemId}/images/{kind}?t=<imageToken>`, adding `&maxWidth=`/`&maxHeight=` to
       get it scaled down to fit. Responses carry an ETag and may be cached for a day.
@@ -42,27 +44,28 @@ info:
       for, and only for `GET`/`HEAD`. A session's playlists repeat the token on every URI they list.
     - A missing or bad credential gets 401 with `WWW-Authenticate: Bearer` (RFC 6750); a token
       without the scope gets 403 with `error="insufficient_scope"`.
-    - Getting tokens: calliope is an OAuth 2 / OpenID Connect authorization server (discovery at
-      `/.well-known/openid-configuration`). Apps use the authorization code flow with PKCE at
-      `/oauth/authorize` and `/oauth/token`; the web UI is the built-in public client `calliope-web`, and the iOS app is `calliope-ios`
-      (redirecting to `org.yonside.calliope://oauth/callback`, or `auth.ios.redirect-uris`; browse and play scopes only).
-      Scripts can use `calliope token <username>`.
-    - The web UI: calliope serves it at `/` (bundled in the jar, or from `ui.dir`). Its users sign in at
-      `/login`, which calls `POST /api/v1/session`; the cookie it sets is accepted on every route in place
-      of a Bearer token (see `cookie` under security schemes). Other apps' users land on the same page
-      from `/oauth/authorize`, and devices are connected at `/connect`.
+    - Getting tokens: thalia is an OAuth 2 / OpenID Connect authorization server (discovery at
+      `/.well-known/openid-configuration`). Every client is public (no secrets). Apps use the
+      authorization code flow with PKCE at `/oauth/authorize` and `/oauth/token`, or the device flow
+      at `/oauth/device_authorization`. The built-in clients are calliope's iOS app (redirecting to
+      `org.yonside.calliope://oauth/callback`) and tvOS app (device flow), both with browse and play
+      scopes only; they have fixed UUIDs as ids, and their old ids `calliope-ios` and `calliope-tv`
+      still work.
+    - The web UI: thalia serves it at `/`. Its users sign in at `/users/log-in`; the session cookie
+      that sets is accepted on every `/api/v1` route in place of a Bearer token (see `cookie` under
+      security schemes). Other apps' users land on the same page from `/oauth/authorize`, and
+      devices are connected at `/connect`.
     - First run: with no accounts, the server logs a one-time setup token; exchange it for the
-      first admin at `POST /api/v1/setup`.
+      first admin at `POST /api/v1/setup`, or on the web UI's `/setup` page.
 
-    Browsers: CORS is off unless origins are listed in `cors.origins`. The web UI needs none: it is
-    served by calliope itself.
+    Browsers: there is no CORS. The web UI needs none: it is served by thalia itself.
 
-    This file is the contract: `OpenApiSpecTest` fails when a route or a response field is added or
-    removed without updating it.
+    Contract tests (`ThaliaWeb.OpenAPI.assert_schema/2`) check the API's responses against the
+    schemas here.
   license:
     name: Proprietary
 servers:
-  - url: http://localhost:8096
+  - url: http://localhost:4000
     description: Default local server
 
 tags:
@@ -75,8 +78,6 @@ tags:
     description: What the server is doing in the background, and giving it trickplay work
   - name: items
     description: The movie/show/season/episode tree built from a library's files
-  - name: metadata
-    description: Correcting what the providers got wrong, and choosing artwork
   - name: playback
     description: Getting media to a player
   - name: watch
@@ -85,16 +86,10 @@ tags:
     description: Shared lists of movies and shows, such as franchises
   - name: playlists
     description: A user's own ordered lists of movies and episodes
-  - name: health
-    description: What is wrong with a library
-  - name: downloads
-    description: Files made for offline use
-  - name: ops
-    description: Metrics, backups and what the server can transcode with
   - name: auth
     description: Accounts, and the keys tokens are signed with
   - name: oauth
-    description: calliope as an OAuth 2 / OpenID Connect authorization server
+    description: thalia as an OAuth 2 / OpenID Connect authorization server
 
 paths:
   /api/health:
@@ -124,13 +119,13 @@ paths:
       summary: Who this server is
       description: |
         Needs no credentials, so a client holding an address (typed, or found on the network) can check
-        it is a calliope server, and which one, before it signs in.
+        it is a calliope-compatible server, and which one, before it signs in.
 
         The server also announces itself on the local network over mDNS / DNS-SD, as service
-        `_calliope._tcp` named after `name`, on the API's port. Its TXT records are `id` and `version`
-        (as here), `url` (as here, or this machine's own address and the port when `auth.issuer` is not
-        set) and `api` (`/api/v1`). A client should connect to `url`: it is the only address tokens are
-        valid for. Disabled with `discovery.enabled=false`.
+        `_calliope._tcp` (calliope's, so its apps find thalia) named after `name`, on the API's port.
+        Its TXT records are `id`, `version` and `url` (as here) and `api` (`/api/v1`). A client should
+        connect to `url`: it is the only address tokens are valid for. Off with the
+        `discovery.enabled` setting, and always on Windows.
       responses:
         "200":
           description: The server
@@ -162,13 +157,15 @@ paths:
       tags: [system]
       operationId: listSettings
       security: [{ bearer: ["admin"] }]
-      summary: The settings that can be changed here, and the properties file they are written to
+      summary: The settings that can be changed here
       responses:
         "200":
           description: Every editable setting with its value and where that value comes from
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/Settings" }
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/SettingEntry" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
   /api/v1/settings/{key}:
@@ -183,9 +180,9 @@ paths:
       security: [{ bearer: ["admin"] }]
       summary: Change a setting
       description: |
-        Writes the value into the properties file, keeping the rest of the file as it is. A `null` value
-        removes it, so the default applies again. A setting with `restart: true` is written but only used
-        after the server restarts (`pendingRestart` says so); the others apply at once.
+        Saves the value in the server's database, over its config. A `null` value removes it, so the
+        default applies again. A setting with `restart: true` is saved but only used after the server
+        restarts (`pendingRestart` says so); the others apply at once.
       requestBody:
         required: true
         content:
@@ -205,24 +202,10 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
-          description: Set with a `-D` option, which wins over the file
+          description: Locked by the server's config (`source` is `locked`)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
-
-  /api/v1/openapi.yaml:
-    get:
-      tags: [system]
-      operationId: getOpenApi
-      security: []
-      summary: This API description
-      responses:
-        "200":
-          description: The OpenAPI document
-          content:
-            application/yaml:
-              schema:
-                type: string
 
   /api/v1/libraries:
     get:
@@ -298,8 +281,7 @@ paths:
       summary: Replace the library's naming templates
       description: |
         Replaces all templates; omitted or null ones are cleared. Templates are validated here, so
-        an unreadable template is a 400 rather than a failed scan. Takes effect on the next scan
-        (or `calliope organize`).
+        an unreadable template is a 400 rather than a failed scan. Takes effect on the next scan.
       requestBody:
         required: true
         content:
@@ -769,8 +751,8 @@ paths:
               description: Changes whenever the image, or the size asked for, does
               schema: { type: string }
             Cache-Control:
-              description: A week fresh, then a month served at once while the browser checks again in the background
-              schema: { type: string, examples: ["private, max-age=604800, stale-while-revalidate=2592000"] }
+              description: A day
+              schema: { type: string, examples: ["private, max-age=86400"] }
           content:
             image/jpeg:
               schema: { type: string, contentMediaType: image/jpeg }
@@ -780,48 +762,6 @@ paths:
               schema: { type: string, contentMediaType: image/webp }
         "304":
           description: Not modified; the client's copy (If-None-Match) is current
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "404": { $ref: "#/components/responses/NotFound" }
-    put:
-      tags: [metadata]
-      operationId: setItemImage
-      security: [{ bearer: ["library:manage"] }]
-      summary: Choose an item's artwork
-      description: |
-        Locks the picture: it beats image files and provider artwork, and refreshes keep it. Send
-        `{"url": "https://..."}` as JSON, or the picture itself (JPEG, PNG or WebP, up to 10 MB) with
-        its own content type.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/MetadataImageUrl" }
-          image/jpeg:
-            schema: { type: string, contentMediaType: image/jpeg }
-          image/png:
-            schema: { type: string, contentMediaType: image/png }
-          image/webp:
-            schema: { type: string, contentMediaType: image/webp }
-      responses:
-        "200":
-          description: The item as it is now
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/MetadataView" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "404": { $ref: "#/components/responses/NotFound" }
-    delete:
-      tags: [metadata]
-      operationId: clearItemImage
-      security: [{ bearer: ["library:manage"] }]
-      summary: Go back to the automatic artwork
-      description: Unlocks the picture and asks the providers again.
-      responses:
-        "200":
-          description: The item as it is now
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/MetadataRefreshed" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/NotFound" }
 
@@ -874,137 +814,6 @@ paths:
         "304":
           description: Not modified; the client's copy (If-None-Match) is current
         "400": { $ref: "#/components/responses/BadRequest" }
-        "404": { $ref: "#/components/responses/NotFound" }
-
-  /api/v1/items/{itemId}/metadata:
-    parameters:
-      - $ref: "#/components/parameters/itemId"
-    get:
-      tags: [metadata]
-      operationId: getItemMetadata
-      security: [{ bearer: ["library:manage"] }]
-      summary: An item with where its details came from
-      description: |
-        The item as clients show it, plus which fields and pictures were set by hand (`locked`), which
-        providers contributed, and where each picture comes from.
-      responses:
-        "200":
-          description: The item and its provenance
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/MetadataView" }
-        "404": { $ref: "#/components/responses/NotFound" }
-    patch:
-      tags: [metadata]
-      operationId: editItemMetadata
-      security: [{ bearer: ["library:manage"] }]
-      summary: Edit an item's details
-      description: |
-        Send only the fields to change. A field with a value is set and locked: refreshes leave it
-        alone. `null` unlocks it and hands it back to the providers (asked again at once). An empty
-        string or list clears a field and keeps it locked. Works on shows, seasons, episodes and movies.
-        Ids replace the whole set: `{"ids": {"tmdb": "1408"}}` drops the imdb and tvdb ids it had.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/MetadataPatch" }
-      responses:
-        "200":
-          description: The item as it is now; `failures` names providers that could not be asked when a field was unlocked
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/MetadataRefreshed" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "404": { $ref: "#/components/responses/NotFound" }
-
-  /api/v1/items/{itemId}/metadata/refresh:
-    parameters:
-      - $ref: "#/components/parameters/itemId"
-    post:
-      tags: [metadata]
-      operationId: refreshItemMetadata
-      security: [{ bearer: ["library:manage"] }]
-      summary: Ask the providers again
-      description: Re-fetches the whole show (or the movie) the item belongs to, whatever its age. Fields set by hand stay.
-      responses:
-        "200":
-          description: The item as it is now
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/MetadataRefreshed" }
-        "404": { $ref: "#/components/responses/NotFound" }
-
-  /api/v1/items/{itemId}/metadata/search:
-    parameters:
-      - $ref: "#/components/parameters/itemId"
-    get:
-      tags: [metadata]
-      operationId: searchItemMetadata
-      security: [{ bearer: ["library:manage"] }]
-      summary: Find what a show or movie really is
-      description: |
-        Asks every provider that can search. Defaults to the name and year the item was found under
-        (not the title it shows now, which may come from a wrong match). Pick a candidate and send its
-        `ids` to `/metadata/match`. Only shows and movies: an episode is matched through its show.
-      parameters:
-        - name: query
-          in: query
-          required: false
-          schema: { type: string }
-        - name: year
-          in: query
-          required: false
-          schema: { type: integer, minimum: 1, maximum: 9999 }
-      responses:
-        "200":
-          description: Candidates from every provider, and providers that could not be asked
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/MetadataCandidates" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "404": { $ref: "#/components/responses/NotFound" }
-
-  /api/v1/items/{itemId}/metadata/match:
-    parameters:
-      - $ref: "#/components/parameters/itemId"
-    post:
-      tags: [metadata]
-      operationId: matchItemMetadata
-      security: [{ bearer: ["library:manage"] }]
-      summary: Say which show or movie this is
-      description: |
-        Replaces the item's ids with these, locks them, and fetches everything again. Fields set by
-        hand stay.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/MetadataMatch" }
-      responses:
-        "200":
-          description: The item as it is now
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/MetadataRefreshed" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "404": { $ref: "#/components/responses/NotFound" }
-
-  /api/v1/items/{itemId}/prepare:
-    parameters:
-      - $ref: "#/components/parameters/itemId"
-    post:
-      tags: [playback]
-      operationId: prepareItem
-      security: [{ bearer: ["playback"] }]
-      summary: Get an item ready to play
-      description: |
-        Starts reading the keyframes of the item's main video in the background, so a remux that
-        follows starts sooner. Call it when the item is about to be played. It does nothing for a
-        file whose keyframes are already known, and for items without files.
-      responses:
-        "202":
-          description: Started, or nothing to do
         "404": { $ref: "#/components/responses/NotFound" }
 
   /api/v1/items/{itemId}/playback:
@@ -1159,8 +968,9 @@ paths:
         and codecs (see the file's streams). Point a `<video>`/`<audio>` element or a native
         player at this URL; they seek with Range requests.
 
-        Served by Jetty directly, outside the JSON API. Errors still use the Error shape. The
-        ETag is derived from the file's current size and modification time.
+        Errors still use the Error shape. The ETag and Last-Modified come from the file on disk
+        now (its size and modification time), so an `If-Range` naming a replaced file gets the
+        whole new one.
       responses:
         "200":
           description: The whole file
@@ -1458,34 +1268,6 @@ paths:
                 items: { $ref: "#/components/schemas/Segment" }
         "404": { $ref: "#/components/responses/NotFound" }
 
-  /api/v1/libraries/{libraryId}/segments:
-    parameters:
-      - $ref: "#/components/parameters/libraryId"
-    post:
-      tags: [tasks]
-      operationId: queueLibrarySegments
-      security: [{ bearer: ["library:manage"] }]
-      summary: Find intros and credits in files not analysed yet
-      description: |
-        Runs in the background; it also runs after every scan. Files already analysed, and not changed
-        since, are left alone.
-      responses:
-        "202":
-          description: Queued
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [queued]
-                properties:
-                  queued: { type: boolean }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409":
-          description: Detection is turned off on this server (`segments.enabled=false`)
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-
   /api/v1/files/{fileId}/fonts/{streamIndex}:
     parameters:
       - name: fileId
@@ -1531,7 +1313,7 @@ paths:
       description: |
         Stops its ffmpeg and deletes its segments. A session is its owner's (and admins'): to anyone
         else it is a 404. Optional: a session nobody asks anything of is
-        closed anyway (`transcode.session-idle-seconds`, 10 minutes by default).
+        closed anyway after 10 minutes.
       responses:
         "204": { description: Closed }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -1696,22 +1478,21 @@ paths:
               required: [token, username, password]
               properties:
                 token: { type: string, description: From the server's log }
-                username: { type: string, pattern: "^[\\p{L}\\p{N}._@-]{1,64}$" }
-                password: { type: string, minLength: 8 }
+                username: { type: string, pattern: "^[A-Za-z0-9_]{3,30}$", description: Saved in lower case }
+                password: { type: string, minLength: 10, maxLength: 72 }
                 client:
                   type: object
-                  description: An application to register along with the admin
-                  required: [clientId]
+                  description: An application to register along with the admin, as `createClient` takes it
                   properties:
-                    clientId: { type: string, pattern: "^[A-Za-z0-9._-]{1,64}$" }
-                    name: { type: string }
-                    type: { type: string, enum: [public, confidential], default: public }
+                    clientId: { type: string, description: "Ignored: the server picks the id. Used as `name` when that is left out" }
+                    name: { type: string, maxLength: 100 }
+                    type: { type: string, enum: [public], default: public }
                     redirectUris: { type: array, items: { type: string } }
                     grantTypes: { type: array, items: { $ref: "#/components/schemas/GrantType" } }
                     scopes: { type: array, items: { type: string } }
       responses:
         "201":
-          description: The admin account; with `client` asked for, also the client and its secret (shown this once)
+          description: The admin account; with `client` asked for, also the client (`clientSecret` is always null)
           content:
             application/json:
               schema:
@@ -1737,53 +1518,6 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
-
-  /api/v1/session:
-    post:
-      tags: [auth]
-      operationId: signIn
-      security: []
-      summary: Sign in to the web UI with a username and password
-      description: |
-        Sets the `calliope_session` cookie (HttpOnly, SameSite=Lax). Every `/api/*` route then also
-        accepts that cookie in place of a Bearer token, with all the scopes of the account's role.
-        Cookie requests must come from the same origin, and anything other than GET/HEAD must send
-        `X-CSRF: 1` (so does this call), or they get 403. The cookie also signs the browser in at
-        `/oauth/authorize`. Too many failures get 429 with `Retry-After`.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [username, password]
-              properties:
-                username: { type: string }
-                password: { type: string }
-      responses:
-        "200":
-          description: Signed in; the cookie is set
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [id, username, role]
-                properties:
-                  id: { type: integer, format: int64 }
-                  username: { type: string }
-                  role: { type: string }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { description: Not a same-origin request with `X-CSRF` }
-        "429": { description: Too many failed sign-ins }
-    delete:
-      tags: [auth]
-      operationId: signOut
-      security: []
-      summary: Sign out of the web UI
-      description: Ends the browser's sign-in and clears the cookie. Tokens already issued stay valid until they expire.
-      responses:
-        "204": { description: Signed out }
-        "403": { description: Not a same-origin request with `X-CSRF` }
 
   /api/v1/me:
     get:
@@ -1898,8 +1632,8 @@ paths:
               type: object
               required: [username, password]
               properties:
-                username: { type: string, pattern: "^[\\p{L}\\p{N}._@-]{1,64}$" }
-                password: { type: string, minLength: 8 }
+                username: { type: string, pattern: "^[A-Za-z0-9_]{3,30}$", description: Saved in lower case }
+                password: { type: string, minLength: 10, maxLength: 72 }
                 role: { $ref: "#/components/schemas/Role" }
       responses:
         "201":
@@ -1949,10 +1683,12 @@ paths:
       security: []
       summary: Sign a user in for a client (authorization code flow with PKCE)
       description: |
-        Opened in the user's browser. For a browser signed in already, goes straight back; else on
-        to the web UI's `/login` page (see `/oauth/resume`). Either way it ends at `redirect_uri` with `code`, `state` and `iss`
-        (RFC 9207), or `error`, `error_description`, `state` and `iss`. PKCE with S256 is required.
-        A wrong `client_id` or `redirect_uri` is shown as a page, never redirected to.
+        Opened in the user's browser. A browser not signed in goes to the web UI's `/users/log-in`
+        page first, and comes back here after. Then apps an admin registered show a page asking the
+        user to allow them (every time); the built-in apps only do with `prompt=consent`. It ends at
+        `redirect_uri` with `code`, `state` and `iss` (RFC 9207), or `error`, `error_description`,
+        `state` and `iss`. PKCE with S256 is required. A wrong `client_id` or `redirect_uri` is shown
+        as a page, never redirected to.
       parameters:
         - { name: response_type, in: query, required: true, schema: { type: string, const: code } }
         - { name: client_id, in: query, required: true, schema: { type: string } }
@@ -1970,15 +1706,22 @@ paths:
         - { name: code_challenge_method, in: query, required: true, schema: { type: string, const: S256 } }
         - name: prompt
           in: query
-          description: "none: never show the sign-in page (error login_required instead); login: always"
-          schema: { type: string, enum: [none, login, consent, select_account] }
+          description: |
+            none: never show a page (error login_required or consent_required instead); login: always
+            ask for the password; consent: ask to allow the app, built-in ones too
+          schema: { type: string, enum: [none, login, consent] }
         - name: max_age
           in: query
           description: Ask for the password again if it was typed longer ago than this many seconds
           schema: { type: integer, minimum: 0 }
       responses:
+        "200":
+          description: The page asking the user to allow the app
+          content:
+            text/html:
+              schema: { type: string }
         "302":
-          description: Back to the client, with a code or an error; or to the web UI's `/login?request=...`
+          description: Back to the client, with a code or an error; or to the web UI's `/users/log-in`
           headers:
             Location:
               schema: { type: string }
@@ -1988,82 +1731,14 @@ paths:
             text/html:
               schema: { type: string }
 
-  /oauth/pending:
-    get:
-      tags: [oauth]
-      operationId: pendingAuthorization
-      security: []
-      summary: Which app is waiting for the sign-in page
-      description: |
-        For the web UI's `/login?request=` page. Only answers in the browser `/oauth/authorize`
-        sent there (its `calliope_authz` cookie must match `request`).
-      parameters:
-        - { name: request, in: query, required: true, schema: { type: string } }
-      responses:
-        "200":
-          description: The app's name
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [client]
-                properties:
-                  client: { type: string }
-        "404": { description: Expired, or not started in this browser }
-
-  /oauth/resume:
-    get:
-      tags: [oauth]
-      operationId: resumeAuthorization
-      security: []
-      summary: Carry on with an authorization once the browser is signed in
-      description: |
-        Where the `/login` page sends the browser after `POST /api/v1/session`. Same browser rule
-        as `/oauth/pending`. Ends at the client's `redirect_uri` like `/oauth/authorize`; or back to
-        `/login` when the browser is not signed in, or, for `prompt=login` and `max_age`, did not
-        type its password since the request started.
-      parameters:
-        - { name: request, in: query, required: true, schema: { type: string } }
-      responses:
-        "302":
-          description: Back to the client with a code, or to `/login`
-        "400":
-          description: The request expired, or was not started in this browser; a page saying so
-          content:
-            text/html:
-              schema: { type: string }
-
-  /oauth/logout:
-    get:
-      tags: [oauth]
-      operationId: logout
-      security: []
-      summary: Sign the browser out of the authorization server
-      description: |
-        Tokens already issued are not affected: revoke a refresh token for that. With `client_id`
-        and one of its redirect URIs as `post_logout_redirect_uri`, goes back there (with `state`).
-      parameters:
-        - { name: client_id, in: query, schema: { type: string } }
-        - { name: post_logout_redirect_uri, in: query, schema: { type: string } }
-        - { name: state, in: query, schema: { type: string } }
-      responses:
-        "200":
-          description: A page saying so
-          content:
-            text/html:
-              schema: { type: string }
-        "302":
-          description: Back to the client
-
   /oauth/token:
     post:
       tags: [oauth]
       operationId: token
-      security: [{}, { clientSecretBasic: [] }]
+      security: []
       summary: Exchange a code, or a refresh token, for tokens
       description: |
-        A public client names itself with `client_id`; a confidential one authenticates with its
-        secret, by HTTP Basic or `client_secret`. Refresh tokens rotate: each use returns a new one,
+        Every client is public and names itself with `client_id`. Refresh tokens rotate: each use returns a new one,
         and using a replaced one revokes the device's whole chain. Each client may only use the grants
         it was registered with (`unauthorized_client` otherwise). A device polling for approval gets
         `authorization_pending`, `slow_down` (wait 5 s longer from now on), `access_denied` or
@@ -2081,7 +1756,6 @@ paths:
                   enum: [authorization_code, refresh_token, "urn:ietf:params:oauth:grant-type:device_code"]
                 device_code: { type: string, description: From /oauth/device_authorization }
                 client_id: { type: string }
-                client_secret: { type: string }
                 code: { type: string }
                 redirect_uri: { type: string, description: The one the code was asked for with }
                 code_verifier: { type: string }
@@ -2099,7 +1773,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/OAuthError" }
         "401":
-          description: The client is unknown, or its credentials are wrong
+          description: The client is unknown
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OAuthError" }
@@ -2108,10 +1782,10 @@ paths:
     post:
       tags: [oauth]
       operationId: deviceAuthorization
-      security: [{}, { clientSecretBasic: [] }]
+      security: []
       summary: A device asks to be signed in (RFC 8628)
       description: |
-        For TVs and anything else without a usable browser (the built-in client `calliope-tv`). Show
+        For TVs and anything else without a usable browser (the built-in tvOS client). Show
         `user_code` and `verification_uri` (or a QR code of `verification_uri_complete`), then poll
         `/oauth/token` with grant_type `urn:ietf:params:oauth:grant-type:device_code` every
         `interval` seconds until it answers with tokens or an error other than
@@ -2138,7 +1812,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/OAuthError" }
         "401":
-          description: The client is unknown, or its credentials are wrong
+          description: The client is unknown
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OAuthError" }
@@ -2157,64 +1831,6 @@ paths:
       responses:
         "302":
           description: To `/connect`
-
-  /api/v1/device/lookup:
-    post:
-      tags: [oauth]
-      operationId: deviceLookup
-      security: [{ cookie: [] }]
-      summary: Which app asks for what, for a code a device shows
-      description: |
-        Only with the web UI's sign-in cookie, not a Bearer token. Nothing is granted yet: a person
-        tricked into typing someone else's code sees here that it is not their TV. Wrong codes are
-        counted against the account.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [userCode]
-              properties:
-                userCode: { type: string, description: "Any case, with or without the dash" }
-      responses:
-        "200":
-          description: What the device would be allowed
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [userCode, client, grants]
-                properties:
-                  userCode: { type: string }
-                  client: { type: string }
-                  grants: { type: array, items: { type: string } }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { description: Not signed in to the web UI with a cookie }
-        "404": { description: No device is waiting for that code }
-        "429": { description: Too many wrong codes lately }
-
-  /api/v1/device/decision:
-    post:
-      tags: [oauth]
-      operationId: deviceDecision
-      security: [{ cookie: [] }]
-      summary: Allow or deny a device
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [userCode, approve]
-              properties:
-                userCode: { type: string }
-                approve: { type: boolean }
-      responses:
-        "204": { description: "Done; the device gets its tokens at its next poll, or access_denied" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { description: Not signed in to the web UI with a cookie }
-        "404": { description: The code expired }
 
   /api/v1/users/{userId}:
     parameters:
@@ -2236,7 +1852,7 @@ paths:
               properties:
                 role: { $ref: "#/components/schemas/Role" }
                 disabled: { type: boolean }
-                password: { type: string, minLength: 8 }
+                password: { type: string, minLength: 10, maxLength: 72 }
       responses:
         "200":
           description: The account as it is now
@@ -2265,39 +1881,6 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
-
-  /api/v1/users/{userId}/libraries:
-    parameters:
-      - { name: userId, in: path, required: true, schema: { type: integer, format: int64 } }
-    put:
-      tags: [auth]
-      operationId: setUserLibraries
-      security: [{ bearer: ["admin"] }]
-      summary: Choose the libraries an account may see
-      description: |
-        `null` lets it see all of them, including ones added later. A list limits it to those: everything
-        in any other library answers 404, and lists (search, continue watching, history, scans) leave
-        it out. Admins always see everything. Takes effect on the account's next request.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [libraries]
-              properties:
-                libraries:
-                  type: [array, "null"]
-                  items: { type: integer, format: int64 }
-      responses:
-        "200":
-          description: The account
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/User" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/v1/users/{userId}/sign-out:
     parameters:
@@ -2393,18 +1976,13 @@ paths:
               required: [newPassword]
               properties:
                 currentPassword: { type: string }
-                newPassword: { type: string, minLength: 8 }
+                newPassword: { type: string, minLength: 10, maxLength: 72 }
       responses:
         "204": { description: Changed }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403":
           description: The current password is wrong
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "429":
-          description: Too many wrong passwords lately
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -2427,7 +2005,7 @@ paths:
       summary: The audit log, newest first
       description: |
         Sign-ins and refusals, account, device and client changes, reused refresh tokens
-        and replayed codes, key rotations. Kept for `auth.audit-days` (90).
+        and replayed codes, key rotations, setting changes. Kept for 90 days.
       parameters:
         - $ref: "#/components/parameters/limit"
         - $ref: "#/components/parameters/offset"
@@ -2490,27 +2068,27 @@ paths:
     post:
       tags: [oauth]
       operationId: revoke
-      security: [{}, { clientSecretBasic: [] }]
+      security: []
       summary: Revoke a refresh token (RFC 7009)
       description: |
         Signs that device out: the refresh token and the rest of its chain stop working. Access
-        tokens cannot be recalled; they expire within minutes. Succeeds for unknown tokens too.
+        tokens cannot be recalled; they expire within the hour. Succeeds for unknown tokens, and
+        other clients' tokens, too.
       requestBody:
         required: true
         content:
           application/x-www-form-urlencoded:
             schema:
               type: object
-              required: [token]
+              required: [token, client_id]
               properties:
                 token: { type: string }
                 token_type_hint: { type: string }
-                client_id: { type: string }
-                client_secret: { type: string }
+                client_id: { type: string, description: The client the token was issued to }
       responses:
         "200": { description: Revoked, or nothing to revoke }
         "401":
-          description: The client is unknown, or its credentials are wrong
+          description: The client is unknown
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OAuthError" }
@@ -2532,6 +2110,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OAuthError" }
+        "403":
+          description: The token lacks the `openid` scope
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OAuthError" }
     post:
       tags: [oauth]
       operationId: userinfoPost
@@ -2548,6 +2131,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OAuthError" }
+        "403":
+          description: The token lacks the `openid` scope
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OAuthError" }
 
   /api/v1/clients:
     get:
@@ -2557,7 +2145,7 @@ paths:
       summary: The applications that may sign users in
       responses:
         "200":
-          description: Every client, by id
+          description: Every client, the built-in ones first, then by name
           content:
             application/json:
               schema:
@@ -2569,21 +2157,23 @@ paths:
       operationId: createClient
       security: [{ bearer: ["admin"] }]
       summary: Register an application
+      description: |
+        The server picks the new client's id (a UUID). Every client is public: there are no
+        secrets, and `"type": "confidential"` is a 400.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [clientId]
               properties:
-                clientId: { type: string, pattern: "^[A-Za-z0-9._-]{1,64}$" }
-                name: { type: string, description: Shown on the sign-in page; the id when left out }
+                clientId: { type: string, description: "Ignored as an id; used as `name` when that is left out" }
+                name: { type: string, maxLength: 100, description: Shown on the sign-in page; needed, unless `clientId` is given }
                 type:
                   type: string
-                  enum: [public, confidential]
+                  enum: [public]
                   default: public
-                  description: "public: a browser or native app; confidential: a server, which gets a secret"
+                  description: A browser or native app
                 redirectUris:
                   type: array
                   items: { type: string }
@@ -2598,7 +2188,7 @@ paths:
                   description: The most it may be granted; all when left out
       responses:
         "201":
-          description: The client, and its secret if confidential (shown this once)
+          description: The client (`clientSecret` is always null)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/CreatedClient" }
@@ -2615,7 +2205,7 @@ paths:
       summary: Remove an application, with its codes and refresh tokens
       responses:
         "204": { description: Removed }
-        "403": { $ref: "#/components/responses/Forbidden" }
+        "403": { description: Not an admin, or a built-in app (which cannot be removed), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /api/v1/collections:
@@ -2625,10 +2215,8 @@ paths:
       security: [{ bearer: ["library:read"] }]
       summary: Collections, by name
       description: |
-        Lists of movies and shows everybody sees, such as a film franchise. The server makes one of every
-        TMDB collection that two or more of its movies belong to (`source` is `tmdb`); people who manage
-        libraries make others. `itemCount` counts what the requester may see, and an account kept to some
-        libraries is not shown collections with nothing in them it can see.
+        Lists of movies and shows everybody sees, such as a film franchise, made by people who manage
+        libraries.
       responses:
         "200":
           description: The collections
@@ -2653,23 +2241,6 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ItemList" }
         "400": { $ref: "#/components/responses/BadRequest" }
-
-  /api/v1/collections/refresh:
-    post:
-      tags: [collections]
-      operationId: refreshCollections
-      security: [{ bearer: ["library:manage"] }]
-      summary: Rebuild the franchise collections
-      description: |
-        Done after every metadata refresh already. Makes a collection of each franchise (from Radarr or TMDB) two or more
-        movies belong to, puts its movies in release order, and removes the ones that no longer qualify.
-        Names of existing collections are kept.
-      responses:
-        "200":
-          description: How many there are now
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/CollectionsRefreshed" }
 
   /api/v1/collections/{collectionId}:
     parameters:
@@ -2710,7 +2281,7 @@ paths:
       operationId: deleteCollection
       security: [{ bearer: ["library:manage"] }]
       summary: Delete a collection
-      description: Its items stay. A collection that follows TMDB comes back at the next refresh if it still qualifies.
+      description: Its items stay.
       responses:
         "204": { description: Deleted }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -2723,7 +2294,6 @@ paths:
       operationId: listCollectionItems
       security: [{ bearer: ["library:read"] }]
       summary: The movies and shows in a collection, in its order
-      description: Only those in libraries the requester may see.
       parameters:
         - $ref: "#/components/parameters/limit"
         - $ref: "#/components/parameters/offset"
@@ -2736,7 +2306,7 @@ paths:
       operationId: addToCollection
       security: [{ bearer: ["library:manage"] }]
       summary: Add movies and shows to the end of a collection
-      description: Ones already in it are skipped. Not for collections that follow TMDB (409).
+      description: Ones already in it are skipped.
       requestBody:
         required: true
         content:
@@ -2751,7 +2321,6 @@ paths:
               schema: { $ref: "#/components/schemas/ListAdded" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { description: The collection follows TMDB, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
 
   /api/v1/collections/{collectionId}/items/{itemId}:
     parameters:
@@ -2765,7 +2334,6 @@ paths:
       responses:
         "204": { description: Removed }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { description: The collection follows TMDB, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
 
   /api/v1/playlists:
     get:
@@ -2851,7 +2419,7 @@ paths:
       operationId: listPlaylistItems
       security: [{ bearer: [] }]
       summary: The movies and episodes in a playlist, in its order
-      description: Each carries your watch state. Items in libraries you may not see are left out.
+      description: Each carries your watch state.
       parameters:
         - $ref: "#/components/parameters/limit"
         - $ref: "#/components/parameters/offset"
@@ -2912,268 +2480,17 @@ paths:
         "204": { description: Removed }
         "404": { $ref: "#/components/responses/NotFound" }
 
-  /api/v1/health/libraries:
-    get:
-      tags: [health]
-      operationId: getLibraryHealth
-      security: [{ bearer: ["library:manage"] }]
-      summary: What needs attention in every library
-      description: |
-        Counts per kind of problem, for each library. Computed when asked, from the database and, for
-        missing files, the disk, so a very large library takes a moment.
-      responses:
-        "200":
-          description: One summary per library
-          content:
-            application/json:
-              schema: { type: array, items: { $ref: "#/components/schemas/HealthSummary" } }
-
-  /api/v1/libraries/{libraryId}/health:
-    parameters:
-      - $ref: "#/components/parameters/libraryId"
-    get:
-      tags: [health]
-      operationId: getLibraryHealthSummary
-      security: [{ bearer: ["library:manage"] }]
-      summary: What needs attention in one library
-      responses:
-        "200":
-          description: Counts per kind of problem
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/HealthSummary" }
-        "404": { $ref: "#/components/responses/NotFound" }
-
-  /api/v1/libraries/{libraryId}/health/{category}:
-    parameters:
-      - $ref: "#/components/parameters/libraryId"
-      - name: category
-        in: path
-        required: true
-        schema: { $ref: "#/components/schemas/HealthCategory" }
-    get:
-      tags: [health]
-      operationId: listLibraryProblems
-      security: [{ bearer: ["library:manage"] }]
-      summary: The things of one kind that need attention
-      description: |
-        - `unmatched`: movies and shows with no provider id of any kind.
-        - `missing-files`: files the database has that are not on disk.
-        - `no-artwork`: movies and shows with no poster, local or from a provider.
-        - `duplicates`: movies and shows that look like the same title twice (same provider id, else same name and year); `detail` is what they share.
-        - `probe-failed`: files ffmpeg could not read; `detail` is why.
-        - `trickplay-failed`: files thumbnails could not be made for; `detail` is why.
-      parameters:
-        - $ref: "#/components/parameters/limit"
-        - $ref: "#/components/parameters/offset"
-      responses:
-        "200":
-          description: A page of problems
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/HealthProblemPage" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "404": { $ref: "#/components/responses/NotFound" }
-
-  /api/v1/downloads/profiles:
-    get:
-      tags: [downloads]
-      operationId: listDownloadProfiles
-      security: [{ bearer: ["playback"] }]
-      summary: The shapes a download can be made in
-      description: Fixed, so a device asks by name. All are H.264 High and stereo AAC in an MP4.
-      responses:
-        "200":
-          description: The profiles, biggest first
-          content:
-            application/json:
-              schema: { type: array, items: { $ref: "#/components/schemas/DownloadProfile" } }
-
-  /api/v1/downloads:
-    get:
-      tags: [downloads]
-      operationId: listDownloads
-      security: [{ bearer: ["playback"] }]
-      summary: Your downloads, newest first
-      responses:
-        "200":
-          description: The downloads, whatever state they are in
-          content:
-            application/json:
-              schema: { type: array, items: { $ref: "#/components/schemas/Download" } }
-
-  /api/v1/items/{itemId}/downloads:
-    parameters:
-      - $ref: "#/components/parameters/itemId"
-    post:
-      tags: [downloads]
-      operationId: requestDownload
-      security: [{ bearer: ["playback"] }]
-      summary: Have the server make a movie or episode for offline use
-      description: |
-        Queues a transcode of the item's best video file to one of the fixed profiles, run in the
-        background at low priority. Poll `GET /api/v1/downloads/{downloadId}` until `status` is `ready`,
-        then fetch `url`. Asking again for an item you already have in that profile returns it (200); a
-        failed one is queued again. HDR is tone mapped to SDR. The audio track follows your preferences,
-        else the file's default. Subtitles are not included. Files are kept until you delete them, and
-        removed after `download.retention-days` (30) without being touched.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/DownloadRequest" }
-            example: { profile: medium }
-      responses:
-        "200":
-          description: You already have it
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Download" }
-        "202":
-          description: Queued
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Download" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409":
-          description: Not a movie or episode, no video file, or the server has no H.264 encoder
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-
-  /api/v1/downloads/{downloadId}:
-    parameters:
-      - $ref: "#/components/parameters/downloadId"
-    get:
-      tags: [downloads]
-      operationId: getDownload
-      security: [{ bearer: ["playback"] }]
-      summary: One of your downloads
-      description: Another user's is a 404.
-      responses:
-        "200":
-          description: The download
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Download" }
-        "404": { $ref: "#/components/responses/NotFound" }
-    delete:
-      tags: [downloads]
-      operationId: deleteDownload
-      security: [{ bearer: ["playback"] }]
-      summary: Cancel a download, or delete a finished one and its file
-      responses:
-        "204": { description: Deleted }
-        "404": { $ref: "#/components/responses/NotFound" }
-
-  /api/v1/downloads/{downloadId}/file:
-    parameters:
-      - $ref: "#/components/parameters/downloadId"
-    get:
-      tags: [downloads]
-      operationId: getDownloadFile
-      security: [{ bearer: ["playback"] }]
-      summary: The MP4 of a ready download
-      description: Byte ranges are supported, so an interrupted fetch resumes. Sent as an attachment.
-      responses:
-        "200":
-          description: The whole file
-          content:
-            video/mp4:
-              schema: { type: string, format: binary }
-        "206":
-          description: The range asked for
-          content:
-            video/mp4:
-              schema: { type: string, format: binary }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409":
-          description: Not ready yet, or it failed
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "416": { description: The range is outside the file }
-
-  /api/v1/metrics:
-    get:
-      tags: [ops]
-      operationId: getMetrics
-      security: [{ bearer: ["admin"] }]
-      summary: Prometheus metrics
-      description: |
-        The Prometheus text format (0.0.4): the JVM, library sizes, players by how they are served,
-        scans and background queues, downloads, the database file. Needs an admin's token, which
-        Prometheus sends with `authorization: { credentials: <token> }`; set `metrics_path` to this path.
-        Access tokens last minutes (`auth.access-token-minutes`), so the scraper needs a way to get fresh ones.
-      responses:
-        "200":
-          description: The metrics
-          content:
-            text/plain:
-              schema: { type: string }
-              example: "# TYPE calliope_users gauge\ncalliope_users 3\n"
-
-  /api/v1/admin/backup:
-    get:
-      tags: [ops]
-      operationId: downloadBackup
-      security: [{ bearer: ["admin"] }]
-      summary: A copy of the database
-      description: |
-        A consistent SQLite snapshot taken while the server runs. It holds everything, including password
-        hashes and the keys tokens are signed with. To restore, stop the server and put the file where
-        `calliope.db` is (under `data-dir`), removing its `-wal` and `-shm` files.
-      responses:
-        "200":
-          description: The database file
-          content:
-            application/vnd.sqlite3:
-              schema: { type: string, format: binary }
-
-  /api/v1/admin/export:
-    get:
-      tags: [ops]
-      operationId: exportData
-      security: [{ bearer: ["admin"] }]
-      summary: What would be lost if the library were scanned again from scratch
-      description: |
-        JSON: libraries and their settings, accounts (without passwords), watch state, collections and
-        playlists. Items are named by library and `key`, not id, so it makes sense against another database.
-      responses:
-        "200":
-          description: The export
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Export" }
-
-  /api/v1/admin/transcode/hardware:
-    get:
-      tags: [ops]
-      operationId: getTranscodeHardware
-      security: [{ bearer: ["admin"] }]
-      summary: What this server can transcode with
-      description: |
-        What ffmpeg found at startup: encoders and GPU decoders that passed a trial run, tone mappers,
-        and how busy the server is. `notes` says what to look at when a machine with a GPU is not using it.
-      responses:
-        "200":
-          description: The report
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/HardwareReport" }
-
 components:
   securitySchemes:
-    clientSecretBasic:
-      type: http
-      scheme: basic
-      description: A confidential client's id and secret (RFC 6749 section 2.3.1)
     cookie:
       type: apiKey
       in: cookie
-      name: calliope_session
-      description: The web UI's sign-in (`POST /api/v1/session`), accepted wherever a Bearer token is, with the account's full role scopes
+      name: _thalia_key
+      description: |
+        The web UI's sign-in (`/users/log-in`), accepted on every `/api/v1` route in place of a Bearer
+        token, with all the scopes of the account's role. Cookie requests must come from the same
+        origin (not `Sec-Fetch-Site: cross-site`), and anything other than GET/HEAD/OPTIONS must send
+        `X-CSRF: 1`, or they get 403. A Bearer token or media token, when sent, wins over the cookie.
     bearer:
       type: http
       scheme: bearer
@@ -3208,11 +2525,6 @@ components:
       in: path
       required: true
       schema: { type: integer, format: int64 }
-    downloadId:
-      name: downloadId
-      in: path
-      required: true
-      schema: { type: string, format: uuid }
     sessionId:
       name: sessionId
       in: path
@@ -3236,12 +2548,12 @@ components:
       headers:
         WWW-Authenticate:
           schema: { type: string }
-          example: 'Bearer realm="calliope", error="invalid_token", error_description="token expired"'
+          example: 'Bearer realm="calliope", error="invalid_token"'
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     Forbidden:
-      description: The token lacks a scope the operation needs
+      description: The token lacks a scope the operation needs, or the account is not an admin where one is needed
       headers:
         WWW-Authenticate:
           schema: { type: string }
@@ -3262,7 +2574,7 @@ components:
           example:
             status: 400
             title: Invalid request
-            details: { limit: ["limit must be 1-500"] }
+            details: { limit: ["must be less than or equal to 500"] }
     NotFound:
       description: No such resource
       content:
@@ -3270,7 +2582,7 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
           example:
             status: 404
-            title: No item 999
+            title: Not found
             details: {}
 
   schemas:
@@ -3278,13 +2590,13 @@ components:
       type: object
       required: [clientId, name, type, redirectUris, scopes, grantTypes, builtIn, createdAt]
       properties:
-        clientId: { type: string }
+        clientId: { type: string, format: uuid }
         name: { type: string }
-        type: { type: string, enum: [public, confidential] }
+        type: { type: string, enum: [public], description: Every client is public }
         redirectUris: { type: array, items: { type: string } }
         scopes: { type: array, items: { type: string } }
         grantTypes: { type: array, items: { $ref: "#/components/schemas/GrantType" } }
-        builtIn: { type: boolean, description: "Made by the server (calliope-web, calliope-ios, calliope-tv); cannot be deleted" }
+        builtIn: { type: boolean, description: "Made by the server (calliope's iOS and tvOS apps); cannot be deleted" }
         createdAt: { type: string, format: date-time }
     SignedInDevice:
       type: object
@@ -3305,10 +2617,10 @@ components:
           type: string
           example: sign_in_failed
           description: |
-            setup, sign_in, sign_in_failed, sign_in_throttled, signed_out_everywhere, user_created,
-            user_deleted, role_changed, user_disabled, user_enabled, password_changed, access_changed,
-            device_approved, device_denied, device_revoked, refresh_token_reused, code_replayed,
-            identity_linked, identity_unlinked, client_created, client_deleted, keys_rotated
+            setup, sign_in, sign_in_failed, signed_out_everywhere, user_created, user_deleted,
+            role_changed, user_disabled, user_enabled, password_changed, device_approved,
+            device_denied, device_revoked, refresh_token_reused, code_replayed, client_created,
+            client_deleted, keys_rotated, setting_changed
         userId: { type: [integer, "null"], format: int64, description: Whom it concerns }
         username: { type: [string, "null"] }
         actorId: { type: [integer, "null"], format: int64, description: "Who did it, when someone else did (an admin)" }
@@ -3351,7 +2663,7 @@ components:
         client: { $ref: "#/components/schemas/OAuthClient" }
         clientSecret:
           type: [string, "null"]
-          description: For a confidential client, shown this once; null for a public one
+          description: Always null; every client is public
     TokenResponse:
       type: object
       required: [access_token, token_type, expires_in, scope]
@@ -3400,7 +2712,7 @@ components:
         libraries:
           type: [array, "null"]
           items: { type: integer, format: int64 }
-          description: The libraries a user may see; null for all of them. Admins see all whatever this says.
+          description: "Always null (calliope's \"all of them\"): every account sees every library"
     Me:
       type: object
       required: [id, username, role, scopes, imageToken, imageTokenExpiresAt, libraries]
@@ -3424,7 +2736,7 @@ components:
         libraries:
           type: [array, "null"]
           items: { type: integer, format: int64 }
-          description: The libraries this account may see; null for all of them
+          description: "Always null (calliope's \"all of them\"): every account sees every library"
     Error:
       type: object
       required: [status, title, details]
@@ -3565,16 +2877,14 @@ components:
       required: [id, name, version, url, endpoints]
       properties:
         id: { type: string, description: Stable for the life of the server's data folder; survives a restart, a rename and a change of address }
-        name: { type: string, description: What the server calls itself (`server.name`) }
-        version: { type: string, description: "The server's version; `dev` when run from source" }
+        name: { type: string, description: What the server calls itself (the `server.name` setting) }
+        version: { type: string, description: "The server's version, e.g. `0.1.0`" }
         url:
           type: [string, "null"]
-          description: The primary address (`auth.issuer`), the one sign-in goes through; null when it is not set
+          description: The server's address (its OAuth issuer, `THALIA_ISSUER`), the one sign-in goes through
         endpoints:
           type: array
-          description: |
-            Every address the server can be reached at: `url` first, then `server.endpoints`. A client can try
-            them all and use the fastest; the same credentials work on each. Check `id` on the answer.
+          description: Every address the server can be reached at; for now only `url`.
           items: { type: string }
     DetectedAddress:
       type: object
@@ -3582,15 +2892,6 @@ components:
       properties:
         url: { type: string, examples: ["http://192.168.1.20:7896"] }
         interfaceName: { type: string }
-
-    Settings:
-      type: object
-      required: [file, settings]
-      properties:
-        file: { type: string, description: The properties file changes are written to }
-        settings:
-          type: array
-          items: { $ref: "#/components/schemas/SettingEntry" }
 
     SettingEntry:
       type: object
@@ -3605,9 +2906,9 @@ components:
         restart: { type: boolean, description: Changes take effect after a restart }
         min: { type: [integer, "null"] }
         max: { type: [integer, "null"] }
-        value: { type: [string, "null"], description: What the file (or a `-D` option) sets; null when it does not }
-        source: { type: string, enum: [default, file, locked], description: "`locked` is set with a `-D` option and cannot be changed here" }
-        pendingRestart: { type: boolean, description: The file holds a value the running server is not using yet }
+        value: { type: [string, "null"], description: What an admin saved (or the config, when locked); null when nothing was }
+        source: { type: string, enum: [default, file, locked], description: "`file`: saved by an admin; `locked`: set in the server's config, and cannot be changed here" }
+        pendingRestart: { type: boolean, description: A value is saved that the running server is not using yet }
 
     NowPlaying:
       type: object
@@ -3665,7 +2966,7 @@ components:
 
     Tasks:
       type: object
-      required: [scans, timers, trickplay, segments]
+      required: [scans, timers, trickplay, segments, metadata]
       properties:
         scans:
           type: array
@@ -3842,105 +3143,6 @@ components:
     ItemType:
       type: string
       enum: [show, season, episode, movie]
-
-    MetadataIds:
-      type: object
-      additionalProperties: false
-      properties:
-        imdb: { type: [string, "null"], pattern: "^tt[0-9]{1,12}$" }
-        tmdb: { type: [string, "null"], pattern: "^[0-9]{1,12}$" }
-        tvdb: { type: [string, "null"], pattern: "^[0-9]{1,12}$" }
-
-    MetadataPatch:
-      type: object
-      additionalProperties: false
-      description: Fields left out are not touched
-      properties:
-        title: { type: [string, "null"], maxLength: 500 }
-        sortTitle: { type: [string, "null"], maxLength: 500, description: Stored the way titles are sorted ("The Matrix" sorts as "matrix") }
-        overview: { type: [string, "null"], maxLength: 20000 }
-        genres: { type: [array, "null"], maxItems: 50, items: { type: string, maxLength: 200 } }
-        rating: { type: [number, "null"], minimum: 0, maximum: 10 }
-        airDate: { type: [string, "null"], format: date, description: An empty string clears it }
-        network: { type: [string, "null"], maxLength: 200 }
-        year: { type: [integer, "null"], minimum: 1, maximum: 9999 }
-        ids:
-          oneOf:
-            - { $ref: "#/components/schemas/MetadataIds" }
-            - { type: "null" }
-
-    MetadataImageUrl:
-      type: object
-      required: [url]
-      properties:
-        url: { type: string, format: uri, description: An http:// or https:// address }
-
-    MetadataMatch:
-      type: object
-      required: [ids]
-      properties:
-        ids: { $ref: "#/components/schemas/MetadataIds" }
-
-    MetadataImage:
-      type: object
-      required: [kind, source, locked]
-      properties:
-        kind: { $ref: "#/components/schemas/ImageKind" }
-        source:
-          type: string
-          enum: [manual, file, provider, embedded]
-          description: "manual: chosen with PUT; file: next to the media; provider: a metadata provider's; embedded: cover art in the media file"
-        locked: { type: boolean }
-
-    MetadataView:
-      type: object
-      required: [item, sources, locked, fetchedAt, images]
-      properties:
-        item: { $ref: "#/components/schemas/Item" }
-        sources:
-          type: array
-          description: Providers that contributed, in order
-          items: { type: string }
-        locked:
-          type: array
-          description: "Fields set by hand (title, sortTitle, overview, genres, rating, airDate, network, year, ids) and pictures (image:poster, ...)"
-          items: { type: string }
-        fetchedAt: { type: [string, "null"], format: date-time, description: When the providers were last asked; null if never }
-        images:
-          type: array
-          items: { $ref: "#/components/schemas/MetadataImage" }
-
-    MetadataRefreshed:
-      type: object
-      required: [view, failures]
-      properties:
-        view: { $ref: "#/components/schemas/MetadataView" }
-        failures:
-          type: array
-          description: Providers that could not be asked
-          items: { type: string }
-
-    MetadataCandidate:
-      type: object
-      required: [provider, ids, title, year, overview, poster]
-      properties:
-        provider: { type: string }
-        ids: { $ref: "#/components/schemas/MetadataIds" }
-        title: { type: [string, "null"] }
-        year: { type: [integer, "null"] }
-        overview: { type: [string, "null"] }
-        poster: { type: [string, "null"], format: uri, description: A small picture to recognise it by }
-
-    MetadataCandidates:
-      type: object
-      required: [candidates, failures]
-      properties:
-        candidates:
-          type: array
-          items: { $ref: "#/components/schemas/MetadataCandidate" }
-        failures:
-          type: array
-          items: { type: string }
 
     ImageKind:
       type: string
@@ -4575,8 +3777,8 @@ components:
         ownerId: { type: [integer, "null"], format: int64, description: "Playlists: whose it is; null for collections" }
         name: { type: string }
         overview: { type: [string, "null"] }
-        source: { type: string, enum: [manual, tmdb], description: "`tmdb`: its movies follow a TMDB collection, and cannot be changed by hand" }
-        itemCount: { type: integer, description: What the requester may see }
+        source: { type: string, enum: [manual, tmdb], description: "`manual` for every list thalia makes; `tmdb` (calliope's, following a TMDB collection) cannot be changed by hand" }
+        itemCount: { type: integer }
         coverItemIds:
           type: array
           items: { type: integer, format: int64 }
@@ -4599,129 +3801,3 @@ components:
       properties:
         added: { type: integer, description: How many were not in it already }
         list: { $ref: "#/components/schemas/ItemList" }
-    CollectionsRefreshed:
-      type: object
-      required: [collections]
-      properties:
-        collections: { type: integer, description: How many collections follow TMDB now }
-    HealthCategory:
-      type: string
-      enum: [unmatched, missing-files, no-artwork, duplicates, probe-failed, trickplay-failed]
-    HealthSummary:
-      type: object
-      required: [libraryId, name, counts]
-      properties:
-        libraryId: { type: integer, format: int64 }
-        name: { type: string }
-        counts:
-          type: object
-          description: Problems per `HealthCategory`
-          additionalProperties: { type: integer }
-    HealthProblem:
-      type: object
-      required: [itemId, itemType, fileId, title, subtitle, path, detail]
-      properties:
-        itemId: { type: [integer, "null"], format: int64, description: "The title it concerns, to open it" }
-        itemType: { type: [string, "null"], enum: [show, season, episode, movie, null], description: "What itemId is" }
-        fileId: { type: [integer, "null"], format: int64, description: The file it concerns }
-        title: { type: string }
-        subtitle: { type: [string, "null"], description: "A year, or for files the file name" }
-        path: { type: [string, "null"], description: For files }
-        detail: { type: [string, "null"], description: Why it is listed }
-    HealthProblemPage:
-      type: object
-      required: [items, total, limit, offset]
-      properties:
-        items: { type: array, items: { $ref: "#/components/schemas/HealthProblem" } }
-        total: { type: integer }
-        limit: { type: integer }
-        offset: { type: integer }
-    DownloadProfile:
-      type: object
-      required: [id, label, maxWidth, maxHeight, videoBitrate, audioBitrate, bytesPerHour]
-      properties:
-        id: { type: string, enum: [high, medium, low] }
-        label: { type: string, description: "What to call it: 1080p" }
-        maxWidth: { type: integer, description: "The video is scaled down to fit, never up" }
-        maxHeight: { type: integer }
-        videoBitrate: { type: integer, format: int64, description: "Bits per second, as a cap" }
-        audioBitrate: { type: integer, format: int64 }
-        bytesPerHour: { type: integer, format: int64, description: "About how big an hour of it is, at most" }
-    DownloadRequest:
-      type: object
-      required: [profile]
-      properties:
-        profile: { type: string, enum: [high, medium, low] }
-    Download:
-      type: object
-      required: [id, itemId, fileId, profile, status, progress, sizeBytes, error, url, type, title, showTitle, seasonNumber, episodeNumber, createdAt, updatedAt]
-      properties:
-        id: { type: string, format: uuid }
-        itemId: { type: integer, format: int64 }
-        fileId: { type: integer, format: int64, description: The file it is made from }
-        profile: { type: string, enum: [high, medium, low] }
-        status: { type: string, enum: [queued, running, ready, failed] }
-        progress: { type: number, minimum: 0, maximum: 1 }
-        sizeBytes: { type: [integer, "null"], format: int64, description: When ready }
-        error: { type: [string, "null"], description: When failed }
-        url: { type: [string, "null"], description: "When ready: where to fetch the file, with the same credentials as any request" }
-        type: { type: string, enum: [movie, episode] }
-        title: { type: string }
-        showTitle: { type: [string, "null"], description: "Episodes: the show" }
-        seasonNumber: { type: [integer, "null"] }
-        episodeNumber: { type: [integer, "null"] }
-        createdAt: { type: string, format: date-time }
-        updatedAt: { type: string, format: date-time }
-    Export:
-      type: object
-      description: See `GET /api/v1/admin/export`. Items are named by library and `key`.
-      required: [exportedAt, libraries, users, watchState, collections, playlists]
-      properties:
-        exportedAt: { type: string, format: date-time }
-        libraries: { type: array, items: { type: object } }
-        users: { type: array, items: { type: object } }
-        watchState: { type: array, items: { type: object } }
-        collections: { type: array, items: { type: object } }
-        playlists: { type: array, items: { type: object } }
-    HardwareReport:
-      type: object
-      required: [ffmpeg, ffmpegVersion, hardwareEnabled, windows, renderDevice, renderDevicePresent, encoders, decoders, toneMappers, cpuToneMapping, filters, load, notes]
-      properties:
-        ffmpeg: { type: string, description: The executable that transcodes }
-        ffmpegVersion: { type: string }
-        hardwareEnabled: { type: boolean, description: "`transcode.hardware`; false means GPUs were not looked for" }
-        windows: { type: boolean }
-        renderDevice: { type: string, description: The render node VAAPI and Linux Quick Sync use }
-        renderDevicePresent: { type: [boolean, "null"], description: Whether it exists; null on Windows }
-        encoders:
-          type: array
-          items:
-            type: object
-            required: [codec, encoder, kind, hardware]
-            properties:
-              codec: { type: string, description: "h264, hevc, av1, aac, ..." }
-              encoder: { type: string, description: "The ffmpeg encoder used: h264_qsv, libx264" }
-              kind: { type: string, enum: [software, nvenc, qsv, amf, vaapi] }
-              hardware: { type: boolean }
-        decoders:
-          type: array
-          description: What each GPU decodes, trial-decoded
-          items:
-            type: object
-            required: [device, formats]
-            properties:
-              device: { type: string, enum: [cuda, qsv, vaapi] }
-              formats: { type: array, items: { type: string, description: "codec/bit depth, e.g. hevc/10" } }
-        toneMappers: { type: array, items: { type: string }, description: GPU tone mappers that work }
-        cpuToneMapping: { type: boolean }
-        filters: { type: array, items: { type: string }, description: The hardware and conversion filters this build has }
-        load:
-          type: object
-          required: [transcodes, remuxes, directPlays, maxTranscodes, maxRemuxes]
-          properties:
-            transcodes: { type: integer }
-            remuxes: { type: integer }
-            directPlays: { type: integer }
-            maxTranscodes: { type: integer }
-            maxRemuxes: { type: integer }
-        notes: { type: array, items: { type: string }, description: "What to look at, when something is not as it should be" }

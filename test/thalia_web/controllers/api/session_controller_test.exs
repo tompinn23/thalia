@@ -113,6 +113,27 @@ defmodule ThaliaWeb.API.SessionControllerTest do
     assert_schema(conn |> get(url) |> json_response(404), "Error")
   end
 
+  test "a remux whose index left out a keyframe reads the packets and plays on",
+       %{conn: conn} = context do
+    # An index without the keyframe at 4 s: ffmpeg cuts there anyway, so the run from 2 s
+    # cuts a segment shorter than the index says.
+    Repo.update_all(Thalia.Media.FileKeyframes,
+      set: [keyframes_ms: [0, 2000, 6000, 8000, 10000, 12000]]
+    )
+
+    conn = log_in_user(conn, context.admin)
+    device = %{name: "test", codecs: %{h264: %{}, aac: %{}}, streaming: @streaming}
+    %{"method" => "REMUX", "url" => url} = start(conn, context.item, device)
+
+    # Every segment of the playlist the player was given is served, the one from 2 s to 6 s
+    # included, though the session now cuts at 4 s as well.
+    {_master, segments} = play(conn, url)
+    assert length(segments) == 6
+
+    assert [%{keyframes_ms: [0, 2000, 4000, 6000, 8000, 10000, 12000], source: :packets}] =
+             Repo.all(Thalia.Media.FileKeyframes)
+  end
+
   test "a transcode encodes to what the device takes, on a 6 s grid", %{conn: conn} = context do
     conn = log_in_user(conn, context.admin)
     device = %{name: "small", codecs: %{h264: %{maxWidth: 320}, aac: %{}}, streaming: @streaming}
