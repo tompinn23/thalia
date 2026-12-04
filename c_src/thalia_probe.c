@@ -564,6 +564,112 @@ static ERL_NIF_TERM index_keyframes_nif(ErlNifEnv *env, int argc, const ERL_NIF_
     return enif_make_tuple2(env, atom_ok, make_map(env, &result));
 }
 
+/* How far first_packet/2 reads past where the seek landed before giving up on the stream. */
+#define FIRST_PACKET_READ_LIMIT (64 * 1024 * 1024)
+
+/*
+ * first_packet(path, stream_index) -> {:ok, %{data: binary, log: binary}}
+ *                                   | {:error, {:open_failed | :no_index | :no_packet | :read_failed, message, log}}
+ * The data of the stream's first packet, found through Matroska's Cues: the first seek loads
+ * them, and seeking forward to time 0 with the stream's own entries lands at its first one.
+ * Every other stream is discarded. :no_index for any other container and when the Cues don't
+ * list the stream; :no_packet when none of the stream's turns up within
+ * FIRST_PACKET_READ_LIMIT bytes of there. Only for a file with Cues (Thalia.Probe.Matroska),
+ * as index_keyframes/2.
+ */
+static ERL_NIF_TERM first_packet_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]) {
+    ErlNifBinary path;
+    AVFormatContext *ctx = NULL;
+    AVPacket *packet = NULL;
+    char pathbuf[4096];
+    int index;
+    int ret;
+
+    if(!enif_inspect_binary(env, argv[0], &path) || !enif_get_int(env, argv[1], &index)) {
+        return enif_make_badarg(env);
+    }
+    if(path.size >= sizeof(pathbuf) || memchr(path.data, '\0', path.size) != NULL) {
+        return enif_make_badarg(env);
+    }
+    memcpy(pathbuf, path.data, path.size);
+    pathbuf[path.size] = '\0';
+
+    struct tls_log log = {.used = 0, .print_prefix = 1, .truncated = 0};
+    if(!enif_alloc_binary(LOG_LIMIT + sizeof LOG_TRUNCATED - 1, &log.logbuf)) {
+        return enif_raise_exception(env, enif_make_atom(env, "enomem"));
+    }
+    logger = &log;
+
+    ret = avformat_open_input(&ctx, pathbuf, NULL, NULL);
+    if(ret < 0) {
+        return make_av_error(env, atom_open_failed, ret, take_log(env, &log));
+    }
+    if(index < 0 || (unsigned)index >= ctx->nb_streams) {
+        avformat_close_input(&ctx);
+        take_log(env, &log);
+        return enif_make_badarg(env);
+    }
+    if(strcmp(ctx->iformat->name, "matroska,webm") != 0) {
+        avformat_close_input(&ctx);
+        return enif_make_tuple2(env, atom_error,
+            enif_make_tuple3(env, enif_make_atom(env, "no_index"),
+                             make_string(env, "only Matroska's Cues are read"), take_log(env, &log)));
+    }
+
+    AVStream *st = ctx->streams[index];
+    av_seek_frame(ctx, index, 0, 0);
+    if(avformat_index_get_entries_count(st) < 1) {
+        avformat_close_input(&ctx);
+        return enif_make_tuple2(env, atom_error,
+            enif_make_tuple3(env, enif_make_atom(env, "no_index"),
+                             make_string(env, "the Cues don't list this stream"), take_log(env, &log)));
+    }
+    for(unsigned i = 0; i < ctx->nb_streams; i++) {
+        ctx->streams[i]->discard = (int)i == index ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+    }
+
+    packet = av_packet_alloc();
+    if(packet == NULL) {
+        avformat_close_input(&ctx);
+        take_log(env, &log);
+        return enif_raise_exception(env, enif_make_atom(env, "enomem"));
+    }
+    int64_t from = avio_tell(ctx->pb);
+    ERL_NIF_TERM data;
+    int found = 0;
+    while((ret = av_read_frame(ctx, packet)) >= 0) {
+        if(packet->stream_index == index && packet->size > 0) {
+            unsigned char *bytes = enif_make_new_binary(env, (size_t)packet->size, &data);
+            memcpy(bytes, packet->data, (size_t)packet->size);
+            found = 1;
+            av_packet_unref(packet);
+            break;
+        }
+        av_packet_unref(packet);
+        if(avio_tell(ctx->pb) - from > FIRST_PACKET_READ_LIMIT) {
+            break;
+        }
+    }
+    av_packet_free(&packet);
+    if(ret < 0 && ret != AVERROR_EOF) {
+        avformat_close_input(&ctx);
+        return make_av_error(env, enif_make_atom(env, "read_failed"), ret, take_log(env, &log));
+    }
+    if(!found) {
+        avformat_close_input(&ctx);
+        return enif_make_tuple2(env, atom_error,
+            enif_make_tuple3(env, enif_make_atom(env, "no_packet"),
+                             make_string(env, "no packet of the stream near its first Cue"),
+                             take_log(env, &log)));
+    }
+
+    MapBuilder result = {0};
+    put(env, &result, "data", data);
+    avformat_close_input(&ctx);
+    put(env, &result, "log", take_log(env, &log));
+    return enif_make_tuple2(env, atom_ok, make_map(env, &result));
+}
+
 static void thalia_log(void *avcl, int level, const char *fmt, va_list vl) {
     struct tls_log *log = logger;
 
@@ -613,6 +719,7 @@ static ErlNifFunc nif_funcs[] = {
     {"probe", 1, probe_nif, ERL_NIF_DIRTY_JOB_IO_BOUND},
     {"keyframes", 2, keyframes_nif, ERL_NIF_DIRTY_JOB_IO_BOUND},
     {"index_keyframes", 2, index_keyframes_nif, ERL_NIF_DIRTY_JOB_IO_BOUND},
+    {"first_packet", 2, first_packet_nif, ERL_NIF_DIRTY_JOB_IO_BOUND},
 };
 
 ERL_NIF_INIT(Elixir.Thalia.Probe.NIF, nif_funcs, load_cb, NULL, NULL, NULL)

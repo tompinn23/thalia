@@ -35,7 +35,7 @@ defmodule Thalia.Media do
   alias Thalia.Playback.{Decider, Decision}
   alias Thalia.Preferences
   alias Thalia.Scanner.SortTitles
-  alias Thalia.{MediaTokens, NowPlaying, Subtitles, Transcode}
+  alias Thalia.{MediaTokens, NowPlaying, Probe, Subtitles, Transcode}
 
   require Logger
 
@@ -414,18 +414,30 @@ defmodule Thalia.Media do
   end
 
   @doc """
-  An item with the items above it, outermost first (an episode's show, then its season), and
-  for a show or season the episode to play (see the next-up rules on `get_show_page/3`); nil
-  when there's no such item.
+  An item with the items above it, outermost first (an episode's show, then its season), its
+  cast and crew, and for a show or season the episode to play (see the next-up rules on
+  `get_show_page/3`); nil when there's no such item.
   """
   @spec get_item_detail(Scope.t(), integer()) ::
-          %{item: Item.t(), ancestors: [Item.t()], next_up: Item.t() | nil} | nil
+          %{
+            item: Item.t(),
+            ancestors: [Item.t()],
+            people: [Thalia.Metadata.Person.t()],
+            next_up: Item.t() | nil
+          }
+          | nil
   def get_item_detail(%Scope{} = scope, item_id) do
     user_id = scope.user.id
 
     with %Item{} = item <- get_item(item_id, user_id) do
       next_up = if item.type in [:show, :season], do: next_up(item, user_id)
-      %{item: item, ancestors: ancestors(item), next_up: next_up}
+
+      %{
+        item: item,
+        ancestors: ancestors(item),
+        people: Thalia.Metadata.people(item.id),
+        next_up: next_up
+      }
     end
   end
 
@@ -816,6 +828,7 @@ defmodule Thalia.Media do
          files = with_sidecars(files),
          {:ok, decision} <- decide.(files),
          {:ok, files, decision} <- with_complexity(scope, files, decision, request, decide),
+         {:ok, files} <- with_canvas(files, decision),
          {:ok, burn_text} <- burn_text(scope, decision) do
       file = Enum.find(files, &(&1.id == decision.file_id))
 
@@ -871,7 +884,7 @@ defmodule Thalia.Media do
             "#{policy.burn_text} and above"
         )
 
-        files = Enum.map(files, &put_complexity(&1, file.id, index, level))
+        files = Enum.map(files, &put_stream(&1, file.id, index, %{complexity: level}))
         with {:ok, decision} <- decide.(files), do: {:ok, files, decision}
       end
     else
@@ -881,17 +894,58 @@ defmodule Thalia.Media do
 
   defp with_complexity(_scope, files, decision, _request, _decide), do: {:ok, files, decision}
 
-  defp put_complexity(%MediaFile{id: id} = file, id, index, level) do
+  defp put_stream(%MediaFile{id: id} = file, id, index, changes) do
     streams =
       Enum.map(file.streams, fn
-        %MediaStream{stream_index: ^index} = stream -> %{stream | complexity: level}
+        %MediaStream{stream_index: ^index} = stream -> struct!(stream, changes)
         stream -> stream
       end)
 
     %{file | streams: streams}
   end
 
-  defp put_complexity(file, _id, _index, _level), do: file
+  defp put_stream(file, _id, _index, _changes), do: file
+
+  # A PGS subtitle burned in is drawn on a canvas of its own size, which ffmpeg only learns
+  # from its first picture: not measured yet, it's read from the file (through its index) and
+  # saved with the stream, so the transcode can be told it up front.
+  defp with_canvas(files, %Decision{subtitle: %{delivery: :burn, stream_index: index}} = decision) do
+    file = Enum.find(files, &(&1.id == decision.file_id))
+    stream = Enum.find(file.streams, &(&1.stream_index == index))
+
+    if stream.codec == "hdmv_pgs_subtitle" and not stream.external and stream.width == nil do
+      case Probe.pgs_canvas(file.path, index) do
+        {:ok, {width, height}} ->
+          Logger.info("Subtitle #{index} of #{file.path} is drawn on #{width}x#{height}")
+          save_stream(file.id, index, %{width: width, height: height})
+          {:ok, Enum.map(files, &put_stream(&1, file.id, index, %{width: width, height: height}))}
+
+        {:error, {kind, message}} when kind in [:no_index, :no_packet, :no_canvas] ->
+          Logger.info(
+            "Subtitle #{index} of #{file.path}: its canvas size isn't known (#{message}), " <>
+              "so it's burned in on the CPU"
+          )
+
+          {:ok, files}
+
+        {:error, _reason} = error ->
+          error
+      end
+    else
+      {:ok, files}
+    end
+  end
+
+  defp with_canvas(files, _decision), do: {:ok, files}
+
+  defp save_stream(file_id, index, changes) do
+    file = Repo.get!(MediaFile, file_id)
+
+    file
+    |> Ecto.Changeset.change()
+    |> Ecto.Changeset.put_embed(:streams, put_stream(file, file_id, index, changes).streams)
+    |> Repo.update!()
+  end
 
   # The files libass paints a burned-in text subtitle from; nil for a picture subtitle or none.
   defp burn_text(scope, %Decision{subtitle: %{delivery: :burn, stream_index: index}} = decision) do

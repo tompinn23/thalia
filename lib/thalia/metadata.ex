@@ -9,10 +9,21 @@ defmodule Thalia.Metadata do
 
   alias Thalia.Accounts.Scope
   alias Thalia.Media.Library
-  alias Thalia.Metadata.{Local, ProviderConfig, Radarr, Refresher, Sonarr}
+
+  alias Thalia.Metadata.{
+    Fanart,
+    ItemMetadata,
+    Local,
+    Person,
+    ProviderConfig,
+    Radarr,
+    Refresher,
+    Sonarr
+  }
+
   alias Thalia.Repo
 
-  @modules %{local: Local, sonarr: Sonarr, radarr: Radarr}
+  @modules %{local: Local, sonarr: Sonarr, radarr: Radarr, fanart: Fanart}
 
   @doc "Every provider, in chain order."
   @spec list_providers(Scope.t()) :: [ProviderConfig.t()]
@@ -32,7 +43,7 @@ defmodule Thalia.Metadata do
     ProviderConfig.update_changeset(config, attrs)
   end
 
-  @doc "Adds a Sonarr or Radarr at the end of the chain."
+  @doc "Adds a Sonarr, Radarr or fanart.tv at the end of the chain."
   @spec create_provider(Scope.t(), map()) ::
           {:ok, ProviderConfig.t()} | {:error, Ecto.Changeset.t()}
   def create_provider(%Scope{} = _scope, attrs) do
@@ -52,7 +63,7 @@ defmodule Thalia.Metadata do
     end
   end
 
-  @doc "Removes a Sonarr or Radarr. The local provider stays: switch it off instead."
+  @doc "Removes a Sonarr, Radarr or fanart.tv. The local provider stays: switch it off instead."
   @spec delete_provider(Scope.t(), integer()) ::
           {:ok, ProviderConfig.t()} | {:error, :not_found | :local_provider}
   def delete_provider(%Scope{} = _scope, id) do
@@ -105,6 +116,12 @@ defmodule Thalia.Metadata do
   @doc "The libraries whose metadata is being refreshed."
   @spec refreshing_libraries(Scope.t()) :: [integer()]
   def refreshing_libraries(%Scope{} = _scope), do: Refresher.running()
+
+  @doc "An item's cast and crew, as its last refresh found them; empty when none is known."
+  @spec people(integer()) :: [Person.t()]
+  def people(item_id) do
+    Repo.one(from m in ItemMetadata, where: m.item_id == ^item_id, select: m.people) || []
+  end
 
   @doc "The module implementing `Thalia.Metadata.Provider` for this provider."
   @spec module(ProviderConfig.t()) :: module()

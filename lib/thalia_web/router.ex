@@ -114,6 +114,7 @@ defmodule ThaliaWeb.Router do
     get "/items/:itemId/episodes", ItemController, :episodes
     get "/items/:itemId/files", ItemController, :files
     get "/items/:itemId/images/:kind", ImageController, :show
+    get "/items/:itemId/people/:index/image", ImageController, :person
     put "/items/:itemId/progress", WatchController, :progress
     put "/items/:itemId/played", WatchController, :played
     delete "/items/:itemId/played", WatchController, :unplayed
@@ -264,6 +265,7 @@ defmodule ThaliaWeb.Router do
     post "/users/update-password", UserSessionController, :update_password
 
     get "/media/items/:id/images/:kind", ImageController, :show
+    get "/media/items/:id/people/:index/image", ImageController, :person
   end
 
   # Admin pages: the same plug, plus :require_admin, which sends anyone who

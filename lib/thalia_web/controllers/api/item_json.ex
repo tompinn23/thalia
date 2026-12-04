@@ -27,7 +27,10 @@ defmodule ThaliaWeb.API.ItemJSON do
   @doc "One `Item`, as the watch endpoints answer."
   def show(%{item: item}), do: data(item)
 
-  @doc "An `ItemDetail`: the item, the items above it, and for a show or season what to play."
+  @doc """
+  An `ItemDetail`: the item, the items above it, its cast and crew, and for a show or season
+  what to play.
+  """
   def detail(%{detail: detail}) do
     detail.item
     |> data()
@@ -41,8 +44,29 @@ defmodule ThaliaWeb.API.ItemJSON do
             seasonNumber: ancestor.season_number
           }
         end),
+      people: Enum.map(detail.people, &person/1),
       nextUp: detail.next_up && data(detail.next_up)
     })
+  end
+
+  # A `Person`; its headshot is at its position in `people` (getPersonImage)
+  defp person(person) do
+    %{
+      name: person.name,
+      kind: enum(person.kind),
+      role: person.role,
+      tmdbId: person.tmdb_id,
+      hasImage: person.image != nil
+    }
+  end
+
+  # A `Rating`
+  defp rating(rating) do
+    %{
+      source: rating.source |> enum() |> Phoenix.Naming.camelize(:lower),
+      value: rating.value,
+      votes: rating.votes
+    }
   end
 
   @doc "One `Item`."
@@ -72,6 +96,11 @@ defmodule ThaliaWeb.API.ItemJSON do
       rating: item.rating,
       airDate: date(item.air_date),
       network: item.network,
+      contentRating: item.content_rating,
+      originalTitle: item.original_title,
+      status: enum(item.status),
+      trailerUrl: item.trailer_url,
+      ratings: Enum.map(item.ratings, &rating/1),
       watch: WatchStateJSON.data(item.watch)
     }
   end

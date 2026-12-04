@@ -825,6 +825,57 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /api/v1/items/{itemId}/people/{index}/image:
+    parameters:
+      - $ref: "#/components/parameters/itemId"
+      - name: index
+        in: path
+        required: true
+        description: The person's position in the item's `people` (getItem), from 0
+        schema: { type: integer, minimum: 0 }
+    get:
+      tags: [items]
+      operationId: getPersonImage
+      parameters:
+        - name: maxWidth
+          in: query
+          required: false
+          description: Scale the image down to at most this many pixels wide
+          schema: { type: integer, minimum: 1, maximum: 4096 }
+        - name: maxHeight
+          in: query
+          required: false
+          description: Scale the image down to at most this many pixels high
+          schema: { type: integer, minimum: 1, maximum: 4096 }
+        - name: If-None-Match
+          in: header
+          required: false
+          description: The ETag of a cached copy
+          schema: { type: string }
+      security: [{ bearer: ["library:read"] }, { mediaToken: ["library:read"] }]
+      summary: A headshot of someone in an item's cast or crew
+      description: |
+        For people with `hasImage`. Sent and scaled as getItemImage sends artwork; the same
+        `imageToken` works for it.
+      responses:
+        "200":
+          description: The image
+          headers:
+            ETag:
+              description: Changes whenever the image, or the size asked for, does
+              schema: { type: string }
+          content:
+            image/jpeg:
+              schema: { type: string, contentMediaType: image/jpeg }
+            image/png:
+              schema: { type: string, contentMediaType: image/png }
+            image/webp:
+              schema: { type: string, contentMediaType: image/webp }
+        "304":
+          description: Not modified; the client's copy (If-None-Match) is current
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/v1/items/{itemId}/metadata:
     parameters:
       - $ref: "#/components/parameters/itemId"
@@ -3916,12 +3967,18 @@ components:
       allOf:
         - $ref: "#/components/schemas/Item"
         - type: object
-          required: [ancestors, nextUp]
+          required: [ancestors, people, nextUp]
           properties:
             ancestors:
               type: array
               description: "Outermost first: an episode's show, then its season. Empty at the top level."
               items: { $ref: "#/components/schemas/ItemAncestor" }
+            people:
+              type: array
+              description: |
+                Cast and crew (movies, from Radarr): the cast in billing order, then directors,
+                writers, producers and composers as credited. Empty when unknown.
+              items: { $ref: "#/components/schemas/Person" }
             nextUp:
               description: |
                 Shows and seasons: the episode to play. The one stopped part-way through, else the
@@ -3930,6 +3987,32 @@ components:
               oneOf:
                 - $ref: "#/components/schemas/Item"
                 - type: "null"
+
+    Person:
+      type: object
+      required: [name, kind, role, tmdbId, hasImage]
+      properties:
+        name: { type: string }
+        kind: { type: string, enum: [actor, director, writer, producer, composer] }
+        role:
+          type: [string, "null"]
+          description: An actor's character, or the job as credited ("Screenplay", "Novel", "Executive Producer")
+        tmdbId: { type: [string, "null"], description: The same for this person across items }
+        hasImage:
+          type: boolean
+          description: A headshot can be fetched with getPersonImage, by this person's position in `people`
+
+    Rating:
+      type: object
+      required: [source, value, votes]
+      properties:
+        source: { type: string, enum: [imdb, tmdb, trakt, metacritic, rottenTomatoes] }
+        value:
+          type: number
+          description: On the site's own scale; 0-10 for imdb, tmdb and trakt, 0-100 for metacritic and rottenTomatoes
+        votes:
+          type: [integer, "null"]
+          description: Null where the site doesn't count votes (metacritic, rottenTomatoes)
 
     ItemAncestor:
       type: object
@@ -3945,7 +4028,8 @@ components:
       description: A node of the library tree. Shows contain seasons, seasons contain episodes.
       required: [id, libraryId, parentId, type, title, sortTitle, year, seasonNumber, episodeNumber,
                  imdbId, tmdbId, tvdbId, addedAt, updatedAt, contentUpdatedAt, childCount, episodeCount, durationMs, images,
-                 overview, genres, rating, airDate, network, watch]
+                 overview, genres, rating, airDate, network, contentRating, originalTitle, status, trailerUrl,
+                 ratings, watch]
       properties:
         id: { type: integer, format: int64 }
         libraryId: { type: integer, format: int64 }
@@ -4018,6 +4102,24 @@ components:
         network:
           type: [string, "null"]
           description: TV network, or a movie's studio
+        contentRating:
+          type: [string, "null"]
+          description: The certification, e.g. "PG-13" or "TV-MA"
+          examples: [PG-13]
+        originalTitle:
+          type: [string, "null"]
+          description: The title in its original language (movies)
+        status:
+          type: [string, "null"]
+          enum: [continuing, ended, upcoming, null]
+          description: Shows; whether it is still airing
+        trailerUrl:
+          type: [string, "null"]
+          description: A YouTube link to the trailer (movies)
+        ratings:
+          type: array
+          description: Every site's score that is known (movies, from Radarr); `rating` is the one to show alone
+          items: { $ref: "#/components/schemas/Rating" }
         watch: { $ref: "#/components/schemas/WatchState" }
 
     WatchState:

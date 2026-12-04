@@ -46,6 +46,44 @@ defmodule ThaliaWeb.BrowseLiveTest do
     end
   end
 
+  test "a movie page shows its ratings, trailer, and cast and crew", %{conn: conn} do
+    library_fixture(:movies, "E:/Movies", ["Alien (1979)/Alien (1979).mkv"])
+    movie = Thalia.Repo.get_by!(Item, type: :movie)
+
+    Thalia.Repo.insert!(%Thalia.Metadata.ItemMetadata{
+      item_id: movie.id,
+      network: "20th Century Fox",
+      content_rating: "R",
+      trailer_url: "https://www.youtube.com/watch?v=x",
+      ratings: [
+        %Thalia.Metadata.Rating{source: :imdb, value: 8.5, votes: 900_000},
+        %Thalia.Metadata.Rating{source: :rotten_tomatoes, value: 93.0}
+      ],
+      people: [
+        %Thalia.Metadata.Person{name: "Ridley Scott", kind: :director, role: "Director"},
+        %Thalia.Metadata.Person{
+          name: "Sigourney Weaver",
+          kind: :actor,
+          role: "Ripley",
+          image: "https://image.example/weaver.jpg"
+        }
+      ],
+      fetched_at: DateTime.utc_now(:second)
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/movies/#{movie.id}")
+    assert has_element?(view, "#movie-hero-content-rating")
+    assert has_element?(view, "#movie-hero-rating-imdb")
+    assert has_element?(view, "#movie-hero-rating-rotten-tomatoes")
+    assert has_element?(view, "#movie-hero-trailer[href='https://www.youtube.com/watch?v=x']")
+    assert has_element?(view, "#movie-credits-facts")
+    # The headshot's URL names the person's place in the whole list
+    assert has_element?(
+             view,
+             "#movie-credits-cast-1 img[src='/media/items/#{movie.id}/people/1/image?width=112']"
+           )
+  end
+
   test "a scanned library shows on home, library, show and watch pages", %{conn: conn} do
     library =
       library_fixture(:shows, "E:/TV", [

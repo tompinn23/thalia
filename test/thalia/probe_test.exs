@@ -49,6 +49,41 @@ defmodule Thalia.ProbeTest do
     assert [_video, %MediaStream{type: :subtitle, codec: "webvtt"}] = probe!("webvtt.mkv").streams
   end
 
+  @tag :tmp_dir
+  test "a PGS subtitle's canvas comes from its first picture, through the Cues", %{tmp_dir: dir} do
+    # Two display sets on a 1920x1080 canvas, each a presentation composition segment and an
+    # end segment, as a .sup file has them; muxed under a smaller video.
+    sup = Path.join(dir, "subs.sup")
+    movie = Path.join(dir, "movie.mkv")
+
+    segment = fn pts, type, data ->
+      <<"PG", pts::32, pts::32, type, byte_size(data)::16, data::binary>>
+    end
+
+    composition = <<1920::16, 1080::16, 0x10, 1::16, 0x80, 0, 0, 0>>
+
+    File.write!(
+      sup,
+      for(
+        s <- [2, 5],
+        into: "",
+        do: segment.(s * 90_000, 0x16, composition) <> segment.(s * 90_000, 0x80, "")
+      )
+    )
+
+    {:ok, _} =
+      Thalia.FFmpeg.run(
+        ~w(-hide_banner -loglevel error -y -f lavfi -i testsrc2=size=320x180:rate=24:duration=8) ++
+          ["-i", sup] ++ ~w(-map 0 -map 1 -c:v libx264 -preset ultrafast -c:s copy) ++ [movie],
+        60_000,
+        nil,
+        fn _line, acc -> acc end
+      )
+
+    assert {:ok, {1920, 1080}} = Probe.pgs_canvas(movie, 1)
+    assert {:error, {:no_canvas, _}} = Probe.pgs_canvas(movie, 0)
+  end
+
   test "a file that isn't media, and one that doesn't exist" do
     assert {:error, {:open_failed, _message}} = Probe.probe(Path.join(@media, "not-media.mkv"))
 

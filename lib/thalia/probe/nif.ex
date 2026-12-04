@@ -41,4 +41,13 @@ defmodule Thalia.Probe.NIF do
   other container, and when the index doesn't list the stream. Runs on a dirty IO scheduler.
   """
   def index_keyframes(_path, _stream_index), do: :erlang.nif_error(:not_loaded)
+
+  @doc """
+  The data of stream `stream_index`'s first packet, found through Matroska's Cues: `{:ok,
+  %{data: binary, log: binary}}` or `{:error, {:open_failed | :no_index | :no_packet |
+  :read_failed, message, log}}` (`:no_index` for any other container, and when the Cues don't
+  list the stream). Raises `ArgumentError` as `index_keyframes/2` does. Runs on a dirty IO
+  scheduler.
+  """
+  def first_packet(_path, _stream_index), do: :erlang.nif_error(:not_loaded)
 end

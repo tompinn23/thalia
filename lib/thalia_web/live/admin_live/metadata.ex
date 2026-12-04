@@ -1,7 +1,8 @@
 defmodule ThaliaWeb.AdminLive.Metadata do
   @moduledoc """
   Metadata (admin): the providers asked about each show, season and movie, in chain order.
-  Add a Sonarr or Radarr, edit, reorder, switch off, remove, and test that one answers.
+  Add a Sonarr, Radarr or fanart.tv, edit, reorder, switch off, remove, and test that one
+  answers.
 
   There are only ever a handful of providers, so this page keeps them in a plain assign
   rather than a stream. Tests run with `start_async/3`, since Req retries a server that's
@@ -11,7 +12,7 @@ defmodule ThaliaWeb.AdminLive.Metadata do
 
   alias Thalia.Metadata
 
-  @kind_labels %{local: "Local", sonarr: "Sonarr", radarr: "Radarr"}
+  @kind_labels %{local: "Local", sonarr: "Sonarr", radarr: "Radarr", fanart: "fanart.tv"}
 
   @impl true
   def render(assigns) do
@@ -21,7 +22,7 @@ defmodule ThaliaWeb.AdminLive.Metadata do
       <.admin_section id="metadata" title="Metadata">
         <:actions>
           <.button :if={!@add_form} id="add-provider" variant="primary" phx-click="show_add">
-            Add Sonarr or Radarr
+            Add provider
           </.button>
         </:actions>
 
@@ -39,18 +40,25 @@ defmodule ThaliaWeb.AdminLive.Metadata do
                 field={@add_form[:kind]}
                 type="select"
                 label="Kind"
-                options={[{"Sonarr", "sonarr"}, {"Radarr", "radarr"}]}
+                options={[{"Sonarr", "sonarr"}, {"Radarr", "radarr"}, {"fanart.tv", "fanart"}]}
               />
               <.input field={@add_form[:name]} label="Name" placeholder="Sonarr" required />
             </div>
-            <.input
-              field={@add_form[:url]}
-              label="URL"
-              placeholder="http://localhost:8989"
-              spellcheck="false"
-              required
-            />
-            <.meta class="-mt-2 mb-4 text-xs">Include any URL base, e.g. /sonarr.</.meta>
+            <%= if fanart?(@add_form) do %>
+              <.meta class="mb-4 text-xs">
+                Logos and other artwork for movies and shows, looked up by the ids found before
+                it: put it after Sonarr and Radarr.
+              </.meta>
+            <% else %>
+              <.input
+                field={@add_form[:url]}
+                label="URL"
+                placeholder="http://localhost:8989"
+                spellcheck="false"
+                required
+              />
+              <.meta class="-mt-2 mb-4 text-xs">Include any URL base, e.g. /sonarr.</.meta>
+            <% end %>
             <.input
               field={@add_form[:api_key]}
               type="password"
@@ -58,7 +66,11 @@ defmodule ThaliaWeb.AdminLive.Metadata do
               autocomplete="off"
               required
             />
-            <.meta class="-mt-2 mb-4 text-xs">In Settings → General → Security.</.meta>
+            <.meta class="-mt-2 mb-4 text-xs">
+              {if fanart?(@add_form),
+                do: "A personal API key, from your fanart.tv profile.",
+                else: "In Settings → General → Security."}
+            </.meta>
             <div class="flex gap-2">
               <.button variant="primary" phx-disable-with="Adding…">Add provider</.button>
               <.button type="button" variant="ghost" phx-click="hide_add">Cancel</.button>
@@ -190,7 +202,13 @@ defmodule ThaliaWeb.AdminLive.Metadata do
           >
             <input type="hidden" name="provider_id" value={provider.id} />
             <.input field={@edit_form[:name]} label="Name" required />
-            <.input field={@edit_form[:url]} label="URL" spellcheck="false" required />
+            <.input
+              :if={provider.kind != :fanart}
+              field={@edit_form[:url]}
+              label="URL"
+              spellcheck="false"
+              required
+            />
             <.input
               name="provider[api_key]"
               id={"api-key-#{provider.id}"}
@@ -341,6 +359,8 @@ defmodule ThaliaWeb.AdminLive.Metadata do
   def handle_async({:test, id}, {:exit, reason}, socket) do
     {:noreply, update(socket, :tests, &Map.put(&1, id, {:error, Exception.format_exit(reason)}))}
   end
+
+  defp fanart?(form), do: to_string(form[:kind].value) == "fanart"
 
   defp reply({:error, reason}, socket, _message),
     do: {:noreply, put_flash(socket, :error, error_message(reason))}

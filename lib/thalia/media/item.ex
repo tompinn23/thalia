@@ -12,6 +12,7 @@ defmodule Thalia.Media.Item do
   use Ecto.Schema
 
   alias Thalia.Media.{Library, MediaFile, WatchState}
+  alias Thalia.Metadata.{Info, Rating}
 
   @type item_type :: :movie | :show | :season | :episode
   @type image_kind :: :backdrop | :banner | :logo | :poster | :thumb
@@ -42,6 +43,11 @@ defmodule Thalia.Media.Item do
           rating: float() | nil,
           air_date: Date.t() | nil,
           network: String.t() | nil,
+          content_rating: String.t() | nil,
+          original_title: String.t() | nil,
+          status: Info.status() | nil,
+          trailer_url: String.t() | nil,
+          ratings: [Rating.t()],
           watch: WatchState.t() | nil
         }
 
@@ -56,6 +62,7 @@ defmodule Thalia.Media.Item do
   # images: which artwork kinds there are (local files or the providers'), alphabetically.
   # rating: 0.0..10.0. air_date: first aired, or released (movies).
   # network: TV network, or a movie's studio.
+  # content_rating .. ratings: as in Thalia.Metadata.Info.
   # watch: the current user's progress; nil when not loaded.
   # Virtual fields are filled by Thalia.Media.ItemQuery: counts and duration are computed,
   # metadata and artwork kinds come from Thalia.Metadata.ItemMetadata, watch is per user.
@@ -92,6 +99,11 @@ defmodule Thalia.Media.Item do
     field :rating, :float, virtual: true
     field :air_date, :date, virtual: true
     field :network, :string, virtual: true
+    field :content_rating, :string, virtual: true
+    field :original_title, :string, virtual: true
+    field :status, Ecto.Enum, virtual: true, values: [:continuing, :ended, :upcoming]
+    field :trailer_url, :string, virtual: true
+    field :ratings, {:array, :any}, virtual: true, default: []
     field :watch, :any, virtual: true
 
     timestamps(type: :utc_datetime, inserted_at: :added_at)

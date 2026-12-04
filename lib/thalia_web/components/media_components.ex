@@ -341,8 +341,9 @@ defmodule ThaliaWeb.MediaComponents do
   ## Banners
 
   @doc """
-  The big banner at the top of a movie or show page: backdrop, logo or title,
-  facts, overview, and an `:actions` slot for the buttons.
+  The big banner at the top of a movie or show page: backdrop, logo or title (and the
+  original title when it differs), certification, each site's rating, facts, status,
+  overview, and an `:actions` slot for the buttons, followed by a Trailer link.
   """
   attr :item, Item, required: true
   attr :id, :string, default: "item-hero"
@@ -375,11 +376,29 @@ defmodule ThaliaWeb.MediaComponents do
           />
           <span :if={:logo not in @item.images}>{@item.title}</span>
         </h1>
-        <p class="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-sm text-muted">
-          <span :if={@item.rating} class="text-accent">
+        <p
+          :if={@item.original_title && @item.original_title != @item.title}
+          id={"#{@id}-original-title"}
+          class="mt-2 text-sm text-muted italic"
+        >
+          {@item.original_title}
+        </p>
+        <p class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
+          <span :if={@item.content_rating} id={"#{@id}-content-rating"}>
+            <.tag>{@item.content_rating}</.tag>
+          </span>
+          <span :if={@item.ratings == [] and @item.rating} class="text-accent">
             ★ {:erlang.float_to_binary(@item.rating / 1, decimals: 1)}
           </span>
+          <span
+            :for={{site, score} <- Enum.map(@item.ratings, &rating_label/1)}
+            id={"#{@id}-rating-#{site |> String.downcase() |> String.replace(" ", "-")}"}
+            title={"#{site}: #{score}"}
+          >
+            <span class="font-semibold text-ink/80">{site}</span> {score}
+          </span>
           {render_slot(@meta)}
+          <span :if={@item.status} id={"#{@id}-status"}>{status_label(@item.status)}</span>
           <span :if={@item.watch && @item.watch.played}>✓ Watched</span>
         </p>
         <ul :if={@item.genres != []} class="mt-3 flex flex-wrap gap-2">
@@ -389,9 +408,108 @@ defmodule ThaliaWeb.MediaComponents do
         </ul>
         <p :if={@item.overview} class="mt-4 leading-relaxed text-ink/90">{@item.overview}</p>
         {render_slot(@inner_block)}
-        <div :if={@actions != []} class="mt-6 flex flex-wrap items-center gap-3">
+        <div
+          :if={@actions != [] or @item.trailer_url}
+          class="mt-6 flex flex-wrap items-center gap-3"
+        >
           {render_slot(@actions)}
+          <.button
+            :if={@item.trailer_url}
+            id={"#{@id}-trailer"}
+            variant="ghost"
+            href={@item.trailer_url}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <.icon name="hero-film" class="size-4" /> Trailer
+          </.button>
         </div>
+      </div>
+    </section>
+    """
+  end
+
+  @doc """
+  Who made it, under a movie or show's banner: directed, written and scored by, a movie's
+  studio, and the cast in billing order with their headshots. Nothing when none is known.
+  """
+  attr :item, Item, required: true
+  attr :people, :list, required: true, doc: "its Thalia.Metadata.Person list, in order"
+  attr :id, :string, default: "credits"
+
+  def credits(assigns) do
+    # Indexed before filtering: a headshot's URL names its place in the whole list
+    indexed = Enum.with_index(assigns.people)
+    names = fn kind -> for {%{kind: ^kind} = p, _i} <- indexed, uniq: true, do: p.name end
+
+    facts =
+      Enum.reject(
+        [
+          {"Directed by", names.(:director)},
+          {"Written by", names.(:writer)},
+          {"Music by", names.(:composer)},
+          # A show's network is in its banner already
+          {"Studio",
+           if(assigns.item.type == :movie, do: List.wrap(assigns.item.network), else: [])}
+        ],
+        &(elem(&1, 1) == [])
+      )
+
+    assigns =
+      assign(assigns,
+        facts: facts,
+        cast: Enum.filter(indexed, &(elem(&1, 0).kind == :actor))
+      )
+
+    ~H"""
+    <section
+      :if={@facts != [] or @cast != []}
+      id={@id}
+      class="px-[clamp(16px,4vw,48px)] py-8"
+    >
+      <dl
+        :if={@facts != []}
+        id={"#{@id}-facts"}
+        class="grid max-w-3xl grid-cols-[auto_1fr] gap-x-8 gap-y-2 text-sm"
+      >
+        <%= for {label, names} <- @facts do %>
+          <dt class="text-muted">{label}</dt>
+          <dd>{Enum.join(names, ", ")}</dd>
+        <% end %>
+      </dl>
+
+      <div :if={@cast != []} class={[@facts != [] && "mt-8"]}>
+        <h2 class="font-display text-xl">Cast</h2>
+        <ul id={"#{@id}-cast"} class="mt-4 flex gap-5 overflow-x-auto pb-3">
+          <li
+            :for={{person, index} = entry <- @cast}
+            id={"#{@id}-cast-#{index}"}
+            class="group w-28 shrink-0"
+          >
+            <img
+              :if={person_image_url(@item, entry, 112)}
+              src={person_image_url(@item, entry, 112)}
+              srcset={"#{person_image_url(@item, entry, 112)} 1x, #{person_image_url(@item, entry, 224)} 2x"}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              class="size-28 rounded-full bg-surface-2 object-cover object-top ring-1 ring-line transition duration-200 group-hover:ring-accent"
+            />
+            <div
+              :if={!person_image_url(@item, entry, 112)}
+              class="grid size-28 place-items-center rounded-full bg-gradient-to-br from-surface-2 to-line font-display text-2xl text-muted/70 ring-1 ring-line"
+              aria-hidden="true"
+            >
+              {initials(person.name)}
+            </div>
+            <p class="mt-2 truncate text-center text-sm font-semibold" title={person.name}>
+              {person.name}
+            </p>
+            <p :if={person.role} class="truncate text-center text-xs text-muted" title={person.role}>
+              {person.role}
+            </p>
+          </li>
+        </ul>
       </div>
     </section>
     """

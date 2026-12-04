@@ -50,6 +50,21 @@ defmodule ThaliaWeb.AdminMetadataLiveTest do
     assert chain() == ["Local .nfo files"]
   end
 
+  test "fanart.tv needs only a key", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/admin/metadata")
+    view |> element("#add-provider") |> render_click()
+
+    # Choosing it takes the URL field away
+    view |> form("#add-provider-form", provider_config: %{kind: "fanart"}) |> render_change()
+    refute has_element?(view, "#add-provider-form input[name='provider_config[url]']")
+
+    view
+    |> form("#add-provider-form", provider_config: %{kind: "fanart", name: "Art", api_key: "k"})
+    |> render_submit()
+
+    assert %{kind: :fanart, url: nil, api_key: "k"} = Repo.get_by!(ProviderConfig, name: "Art")
+  end
+
   test "a Sonarr needs a URL and a key", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/admin/metadata")
     view |> element("#add-provider") |> render_click()

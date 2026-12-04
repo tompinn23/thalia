@@ -197,6 +197,11 @@ defmodule Thalia.Media.ItemQuery do
         rating: metadata.rating,
         air_date: metadata.air_date,
         network: metadata.network,
+        content_rating: metadata.content_rating,
+        original_title: metadata.original_title,
+        status: metadata.status,
+        trailer_url: metadata.trailer_url,
+        ratings: metadata.ratings,
         images: metadata.images |> Map.keys() |> Enum.flat_map(&image_kind/1) |> Enum.sort()
     }
   end

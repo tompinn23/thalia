@@ -10,13 +10,16 @@ defmodule Thalia.Transcode.Plan do
   them once. Tone mapping is on the GPU where a tone mapper works
   (`Thalia.Transcode.Capabilities`): Quick Sync's own on Quick Sync frames, else libplacebo on
   Vulkan (from system memory: there's no GPU-to-Vulkan interop here), else zscale on the CPU.
-  Burning in a subtitle downloads the frames too. Picture
-  subtitles are overlaid from the input; text ones are painted by libass from their ASS file,
-  which `Thalia.Subtitles.burn_files/3` extracted beforehand.
+  Picture subtitles are overlaid from the input: on the GPU the frames are on (Quick Sync's or
+  VAAPI's overlay, which also scales the subtitle up to the frame), when the subtitle's canvas
+  size is known so ffmpeg can be told it before the first picture; else in system memory, which
+  downloads the frames. Text subtitles are painted by libass, in system memory, from their ASS
+  file, which `Thalia.Subtitles.burn_files/3` extracted beforehand.
 
-  Video steps, in order: deinterlace (HLS players expect whole frames), then either burn the
-  subtitle in at the source's size before tone mapping (which would dim it) and scaling, or,
-  without a subtitle, scale before tone mapping (tone mapping 4K costs 4x 1080p).
+  Video steps, in order: deinterlace (HLS players expect whole frames), scale (tone mapping
+  and overlaying 4K cost 4x 1080p), tone map, then burn the subtitle in (tone mapping it would
+  dim it). A picture subtitle is scaled to the frame first: its canvas is often smaller (1080p
+  on 4K discs).
   """
 
   alias Thalia.Media.{MediaFile, MediaStream}
@@ -26,12 +29,23 @@ defmodule Thalia.Transcode.Plan do
   @type step ::
           :deinterlace
           | :tone_map
-          | {:overlay, non_neg_integer()}
+          | {:overlay, overlay()}
           | {:burn_text, burn_text()}
           | {:scale, pos_integer(), pos_integer()}
 
   @typedoc "A text subtitle to paint in: its ASS file, and the folder of the fonts it uses (or nil)."
   @type burn_text :: %{ass: String.t(), fonts: String.t() | nil}
+
+  @typedoc """
+  A picture subtitle to overlay: its stream, the size of the canvas its pictures are placed on
+  (nil when not known), and the frame's size, which it's scaled to.
+  """
+  @type overlay :: %{
+          stream: non_neg_integer(),
+          canvas: {pos_integer(), pos_integer()} | nil,
+          width: pos_integer(),
+          height: pos_integer()
+        }
 
   @typedoc """
   An encoded video track. `source_codec` and `source_depth` are what the decoder reads and
@@ -135,7 +149,7 @@ defmodule Thalia.Transcode.Plan do
 
   defp describe_step(:deinterlace), do: "deinterlace"
   defp describe_step(:tone_map), do: "tone map"
-  defp describe_step({:overlay, index}), do: "burn picture subtitle #{index}"
+  defp describe_step({:overlay, %{stream: index}}), do: "burn picture subtitle #{index}"
   defp describe_step({:burn_text, %{ass: ass}}), do: "burn text subtitle #{Path.basename(ass)}"
   defp describe_step({:scale, w, h}), do: "scale #{w}x#{h}"
 
@@ -245,13 +259,11 @@ defmodule Thalia.Transcode.Plan do
         {scale, level}
       end
 
-    burn = burn_step(decision, burn_text)
+    {_, width, height} = scale || {:scale, source.width, source.height}
 
     steps =
       if(source.field_order not in [nil, :progressive], do: [:deinterlace], else: []) ++
-        if burn,
-          do: [tone_map && :tone_map, burn, scale],
-          else: [scale, tone_map && :tone_map]
+        [scale, tone_map && :tone_map, burn_step(file, decision, burn_text, width, height)]
 
     encoder = Map.fetch!(capabilities.encoders, track.codec)
 
@@ -280,13 +292,18 @@ defmodule Thalia.Transcode.Plan do
        do: device
   end
 
-  defp burn_step(%Decision{subtitle: %{delivery: :burn}}, %{} = burn_text),
+  # Picture subtitles are overlaid at the frame's size, width x height.
+  defp burn_step(_file, %Decision{subtitle: %{delivery: :burn}}, %{} = burn_text, _w, _h),
     do: {:burn_text, burn_text}
 
-  defp burn_step(%Decision{subtitle: %{delivery: :burn, stream_index: index}}, nil),
-    do: {:overlay, index}
+  defp burn_step(file, %Decision{subtitle: %{delivery: :burn, stream_index: index}}, nil, w, h) do
+    subtitle = stream!(file, index)
+    canvas = if subtitle.width && subtitle.height, do: {subtitle.width, subtitle.height}
 
-  defp burn_step(_decision, _burn_text), do: nil
+    {:overlay, %{stream: index, canvas: canvas, width: w, height: h}}
+  end
+
+  defp burn_step(_file, _decision, _burn_text, _width, _height), do: nil
 
   # The stream's bit depth; unknown is read from its profile (Main 10, High 10, Main 12), and
   # only then taken as 8.
@@ -495,6 +512,14 @@ defmodule Thalia.Transcode.Plan do
         do: HwDevice.decode_args(video.decode_on, video.source_codec, video.stream),
         else: []
 
+    # The canvas a picture subtitle's pictures are placed on: without it ffmpeg guesses the
+    # video's size, and rebuilds the filter graph when the first picture says otherwise.
+    canvas =
+      Enum.find_value(video.steps, [], fn
+        {:overlay, %{stream: index, canvas: {w, h}}} -> ["-canvas_size:#{index}", "#{w}x#{h}"]
+        _step -> nil
+      end)
+
     tone_mapped =
       if :tone_map in video.steps,
         do: ~w(-color_primaries bt709 -color_trc bt709 -colorspace bt709),
@@ -506,7 +531,7 @@ defmodule Thalia.Transcode.Plan do
         encoder_args(video, plan.segments) ++
         tone_mapped ++ ["-force_key_frames", Segmenting.force_key_frames()]
 
-    {devices, decode, output}
+    {devices, decode ++ canvas, output}
   end
 
   # The Vulkan device, derived from the VAAPI one a VAAPI pipeline has, or from the VAAPI device
@@ -521,7 +546,8 @@ defmodule Thalia.Transcode.Plan do
 
   ## The filter graph
 
-  # `[0:n]...[v]`, split at a burned-in subtitle: `[0:n]...[main];[main][0:s]overlay,...[v]`.
+  # `[0:n]...[v]`, split at a burned-in picture subtitle:
+  # `[0:n]...[main];[0:s]...[sub];[main][sub]overlay,...[v]`.
   # Built knowing where the frames are (`device`, nil for system memory): on a GPU each step
   # uses that GPU's filter when the build has it, and otherwise the frames are downloaded once
   # and stay in system memory. It ends in what the encoder takes.
@@ -581,16 +607,53 @@ defmodule Thalia.Transcode.Plan do
 
   defp step(graph, :tone_map, caps), do: tone_map_off_gpu(graph, caps)
 
-  # Subtitles are painted on in system memory, after whatever came before.
-  defp step(graph, {:overlay, subtitle}, _caps) do
-    graph = download(graph)
+  # Picture subtitles go on after whatever came before: on the frames' GPU when its overlay can
+  # take them (the subtitle's pictures uploaded, the frames staying put), else in system memory.
+  # ffmpeg sends the subtitle's picture with every video frame, and the overlay holds them until
+  # their frame comes, so the upload pool must outnumber the frames in flight: Quick Sync's is
+  # fixed, at Jellyfin's size; VAAPI's, given no size, grows.
+  defp step(graph, {:overlay, %{canvas: canvas} = overlay}, caps) do
+    size = "w=#{overlay.width}:h=#{overlay.height}"
 
-    %{
-      graph
-      | done: "#{graph.done}#{join(graph.chain)}[main];[main][0:#{subtitle}]",
-        chain: ["overlay=eof_action=pass"],
-        format: nil
-    }
+    gpu =
+      case canvas && graph.device do
+        :qsv ->
+          available(
+            caps,
+            "overlay_qsv",
+            {"hwupload=extra_hw_frames=64,format=qsv", "overlay_qsv=#{size}:eof_action=pass"}
+          )
+
+        :vaapi ->
+          available(caps, "overlay_vaapi", {"hwupload", "overlay_vaapi=#{size}:eof_action=pass"})
+
+        _cpu ->
+          nil
+      end
+
+    case gpu do
+      {upload, filter} ->
+        %{
+          graph
+          | done:
+              "#{graph.done}#{join(graph.chain)}[main];[0:#{overlay.stream}]format=bgra," <>
+                "#{upload}[sub];[main][sub]",
+            chain: [filter],
+            uploads: true
+        }
+
+      nil ->
+        graph = download(graph)
+
+        %{
+          graph
+          | done:
+              "#{graph.done}#{join(graph.chain)}[main];" <>
+                "[0:#{overlay.stream}]scale=#{overlay.width}:#{overlay.height}[sub];[main][sub]",
+            chain: ["overlay=eof_action=pass"],
+            format: nil
+        }
+    end
   end
 
   # libass, in system memory. A seeked run's frames start at 0, so they're shifted to file time

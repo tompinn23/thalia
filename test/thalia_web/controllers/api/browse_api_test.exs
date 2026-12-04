@@ -94,6 +94,61 @@ defmodule ThaliaWeb.API.BrowseAPITest do
     )
   end
 
+  test "an item's ratings, cast and crew, and their headshots", %{conn: conn} do
+    show = item(:show, "Firefly")
+    headshot = "https://image.example/headshots/nathan.jpg"
+
+    Repo.insert!(%Thalia.Metadata.ItemMetadata{
+      item_id: show.id,
+      content_rating: "TV-14",
+      status: :ended,
+      ratings: [%Thalia.Metadata.Rating{source: :rotten_tomatoes, value: 76.0, votes: nil}],
+      people: [
+        %Thalia.Metadata.Person{
+          name: "Nathan Fillion",
+          kind: :actor,
+          role: "Mal",
+          image: headshot
+        },
+        %Thalia.Metadata.Person{name: "Joss Whedon", kind: :director, role: "Director"}
+      ],
+      fetched_at: DateTime.utc_now(:second)
+    })
+
+    # As if it was downloaded before: the file is named after the URL's hash
+    hash = :crypto.hash(:sha256, headshot) |> Base.encode16(case: :lower)
+    dir = Path.join(Application.fetch_env!(:thalia, :data_dir), "metadata-images")
+    File.mkdir_p!(dir)
+    File.cp!("test/support/fixtures/images/680x1000.jpg", Path.join(dir, hash <> ".jpg"))
+    on_exit(fn -> File.rm(Path.join(dir, hash <> ".jpg")) end)
+
+    detail = conn |> get("/api/v1/items/#{show.id}") |> json_response(200)
+    assert_schema(detail, "ItemDetail")
+
+    assert %{
+             "contentRating" => "TV-14",
+             "status" => "ended",
+             "ratings" => [%{"source" => "rottenTomatoes", "value" => 76.0, "votes" => nil}],
+             "people" => [
+               %{"name" => "Nathan Fillion", "kind" => "actor", "hasImage" => true},
+               %{"name" => "Joss Whedon", "kind" => "director", "hasImage" => false}
+             ]
+           } = detail
+
+    # Lists carry the ratings, not the people
+    [listed] = conn |> get("/api/v1/search/fire") |> json_response(200) |> Map.fetch!("items")
+    assert %{"ratings" => [_]} = listed
+    refute Map.has_key?(listed, "people")
+
+    %{"imageToken" => token} = conn |> get("/api/v1/me") |> json_response(200)
+    image = build_conn() |> get("/api/v1/items/#{show.id}/people/0/image?t=#{token}&maxWidth=100")
+    assert response_content_type(image, :jpg)
+    assert response(image, 200)
+
+    assert conn |> get("/api/v1/items/#{show.id}/people/1/image") |> response(404)
+    assert conn |> get("/api/v1/items/#{show.id}/people/-1/image") |> response(400)
+  end
+
   test "watching: progress, played, continue and history", %{conn: conn} do
     serenity = item(:episode, "Serenity")
 

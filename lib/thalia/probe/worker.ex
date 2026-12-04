@@ -94,6 +94,24 @@ defmodule Thalia.Probe.Worker do
     )
   end
 
+  @doc """
+  A stream's first packet, as `Thalia.Probe.NIF.first_packet/2` returns it, or why it failed.
+  Reads the headers, the index, and from the stream's first entry in it.
+  """
+  @spec first_packet(NimblePool.pool(), String.t(), non_neg_integer()) ::
+          {:ok, map()}
+          | {:error,
+             {:open_failed | :no_index | :no_packet | :read_failed, String.t(), String.t()}}
+          | {:error, :probe_crashed | :probe_timeout}
+  def first_packet(pool, path, stream_index) when is_binary(path) and is_integer(stream_index) do
+    NimblePool.checkout!(
+      pool,
+      :probe,
+      fn _from, peer -> run(peer, :first_packet, [path, stream_index], @timeout) end,
+      :infinity
+    )
+  end
+
   # Returns {result, client_state}; the client state tells handle_checkin/4 whether to keep the peer.
   defp run(peer, function, [path | _] = args, timeout) do
     {:peer.call(peer, Thalia.Probe.NIF, function, args, timeout), :ok}

@@ -1,5 +1,5 @@
 defmodule ThaliaWeb.MovieLive do
-  @moduledoc "A movie: its details, a Play button, and what its files are."
+  @moduledoc "A movie: its details, a Play button, what its files are, and its cast and crew."
   use ThaliaWeb, :live_view
 
   on_mount ThaliaWeb.ItemActions
@@ -45,6 +45,8 @@ defmodule ThaliaWeb.MovieLive do
           <.tag>{badge}</.tag>
         </li>
       </ul>
+
+      <.credits :if={@info} item={@info.item} people={@people} id="movie-credits" />
     </Layouts.app>
     """
   end
@@ -65,6 +67,7 @@ defmodule ThaliaWeb.MovieLive do
 
     socket
     |> assign(:info, info)
+    |> assign(:people, if(info, do: Thalia.Metadata.people(info.item.id), else: []))
     |> assign(:page_title, if(info, do: info.item.title, else: "No such movie"))
   end
 

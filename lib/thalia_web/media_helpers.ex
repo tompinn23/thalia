@@ -44,7 +44,42 @@ defmodule ThaliaWeb.MediaHelpers do
     if kind in item.images, do: "/media/items/#{item.id}/images/#{kind}?width=#{width}"
   end
 
+  @doc """
+  The headshot URL of the person at `index` in an item's people (see
+  `ThaliaWeb.ImageController`), scaled to fit `width`; nil when they have none.
+  """
+  def person_image_url(%Item{id: id}, {%{image: image}, index}, width) when is_binary(image),
+    do: "/media/items/#{id}/people/#{index}/image?width=#{width}"
+
+  def person_image_url(%Item{}, {_person, _index}, _width), do: nil
+
   ## Text
+
+  @rating_sources %{
+    imdb: "IMDb",
+    tmdb: "TMDB",
+    trakt: "Trakt",
+    metacritic: "Metacritic",
+    rotten_tomatoes: "Rotten Tomatoes"
+  }
+
+  @doc ~S'A site and its score: `{"IMDb", "7.9"}`, `{"Rotten Tomatoes", "83%"}`.'
+  def rating_label(%Thalia.Metadata.Rating{source: source, value: value}) do
+    score =
+      case source do
+        :rotten_tomatoes -> "#{round(value)}%"
+        :metacritic -> "#{round(value)}"
+        _ten -> :erlang.float_to_binary(value / 1, decimals: 1)
+      end
+
+    {Map.fetch!(@rating_sources, source), score}
+  end
+
+  @doc ~S'"Continuing", "Ended" or "Upcoming" for a show; nil when unknown.'
+  def status_label(nil), do: nil
+
+  def status_label(status) when is_atom(status),
+    do: status |> Atom.to_string() |> String.capitalize()
 
   @doc ~S"""
   A path as people expect to read it: a Windows drive letter in capitals ("e:/TV" to

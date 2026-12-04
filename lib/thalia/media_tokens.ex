@@ -131,7 +131,7 @@ defmodule Thalia.MediaTokens do
       match = Regex.run(~r"\A/api/v1/files/(\d{1,18})/chapters/[^/]+\z", path) ->
         {:chapters, String.to_integer(Enum.at(match, 1))}
 
-      Regex.match?(~r"\A/api/v1/items/\d{1,18}/images/[^/]+\z", path) ->
+      Regex.match?(~r"\A/api/v1/items/\d{1,18}/(?:images/[^/]+|people/\d{1,4}/image)\z", path) ->
         images()
 
       true ->

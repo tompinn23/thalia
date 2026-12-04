@@ -9,6 +9,9 @@ defmodule Thalia.Metadata.Sonarr do
 
   @behaviour Thalia.Metadata.Provider
 
+  # Sonarr's series status; "deleted" (gone from TVDB) says nothing about airing
+  @statuses %{"continuing" => :continuing, "ended" => :ended, "upcoming" => :upcoming}
+
   @typedoc "A series as indexed by `load/1`: Sonarr's id for it, and what it knows."
   @type series :: %{
           id: integer(),
@@ -67,6 +70,8 @@ defmodule Thalia.Metadata.Sonarr do
         rating: Arr.rating(series["ratings"]),
         air_date: Arr.date(series["firstAired"]),
         network: Arr.text(series, "network"),
+        content_rating: Arr.text(series, "certification"),
+        status: @statuses[series["status"]],
         ids: Arr.ids(series),
         images: Arr.images(series["images"])
       },

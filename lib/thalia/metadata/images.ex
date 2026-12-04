@@ -29,6 +29,18 @@ defmodule Thalia.Metadata.Images do
   end
 
   @doc """
+  The headshot URL of the person at `index` (from 0) in an item's people (see
+  `Thalia.Metadata.people/1`).
+  """
+  @spec person_source(integer(), non_neg_integer()) :: {:ok, String.t()} | {:error, :not_found}
+  def person_source(item_id, index) do
+    case item_id |> Thalia.Metadata.people() |> Enum.at(index) do
+      %{image: "http" <> _ = url} -> {:ok, url}
+      _ -> {:error, :not_found}
+    end
+  end
+
+  @doc """
   A tag that changes whenever the source's image does: a URL's own hash, or a local file's
   path, size and mtime hashed. `{:error, :not_found}` for a local file that is gone.
   """

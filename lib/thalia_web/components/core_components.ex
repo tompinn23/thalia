@@ -97,7 +97,8 @@ defmodule ThaliaWeb.CoreComponents do
       <.button navigate={~p"/"}>Home</.button>
   """
   attr :rest, :global,
-    include: ~w(href navigate patch replace method download name value disabled type form)
+    include:
+      ~w(href navigate patch replace method download name value disabled type form target rel)
 
   attr :class, :any, default: nil, doc: "extra classes, added to the defaults (e.g. w-full)"
   attr :variant, :string, values: ~w(primary ghost danger)

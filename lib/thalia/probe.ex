@@ -101,6 +101,54 @@ defmodule Thalia.Probe do
     end
   end
 
+  @doc """
+  The size of the picture a PGS (Blu-ray) subtitle stream's pictures are placed on, from the
+  first presentation composition segment in its first packet: often 1920x1080 under a 4K
+  video. Found through Matroska's Cues, so it reads little: `{:error, {:no_index, message}}`
+  for a file without them, and `{:error, {:no_canvas, message}}` when the packet has no such
+  segment.
+  """
+  @spec pgs_canvas(String.t(), non_neg_integer()) ::
+          {:ok, {pos_integer(), pos_integer()}}
+          | {:error,
+             {:open_failed | :no_index | :no_packet | :read_failed | :no_canvas, String.t()}}
+          | {:error, :probe_crashed | :probe_timeout}
+  def pgs_canvas(path, stream_index) when is_binary(path) do
+    with {:ok, true} <- Matroska.cues?(path),
+         {:ok, %{data: data, log: log}} <- Worker.first_packet(Worker, path, stream_index) do
+      log_ffmpeg(path, log)
+
+      case composition_size(data) do
+        nil -> {:error, {:no_canvas, "the first packet has no presentation composition segment"}}
+        size -> {:ok, size}
+      end
+    else
+      {:ok, false} ->
+        {:error, {:no_index, "not Matroska with Cues"}}
+
+      {:error, {kind, message, log}} ->
+        log_ffmpeg(path, log)
+        {:error, {kind, message}}
+
+      {:error, reason} when reason in [:probe_crashed, :probe_timeout] ->
+        {:error, reason}
+
+      {:error, reason} ->
+        {:error, {:open_failed, :file.format_error(reason) |> to_string()}}
+    end
+  end
+
+  # A PGS packet is segments of type (1 byte), length (2) and data; a presentation composition
+  # segment (0x16) starts with the canvas' width and height.
+  defp composition_size(<<0x16, length::16, width::16, height::16, _::binary>>)
+       when length >= 4 and width > 0 and height > 0,
+       do: {width, height}
+
+  defp composition_size(<<_type, length::16, _::binary-size(length), rest::binary>>),
+    do: composition_size(rest)
+
+  defp composition_size(_data), do: nil
+
   defp keyframes_result(path, result) do
     case result do
       {:ok, %{time_base: {num, den}, start_time: start, duration: duration, pts: pts, log: log}} ->
