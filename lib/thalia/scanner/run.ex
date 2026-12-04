@@ -62,7 +62,6 @@ defmodule Thalia.Scanner.Run do
     sync_subtitles!(library.id, subtitles)
     Organize.organize(scan.library_id)
     Thalia.Metadata.Refresh.refresh(scan.library_id)
-    Thalia.Trickplay.Queue.queue_automatically(scan.library_id)
 
     # Last, as it reads whole files: the library is browsable meanwhile.
     {scan, _last_at} =

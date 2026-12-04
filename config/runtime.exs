@@ -20,8 +20,9 @@ if System.get_env("PHX_SERVER") do
   config :thalia, ThaliaWeb.Endpoint, server: true
 end
 
-config :thalia, ThaliaWeb.Endpoint,
-  http: [port: String.to_integer(System.get_env("PORT", "4000"))]
+port = String.to_integer(System.get_env("PORT", "4000"))
+
+config :thalia, ThaliaWeb.Endpoint, http: [port: port]
 
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
@@ -48,8 +49,20 @@ if match?({:win32, _}, :os.type()) do
   config :thalia, :locked_settings, ["discovery.enabled"]
 end
 
-config :thalia, ThaliaWeb.OAuth,
-  issuer: System.get_env("THALIA_ISSUER", "http://10.12.34.80:4000")
+# The OAuth issuer: the name tokens are issued under, the same whichever address a client uses
+# (Thalia.Server.endpoints/0 lists those). THALIA_ISSUER, plain HTTP or HTTPS (TLS is a proxy's
+# job, if any); this machine's name when it isn't set. Changing it signs every app out. Tests set
+# their own in config/test.exs.
+issuer =
+  System.get_env("THALIA_ISSUER") ||
+    (
+      {:ok, hostname} = :inet.gethostname()
+      "http://#{hostname}:#{port}"
+    )
+
+if config_env() != :test do
+  config :thalia, ThaliaWeb.OAuth, issuer: issuer
+end
 
 if config_env() == :prod do
   database_path =
@@ -89,16 +102,7 @@ if config_env() == :prod do
       You can generate one by calling: mix phx.gen.secret
       """
 
-  # The address clients reach the server at, plain HTTP or HTTPS (TLS is a proxy's job, if
-  # any): what OAuth issues tokens for, and so what links and LiveView's origin check use.
-  public_url =
-    URI.parse(
-      System.get_env("THALIA_ISSUER") ||
-        raise("""
-        environment variable THALIA_ISSUER is missing: the address clients reach the server at.
-        For example: http://thalia.lan:4000, or https://thalia.example.com behind a TLS proxy
-        """)
-    )
+  public_url = URI.parse(issuer)
 
   config :thalia, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
 
@@ -121,6 +125,8 @@ if config_env() == :prod do
   config :thalia, ThaliaWeb.Endpoint,
     url: [host: public_url.host, port: public_url.port, scheme: public_url.scheme],
     http: [ip: listen_ip],
+    # The web UI talks to the address it was served from, whichever of the server's that is.
+    check_origin: {ThaliaWeb.Origin, :allowed?, []},
     secret_key_base: secret_key_base
 
   # ## SSL Support

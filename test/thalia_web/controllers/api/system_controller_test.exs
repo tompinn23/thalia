@@ -7,7 +7,7 @@ defmodule ThaliaWeb.API.SystemControllerTest do
     info = conn |> get("/api/v1/system/info") |> json_response(200)
     assert_schema(info, "SystemInfo")
     assert info["url"] == Thalia.OAuth.issuer()
-    assert info["endpoints"] == [info["url"]]
+    assert hd(info["endpoints"]) == info["url"]
 
     assert %{"id" => id} = build_conn() |> get("/api/v1/system/info") |> json_response(200)
     assert id == info["id"] and id != ""

@@ -298,6 +298,22 @@ defmodule ThaliaWeb.UserAuth do
     end
   end
 
+  @doc """
+  Plug for routes that need a recent sign-in ("sudo mode", the last 10 minutes), after
+  `require_authenticated_user/2`. Otherwise: to the log-in page, and back here after it.
+  """
+  def require_sudo_mode(conn, _opts) do
+    if Accounts.sudo_mode?(conn.assigns.current_scope.user, -10) do
+      conn
+    else
+      conn
+      |> put_flash(:error, "You must re-authenticate to access this page.")
+      |> maybe_store_return_to()
+      |> redirect(to: ~p"/users/log-in")
+      |> halt()
+    end
+  end
+
   defp maybe_store_return_to(%{method: "GET"} = conn) do
     put_session(conn, :user_return_to, current_path(conn))
   end

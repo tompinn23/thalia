@@ -7,6 +7,9 @@ defmodule Thalia.Application do
 
   @impl true
   def start(_type, _args) do
+    # The log file the admin Logs page reads, from the first thing the app logs.
+    :ok = Thalia.Logs.attach()
+
     # Before the session supervisor starts: no session exists yet, so all of it is left over.
     Thalia.Transcode.sweep()
 

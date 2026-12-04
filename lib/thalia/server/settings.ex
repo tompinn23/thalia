@@ -12,7 +12,8 @@ defmodule Thalia.Server.Settings do
   Windows, which mDNS can't run on) shows its config value and can't be changed.
 
   Only what thalia has a setting for is here: calliope's transcode limits, idle timeouts,
-  probe threads, CORS origins and token lifetimes have nothing behind them yet.
+  probe threads, CORS origins and token lifetimes have nothing behind them yet. The one
+  `:origins` setting is `server.endpoints`, the addresses `Thalia.Server.endpoints/0` lists.
   """
 
   import Ecto.Query, only: [from: 2]
@@ -31,6 +32,16 @@ defmodule Thalia.Server.Settings do
       type: :string,
       path: {:server, :name},
       fallback: "calliope",
+      restart: false
+    },
+    %{
+      key: "server.endpoints",
+      group: :server,
+      label: "Addresses apps can use",
+      help: "Apps try each and use the fastest; when not set, every address this machine has",
+      type: :origins,
+      path: {:server, :endpoints},
+      fallback: [],
       restart: false
     },
     %{
@@ -334,13 +345,48 @@ defmodule Thalia.Server.Settings do
     end
   end
 
+  defp parse(%{type: :origins}, value) when is_binary(value) do
+    urls =
+      for url <- String.split(value, ","),
+          url = url |> String.trim() |> String.trim_trailing("/"),
+          url != "",
+          uniq: true,
+          do: url
+
+    case Enum.reject(urls, &address?/1) do
+      [] when urls == [] ->
+        {:error, {:invalid, "can't be blank"}}
+
+      [] ->
+        {:ok, urls}
+
+      bad ->
+        {:error,
+         {:invalid, "must be http:// or https:// addresses with no path: #{Enum.join(bad, ", ")}"}}
+    end
+  end
+
   defp parse(_definition, _value), do: {:error, {:invalid, "must be a string"}}
+
+  # An address a client can be pointed at: scheme, host and maybe a port, nothing more.
+  defp address?(url) do
+    case URI.new(url) do
+      {:ok, %URI{scheme: scheme, host: host, path: nil, query: nil, fragment: nil, userinfo: nil}}
+      when scheme in ["http", "https"] and host not in [nil, ""] ->
+        true
+
+      _ ->
+        false
+    end
+  end
 
   # As text, nil staying nil: `false` is a value here, so no `&&`.
   defp text(nil), do: nil
+  defp text([]), do: nil
   defp text(value), do: format(value)
 
   defp format(value) when is_boolean(value), do: to_string(value)
   defp format(value) when is_integer(value), do: Integer.to_string(value)
   defp format(value) when is_binary(value), do: value
+  defp format(value) when is_list(value), do: Enum.join(value, ",")
 end

@@ -82,9 +82,42 @@ defmodule ThaliaWeb.API.SettingsAPITest do
     port = ThaliaWeb.Endpoint.config(:http)[:port]
 
     for %{"url" => url} <- addresses do
-      assert %URI{scheme: "http", port: ^port, host: host} = URI.parse(url)
-      refute String.starts_with?(host, ["127.", "169.254."])
+      case URI.parse(url) do
+        %URI{scheme: "http", port: ^port, host: host} ->
+          refute String.starts_with?(host, ["127.", "169.254."])
+
+        # A reverse DNS name, for a TLS proxy in front.
+        %URI{scheme: "https", port: 443, host: host} ->
+          assert host =~ "."
+      end
     end
+  end
+
+  test "apps are told every address, until an admin lists them", %{conn: conn} do
+    info = conn |> get("/api/v1/system/info") |> json_response(200)
+    assert [issuer | detected] = info["endpoints"]
+    assert issuer == Thalia.OAuth.issuer()
+    assert Enum.all?(detected, &String.starts_with?(&1, "http://"))
+
+    listed = "https://media.example.com/, http://100.101.102.103:4000,https://media.example.com"
+    saved = conn |> put_setting("server.endpoints", listed) |> json_response(200)
+    assert %{"value" => "https://media.example.com,http://100.101.102.103:4000"} = saved
+
+    assert %{"endpoints" => ["https://media.example.com", "http://100.101.102.103:4000"]} =
+             conn |> get("/api/v1/system/info") |> json_response(200)
+
+    conn |> put_setting("server.endpoints", "media.example.com") |> json_response(400)
+
+    conn
+    |> put_setting("server.endpoints", "https://media.example.com/thalia")
+    |> json_response(400)
+
+    conn |> put_setting("server.endpoints", "ftp://media.example.com") |> json_response(400)
+
+    conn |> put_setting("server.endpoints", nil) |> json_response(200)
+
+    assert %{"endpoints" => [^issuer | _]} =
+             conn |> get("/api/v1/system/info") |> json_response(200)
   end
 
   test "settings and addresses are for admins only" do

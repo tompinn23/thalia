@@ -5,8 +5,7 @@
 #   ./thalia.sh create-admin NAME   make NAME an admin (asks for a password if it's a new account)
 #
 # Settings are in thalia.env beside this script (or the file THALIA_CONFIG names). The first
-# run writes one, with a generated secret, data kept in ./data, and the address clients reach
-# the server at guessed from this machine's name: check THALIA_ISSUER in it, then restart.
+# run writes one, with a generated secret and data kept in ./data.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -19,12 +18,13 @@ if [[ ! -f $CONFIG ]]; then
     cat > "$CONFIG" <<EOF
 # Thalia's settings, read by thalia.sh. Edit, then restart.
 
-# The address clients (browsers, apps) reach the server at: what sign-in issues tokens for.
-# http:// on your network, or https:// when a TLS proxy is in front.
-THALIA_ISSUER=http://$(hostname -f 2>/dev/null || hostname):4000
+# The name sign-in issues tokens under: http://<this machine's name>:<PORT> when not set.
+# Apps reach the server at any of its addresses (Admin > Server lists them). Changing it signs
+# every app out.
+# THALIA_ISSUER=https://media.example.com
 
 # Where Thalia listens: the port, and the address (:: is every interface; 127.0.0.1 or ::1
-# is this machine only, for a proxy in front that clients reach at THALIA_ISSUER).
+# is this machine only, for a proxy in front).
 PORT=4000
 LISTEN_ADDRESS=::
 
@@ -35,7 +35,7 @@ DATA_DIR=$HERE/data
 # Signs sign-in cookies and media tokens. Changing it signs everyone out.
 SECRET_KEY_BASE=$secret
 EOF
-    echo "Wrote $CONFIG: check THALIA_ISSUER in it is the address you'll use." >&2
+    echo "Wrote $CONFIG." >&2
 fi
 
 set -a

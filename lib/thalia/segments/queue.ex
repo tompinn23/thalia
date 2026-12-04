@@ -3,10 +3,10 @@ defmodule Thalia.Segments.Queue do
   Runs `Thalia.Segments.Detector` in the background, one library at a time, as nightly
   maintenance. `config :thalia, :segments` takes:
 
-    * `window: {from, to}` - `Time`s of the server's local time, which may span midnight. When
-      the window opens every library is queued; when it closes the run is stopped and the rest
-      dropped. The detector saves as it goes, so the next window carries on with the files not
-      looked through yet. Checked once a minute, so each may be up to a minute late.
+    * nightly, in `Thalia.NightlyWindow`: when the window opens every library is queued; when
+      it closes the run is stopped and the rest dropped. The detector saves as it goes, so the
+      next window carries on with the files not looked through yet. Checked once a minute, so
+      each may be up to a minute late.
     * `enabled: false` - nothing is queued.
     * `threads:` - how many fingerprints ffmpeg makes at once (default 4).
 
@@ -80,7 +80,7 @@ defmodule Thalia.Segments.Queue do
 
     state =
       if enabled?(),
-        do: check_window(state, window_opened_at(NaiveDateTime.local_now(), window())),
+        do: check_window(state, Thalia.NightlyWindow.opened_at()),
         else: state
 
     {:noreply, state}
@@ -123,39 +123,6 @@ defmodule Thalia.Segments.Queue do
     library_ids = Repo.all(from l in Library, order_by: l.id, select: l.id)
     Logger.info("Segment detection window open: queueing #{length(library_ids)} libraries")
     run_next(%{state | queue: :queue.from_list(library_ids), window_opened: opened})
-  end
-
-  # When the window `now` is in opened, or nil outside it.
-  defp window_opened_at(now, {from, to}) do
-    date = NaiveDateTime.to_date(now)
-    time = NaiveDateTime.to_time(now)
-    after_from = Time.compare(time, from) != :lt
-    before_to = Time.compare(time, to) == :lt
-
-    cond do
-      Time.compare(from, to) == :lt ->
-        if after_from and before_to, do: NaiveDateTime.new!(date, from)
-
-      after_from ->
-        NaiveDateTime.new!(date, from)
-
-      before_to ->
-        NaiveDateTime.new!(Date.add(date, -1), from)
-
-      true ->
-        nil
-    end
-  end
-
-  defp window do
-    case Keyword.fetch!(Application.get_env(:thalia, :segments), :window) do
-      {%Time{} = from, %Time{} = to} when from != to ->
-        {from, to}
-
-      other ->
-        raise ArgumentError,
-              "config :thalia, :segments, window: must be {from, to}, two different Times; got #{inspect(other)}"
-    end
   end
 
   defp stop_running(%{running: nil} = state), do: state

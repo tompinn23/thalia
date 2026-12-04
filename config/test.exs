@@ -3,6 +3,9 @@ import Config
 # Only in tests, remove the complexity from the password hashing algorithm
 config :pbkdf2_elixir, :rounds, 1
 
+# The OAuth issuer, which config/runtime.exs sets everywhere else.
+config :thalia, ThaliaWeb.OAuth, issuer: "http://localhost:4000"
+
 # Configure your database
 #
 # The MIX_TEST_PARTITION environment variable can be used

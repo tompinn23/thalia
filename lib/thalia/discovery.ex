@@ -3,8 +3,8 @@ defmodule Thalia.Discovery do
   Announces the server on the local network over mDNS / DNS-SD (`mdns_lite`), so apps find it
   without an address being typed: service `_calliope._tcp`, named after the server's `name`, on
   the API's port. Its TXT records are `id`, `version` and `url` as `Thalia.Server.system_info/0`
-  gives them, and `api` (`/api/v1`). A client connects to `url`, the only address tokens are
-  valid for.
+  gives them, and `api` (`/api/v1`). A client asks that for the server's other addresses
+  (`endpoints`), to use whichever answers fastest wherever it is.
 
   `config :thalia, :discovery, enabled: false` turns it off; it's off on Windows, where mdns_lite
   doesn't run (see config/runtime.exs).

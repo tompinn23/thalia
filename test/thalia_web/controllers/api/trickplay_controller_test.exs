@@ -1,7 +1,7 @@
 defmodule ThaliaWeb.API.TrickplayControllerTest do
   @moduledoc """
-  Trickplay end to end: a scan of an auto-trickplay library queues its file, ffmpeg and
-  libvips make the sheets, and the API serves them. Needs ffmpeg (`config :thalia, :ffmpeg`).
+  Trickplay end to end: the nightly window queues an auto-trickplay library's scanned file,
+  ffmpeg and libvips make the sheets, and the API serves them. Needs ffmpeg (`config :thalia, :ffmpeg`).
   """
   use ThaliaWeb.ConnCase
 
@@ -46,6 +46,10 @@ defmodule ThaliaWeb.API.TrickplayControllerTest do
     assert_receive {:scan, %{library_id: ^library_id, status: :completed}}, 10_000
     [file] = Thalia.Repo.all(Thalia.Media.MediaFile)
     file_id = file.id
+
+    # Scans queue nothing: the window opening does.
+    assert %{queued: 0, running: []} = Thalia.Trickplay.Queue.status()
+    assert Thalia.Trickplay.Queue.queue_due() == 1
     assert_receive {:trickplay, ^file_id, :made}, 30_000
 
     conn = log_in_user(conn, admin)

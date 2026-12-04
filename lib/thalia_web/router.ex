@@ -269,15 +269,16 @@ defmodule ThaliaWeb.Router do
   end
 
   # Admin pages: the same plug, plus :require_admin, which sends anyone who
-  # isn't an admin back home. A separate live_session, because navigating
-  # into it re-runs the on_mount checks.
+  # isn't an admin back home, and sudo mode (a sign-in in the last 10 minutes).
+  # A separate live_session, because navigating into it re-runs the on_mount checks.
   scope "/admin", ThaliaWeb.AdminLive do
-    pipe_through [:browser, :require_authenticated_user]
+    pipe_through [:browser, :require_authenticated_user, :require_sudo_mode]
 
     live_session :require_admin,
       on_mount: [
         {ThaliaWeb.UserAuth, :require_authenticated},
         {ThaliaWeb.UserAuth, :require_admin},
+        {ThaliaWeb.UserAuth, :require_sudo_mode},
         ThaliaWeb.Nav
       ] do
       live "/", Libraries, :index
@@ -289,6 +290,7 @@ defmodule ThaliaWeb.Router do
       live "/users", Users, :index
       live "/apps", Apps, :index
       live "/security", Security, :index
+      live "/logs", Logs, :index
     end
   end
 

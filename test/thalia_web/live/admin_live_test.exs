@@ -14,7 +14,8 @@ defmodule ThaliaWeb.AdminLiveTest do
     {"/admin/users", "#users"},
     # The built-in apps, made as the app starts.
     {"/admin/apps", ~s(#apps [id^="app-"])},
-    {"/admin/security", "#audit"}
+    {"/admin/security", "#audit"},
+    {"/admin/logs", "#log-events"}
   ]
 
   test "people who aren't admins are sent home", %{conn: conn} do
@@ -23,6 +24,17 @@ defmodule ThaliaWeb.AdminLiveTest do
     for {path, _id} <- @pages do
       assert {:error, {:redirect, %{to: "/", flash: flash}}} = live(conn, path)
       assert flash["error"] =~ "Only admins"
+    end
+  end
+
+  test "admins signed in more than 10 minutes ago sign in again, then come back", %{conn: conn} do
+    stale = DateTime.add(DateTime.utc_now(:second), -11, :minute)
+    conn = log_in_user(conn, admin_fixture(), token_authenticated_at: stale)
+
+    for {path, _id} <- @pages do
+      conn = get(conn, path)
+      assert redirected_to(conn) == ~p"/users/log-in"
+      assert get_session(conn, :user_return_to) == path
     end
   end
 
@@ -143,6 +155,61 @@ defmodule ThaliaWeb.AdminLiveTest do
       end
 
       assert File.exists?(movie)
+    end
+
+    test "the addresses apps use can be detected, added, removed and made automatic again",
+         %{conn: conn} do
+      server = Application.get_env(:thalia, :server, [])
+      on_exit(fn -> Application.put_env(:thalia, :server, server) end)
+      issuer = "endpoint-" <> String.replace(Thalia.OAuth.issuer(), ~r/[^A-Za-z0-9]+/, "-")
+
+      {:ok, view, _html} = live(conn, ~p"/admin/server")
+      assert has_element?(view, "##{issuer}")
+      refute has_element?(view, "#reset-endpoints")
+
+      view |> element("#detect-addresses") |> render_click()
+      assert has_element?(view, "#detected-addresses")
+
+      view
+      |> form("#add-endpoint-form", endpoint: %{url: "https://media.example.com"})
+      |> render_submit()
+
+      assert has_element?(view, "#endpoint-https-media-example-com")
+      assert has_element?(view, "#reset-endpoints")
+      assert "https://media.example.com" in Thalia.Server.endpoints()
+
+      view |> element("#remove-endpoint-https-media-example-com") |> render_click()
+      refute has_element?(view, "#endpoint-https-media-example-com")
+
+      view |> form("#add-endpoint-form", endpoint: %{url: "not an address"}) |> render_submit()
+      assert has_element?(view, "#flash-error")
+
+      view |> element("#reset-endpoints") |> render_click()
+      refute has_element?(view, "#reset-endpoints")
+      assert has_element?(view, "##{issuer}")
+    end
+
+    @tag :capture_log
+    test "the log page shows what's been logged, newest first", %{conn: conn} do
+      require Logger
+      marker = "log page test #{System.unique_integer([:positive])}"
+      Logger.warning(marker <> " first")
+      Logger.error(marker <> " second
+with a second line")
+      :ok = Thalia.Logs.sync()
+
+      assert [%{level: :error, message: second}, %{level: :warning} | _] =
+               Thalia.Logs.recent(:warning, 500)
+
+      assert second == marker <> " second
+with a second line"
+
+      {:ok, view, _html} = live(conn, ~p"/admin/logs")
+      assert has_element?(view, "#log-events li", marker <> " first")
+
+      view |> form("#log-filter", filter: %{level: "error"}) |> render_change()
+      refute has_element?(view, "#log-events li", marker <> " first")
+      assert has_element?(view, "#log-events li", marker <> " second")
     end
 
     test "scan progress arrives over PubSub", %{conn: conn} do

@@ -16,7 +16,7 @@ defmodule ThaliaWeb.OAuth.TokenController do
   end
 
   def device_authorization(conn, params) do
-    case OAuth.start_device(params) do
+    case OAuth.start_device(params, conn.host) do
       {:ok, device} -> render(conn, :device, device: device)
       {:error, error, description} -> error(conn, error, description)
     end

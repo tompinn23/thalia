@@ -119,13 +119,28 @@ paths:
       summary: Who this server is
       description: |
         Needs no credentials, so a client holding an address (typed, or found on the network) can check
-        it is a calliope-compatible server, and which one, before it signs in.
+        it is a calliope-compatible server, and which one, before it signs in. It is also the probe
+        for picking a route: a server can be reached at several addresses (`endpoints`: its network,
+        a VPN, a proxied domain), and tokens are valid at every one of them.
+
+        Picking a route:
+        1. Candidates are the stored `endpoints`, an address found over mDNS, and the last one that
+           worked.
+        2. Ask every candidate for this at once, each with a short timeout (about 2 s).
+        3. Ignore any answer whose `id` isn't the server's (stored at sign-in). Send no token to an
+           address before its `id` matches.
+        4. Use the fastest answer, and store its `endpoints` for next time.
+        5. Ask again when the network changes or a request fails. Media and playlist URLs are
+           relative, so changing route only changes the base address.
+
+        The server speaks plain HTTP; TLS is a proxy's job (`tailscale serve`, Caddy...). iOS allows
+        plain HTTP only on the local network, so off it an `https://` endpoint with a real
+        certificate is the route that works there.
 
         The server also announces itself on the local network over mDNS / DNS-SD, as service
         `_calliope._tcp` (calliope's, so its apps find thalia) named after `name`, on the API's port.
-        Its TXT records are `id`, `version` and `url` (as here) and `api` (`/api/v1`). A client should
-        connect to `url`: it is the only address tokens are valid for. Off with the
-        `discovery.enabled` setting, and always on Windows.
+        Its TXT records are `id`, `version` and `url` (as here) and `api` (`/api/v1`); a client
+        reads `endpoints` from here. Off with the `discovery.enabled` setting, and always on Windows.
       responses:
         "200":
           description: The server
@@ -140,8 +155,10 @@ paths:
       security: [{ bearer: ["admin"] }]
       summary: Addresses this machine could be reached at
       description: |
-        The machine's network interfaces with the server's port, as suggestions for `server.endpoints`.
-        Whether a route actually works, and any TLS or VPN behind it, is up to the deployer.
+        The machine's network interfaces with the server's port, as suggestions for `server.endpoints`;
+        where an address's reverse DNS gives a qualified name, also `http://<name>:<port>` and
+        `https://<name>` (for a TLS proxy in front). Whether a route actually works, and any TLS or
+        VPN behind it, is up to the deployer.
       responses:
         "200":
           description: One per interface address
@@ -2652,7 +2669,7 @@ components:
       properties:
         device_code: { type: string, description: "The device's secret, to poll with; never shown" }
         user_code: { type: string, example: BCDF-GHJK, description: What the person types }
-        verification_uri: { type: string, description: Where they type it }
+        verification_uri: { type: string, description: "Where they type it: on the address the device asked at when that's one of the server's `endpoints`, else on the issuer" }
         verification_uri_complete: { type: string, description: "The same with the code filled in, for a QR code" }
         expires_in: { type: integer, description: Seconds }
         interval: { type: integer, description: Seconds between polls }
@@ -2881,10 +2898,10 @@ components:
         version: { type: string, description: "The server's version, e.g. `0.1.0`" }
         url:
           type: [string, "null"]
-          description: The server's address (its OAuth issuer, `THALIA_ISSUER`), the one sign-in goes through
+          description: "The OAuth issuer (`THALIA_ISSUER`; `http://<hostname>:<port>` when not set): the name tokens carry, not necessarily an address that answers"
         endpoints:
           type: array
-          description: Every address the server can be reached at; for now only `url`.
+          description: "The addresses apps may try (see getSystemInfo): the `server.endpoints` setting, or when it isn't set, the issuer and each of the machine's network addresses"
           items: { type: string }
     DetectedAddress:
       type: object

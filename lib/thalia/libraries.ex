@@ -146,11 +146,7 @@ defmodule Thalia.Libraries do
           {:ok, Library.t()} | {:error, :not_found | Ecto.Changeset.t()}
   def update_automation(%Scope{} = _scope, library_id, attrs) do
     with {:ok, library} <- fetch_library(library_id) do
-      with {:ok, library} <- library |> Library.automation_changeset(attrs) |> Repo.update() do
-        # Switching auto trickplay on queues what's there already.
-        Trickplay.Queue.queue_automatically(library.id)
-        {:ok, library}
-      end
+      library |> Library.automation_changeset(attrs) |> Repo.update()
     end
   end
 

@@ -508,6 +508,31 @@ defmodule ThaliaWeb.OAuth.FlowTest do
       assert %{"error" => "invalid_grant"} = poll(device["device_code"]) |> json_response(400)
     end
 
+    test "a device asking at one of the server's addresses is sent to that one, and its tokens work at any" do
+      server = Application.get_env(:thalia, :server, [])
+      on_exit(fn -> Application.put_env(:thalia, :server, server) end)
+      {:ok, _} = Thalia.Server.Settings.save("server.endpoints", "https://media.example.com")
+
+      device =
+        %{build_conn() | host: "media.example.com"}
+        |> post(~p"/oauth/device_authorization", %{"client_id" => @tv, "scope" => "library:read"})
+        |> json_response(200)
+
+      assert device["verification_uri"] == "https://media.example.com/oauth/device"
+      assert start_device()["verification_uri"] == "http://localhost:4000/oauth/device"
+
+      scope = Thalia.Accounts.Scope.for_user(user_fixture())
+      assert :ok = Thalia.DeviceAuth.decide(scope, device["user_code"], true)
+      %{"access_token" => token} = poll(device["device_code"]) |> json_response(200)
+
+      for host <- ["media.example.com", "100.101.102.103"] do
+        %{build_conn() | host: host}
+        |> put_req_header("authorization", "Bearer " <> token)
+        |> get(~p"/api/v1/libraries")
+        |> json_response(200)
+      end
+    end
+
     test "denied" do
       device = start_device()
       scope = Thalia.Accounts.Scope.for_user(user_fixture())

@@ -602,15 +602,20 @@ defmodule Thalia.OAuth do
   Starts the device flow for a client (RFC 8628 §3.1). Returns what the
   device shows: the device code (to poll with), the user code (to type) and
   how long it lasts.
+
+  The page to type the code at is on the address the device asked at (`host`, the request's),
+  when that's one of `Thalia.Server.endpoints/0`: a phone beside it can likely reach it too.
+  Otherwise, or when the Host header names somewhere else, it's on the issuer.
   """
-  @spec start_device(map()) :: {:ok, map()} | {:error, String.t(), String.t()}
-  def start_device(params) do
+  @spec start_device(map(), String.t()) :: {:ok, map()} | {:error, String.t(), String.t()}
+  def start_device(params, host) do
     with {:ok, client} <- token_client(params["client_id"]),
          :ok <- check_grant(client, @device_grant),
          {:ok, scopes} <- requested_scopes(client, params["scope"]) do
       {device_code, hash} = new_secret()
       user_code = insert_device_code!(client, scopes, hash)
-      verification_uri = issuer() <> "/oauth/device"
+      base = Enum.find(Thalia.Server.endpoints(), issuer(), &(URI.parse(&1).host == host))
+      verification_uri = base <> "/oauth/device"
 
       {:ok,
        %{

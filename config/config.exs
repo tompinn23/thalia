@@ -51,9 +51,12 @@ config :thalia, :chapter_images, enabled: true, width: 320
 config :thalia, :discovery, enabled: true
 config :mdns_lite, if_monitor: MdnsLite.InetMonitor, hosts: [:hostname], services: []
 
-# Intro and credits detection, nightly between window's times (server local time). See
-# Thalia.Segments.Queue.
-config :thalia, :segments, enabled: true, threads: 4, window: {~T[02:00:00], ~T[06:00:00]}
+# Intro and credits detection and automatic trickplay run nightly between these times (server
+# local time). See Thalia.NightlyWindow.
+config :thalia, :nightly_window, {~T[02:00:00], ~T[06:00:00]}
+
+# Intro and credits detection. See Thalia.Segments.Queue.
+config :thalia, :segments, enabled: true, threads: 4
 
 # Configure the endpoint
 config :thalia, ThaliaWeb.Endpoint,

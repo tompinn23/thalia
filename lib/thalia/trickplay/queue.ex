@@ -4,10 +4,11 @@ defmodule Thalia.Trickplay.Queue do
   for ffmpeg. Files wait in a queue, and up to `workers` of them are made at once, each by its
   own ffmpeg at lower priority (see `Thalia.FFmpeg`).
 
-  What gets queued: the files of libraries with `auto_trickplay` on, at startup (anything made
-  already is skipped) and after each of their scans (`queue_automatically/1`); and whatever an
-  admin asks for (`queue_library/1`), auto trickplay or not. A file ffmpeg failed on is left out
-  of the automatic queueing, restarts included, until it changes; `queue_library/1` retries it.
+  What gets queued: the files without thumbnails of libraries with `auto_trickplay` on, when
+  `Thalia.NightlyWindow` opens (`queue_due/0`; checked once a minute), and whatever an admin
+  asks for (`queue_library/1`), at once, auto trickplay or not. When the window closes the files
+  still waiting are dropped; those being made finish. A file ffmpeg failed on is left out of the
+  nightly queueing, restarts included, until it changes; `queue_library/1` retries it.
 
   Each file's outcome is broadcast on `subscribe/0`'s topic:
 
@@ -15,8 +16,6 @@ defmodule Thalia.Trickplay.Queue do
 
   `config :thalia, :trickplay` takes `enabled: false` (nothing is queued or made) and
   `workers:` (default: half the cores, one to four), besides `Thalia.Trickplay`'s settings.
-  Startup's queueing runs while the app starts, so it holds the start up for as long as checking
-  which files have thumbnails takes.
   """
   use GenServer
 
@@ -58,22 +57,22 @@ defmodule Thalia.Trickplay.Queue do
   end
 
   @doc """
-  Queues the library's files that have no thumbnails, and haven't failed as they are now, if
-  the library has auto trickplay on. Returns how many were queued.
+  Queues the files of every library with auto trickplay on that have no thumbnails and haven't
+  failed as they are now: what the nightly window does as it opens. Returns how many were
+  queued.
   """
-  @spec queue_automatically(integer()) :: non_neg_integer()
-  def queue_automatically(library_id) do
-    with true <- enabled?(),
-         %Library{auto_trickplay: true} <- Repo.get(Library, library_id) do
-      failed = MapSet.new(current_failures(), & &1.file_id)
+  @spec queue_due() :: non_neg_integer()
+  def queue_due do
+    failed = MapSet.new(current_failures(), & &1.file_id)
 
-      ids =
-        for file <- unmade(library_id), not MapSet.member?(failed, file.id), do: file.id
+    ids =
+      from(l in Library, where: l.auto_trickplay, select: l.id)
+      |> Repo.all()
+      |> Enum.flat_map(&unmade/1)
+      |> Enum.map(& &1.id)
+      |> Enum.reject(&MapSet.member?(failed, &1))
 
-      GenServer.call(__MODULE__, {:queue, ids})
-    else
-      _ -> 0
-    end
+    GenServer.call(__MODULE__, {:queue, ids})
   end
 
   @doc "Drops the files waiting; those being made carry on. Returns how many were dropped."
@@ -182,38 +181,25 @@ defmodule Thalia.Trickplay.Queue do
   # queue: file ids waiting. pending: those waiting or being made, so none is queued twice.
   # running: task ref => %{file_id, pid, started_at, done, total}. batch_*: the files queued
   # since the queue last ran dry, and how many of them are finished (made, skipped or failed).
+  # window_opened: when the nightly window the files were last queued in opened, nil outside
+  # it, so each window queues them once.
   @impl true
   def init(:ok) do
-    state = %{
-      enabled: enabled?(),
-      workers: workers(),
-      queue: :queue.new(),
-      pending: MapSet.new(),
-      running: %{},
-      completed: 0,
-      batch_done: 0,
-      batch_total: 0
-    }
+    enabled = enabled?()
+    if enabled, do: send(self(), :window_check), else: Logger.info("Trickplay is turned off")
 
-    if state.enabled do
-      {_count, state} = queue(state, catch_up())
-      {:ok, state}
-    else
-      Logger.info("Trickplay is turned off")
-      {:ok, state}
-    end
-  end
-
-  # The files of auto trickplay libraries that came while the server was down. Run in init,
-  # not after it, so it's done before anything else (tests included) uses the database.
-  defp catch_up do
-    failed = MapSet.new(current_failures(), & &1.file_id)
-
-    from(l in Library, where: l.auto_trickplay, select: l.id)
-    |> Repo.all()
-    |> Enum.flat_map(&unmade/1)
-    |> Enum.map(& &1.id)
-    |> Enum.reject(&MapSet.member?(failed, &1))
+    {:ok,
+     %{
+       enabled: enabled,
+       workers: workers(),
+       queue: :queue.new(),
+       pending: MapSet.new(),
+       running: %{},
+       completed: 0,
+       batch_done: 0,
+       batch_total: 0,
+       window_opened: nil
+     }}
   end
 
   @impl true
@@ -223,23 +209,19 @@ defmodule Thalia.Trickplay.Queue do
   end
 
   def handle_call(:clear, _from, state) do
-    dropped = :queue.to_list(state.queue)
-
-    if dropped != [],
-      do: Logger.info("Dropped #{length(dropped)} file(s) from the trickplay queue")
-
-    {:reply, length(dropped),
-     %{
-       state
-       | queue: :queue.new(),
-         pending: MapSet.difference(state.pending, MapSet.new(dropped)),
-         batch_total: state.batch_total - length(dropped)
-     }}
+    {dropped, state} = drop_waiting(state)
+    if dropped > 0, do: Logger.info("Dropped #{dropped} file(s) from the trickplay queue")
+    {:reply, dropped, state}
   end
 
   def handle_call(:state, _from, state), do: {:reply, state, state}
 
   @impl true
+  def handle_info(:window_check, state) do
+    Process.send_after(self(), :window_check, :timer.minutes(1))
+    {:noreply, check_window(state, Thalia.NightlyWindow.opened_at())}
+  end
+
   def handle_info({:progress, pid, done, total}, state) do
     running =
       Map.new(state.running, fn
@@ -261,6 +243,34 @@ defmodule Thalia.Trickplay.Queue do
     message = Exception.format_exit(reason)
     Logger.error("Trickplay for file #{state.running[ref].file_id} crashed: #{message}")
     {:noreply, finish(state, ref, {:failed, message})}
+  end
+
+  defp check_window(%{window_opened: opened} = state, opened), do: state
+
+  defp check_window(state, nil) do
+    {dropped, state} = drop_waiting(state)
+    Logger.info("Trickplay window closed: dropped #{dropped} waiting file(s)")
+    %{state | window_opened: nil}
+  end
+
+  # Queued from a task, as queue_due/0 calls this server.
+  defp check_window(state, opened) do
+    Logger.info("Trickplay window open: queueing files without thumbnails")
+    Task.Supervisor.start_child(Thalia.ScanSupervisor, &queue_due/0)
+    %{state | window_opened: opened}
+  end
+
+  # Drops the files waiting; those being made carry on.
+  defp drop_waiting(state) do
+    dropped = :queue.to_list(state.queue)
+
+    {length(dropped),
+     %{
+       state
+       | queue: :queue.new(),
+         pending: MapSet.difference(state.pending, MapSet.new(dropped)),
+         batch_total: state.batch_total - length(dropped)
+     }}
   end
 
   defp queue(state, ids) do

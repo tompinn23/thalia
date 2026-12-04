@@ -17,8 +17,7 @@ defmodule Thalia.Server do
 
   @typedoc """
   The API's `SystemInfo`. `id` is stable for the life of the server's data;
-  `url` is the primary address sign-in goes through (nil when not set);
-  `endpoints` is every address it can be reached at, `url` first.
+  `url` is the OAuth issuer; `endpoints` is every address apps may try (`endpoints/0`).
   """
   @type system_info :: %{
           id: String.t(),
@@ -83,20 +82,32 @@ defmodule Thalia.Server do
   end
 
   @doc """
-  Who this server is, for anyone: a client checks it before signing in. `url` is the OAuth
-  issuer (`THALIA_ISSUER`), the only address tokens are valid for, so clients switch to it.
+  Who this server is, for anyone: apps ask it at each address they know to find which ones
+  reach this server (`id`) and which is fastest. `url` is the OAuth issuer (`THALIA_ISSUER`),
+  a name tokens carry: they're valid whichever address they're used at.
   """
   @spec system_info() :: system_info()
   def system_info do
-    url = OAuth.issuer()
-
     %{
       id: server_id(),
       name: Keyword.get(Application.get_env(:thalia, :server, []), :name, "calliope"),
       version: to_string(Application.spec(:thalia, :vsn)),
-      url: url,
-      endpoints: [url]
+      url: OAuth.issuer(),
+      endpoints: endpoints()
     }
+  end
+
+  @doc """
+  The addresses apps may reach the server at: the `server.endpoints` setting, or when an admin
+  hasn't set it, the issuer and this machine's interface addresses (`detected_addresses/1`
+  without the names), looked up each time so a new address shows at once.
+  """
+  @spec endpoints() :: [String.t()]
+  def endpoints do
+    case Keyword.get(Application.get_env(:thalia, :server, []), :endpoints, []) do
+      [] -> Enum.uniq([OAuth.issuer() | Enum.map(interface_addresses(), & &1.url)])
+      saved -> saved
+    end
   end
 
   # Made the first time it's asked for and kept in the data folder, so it lasts as long as the
@@ -119,14 +130,40 @@ defmodule Thalia.Server do
   end
 
   @doc ~S"""
-  This machine's IPv4 addresses with the server's port, as suggestions of where it can be
-  reached: `%{url: "http://192.168.1.20:4000", interface_name: "eth0"}`, by URL. Interfaces
+  Addresses the server might be reached at, as suggestions for `server.endpoints`:
+  `%{url: "http://192.168.1.20:4000", interface_name: "eth0"}`, by URL. Each of this machine's
+  IPv4 addresses with the server's port, and for one whose reverse DNS gives a qualified name,
+  that name too: `http://<name>:<port>`, and `https://<name>` for a TLS proxy in front (on a
+  Tailscale node MagicDNS names its address, and `tailscale serve` is such a proxy). Interfaces
   that are down, loopback and link-local (169.254.x.x) addresses are left out, and when the
-  server listens on one address (`LISTEN_ADDRESS`) only that one is. Whether a route works,
-  and any TLS or proxy in front, is up to whoever runs it.
+  server listens on one address (`LISTEN_ADDRESS`) only that one is. Whether a route works is
+  up to whoever runs it: apps try each.
   """
   @spec detected_addresses(Scope.t()) :: [%{url: String.t(), interface_name: String.t()}]
   def detected_addresses(%Scope{} = _scope) do
+    port = ThaliaWeb.Endpoint.config(:http)[:port]
+    addresses = interface_addresses()
+
+    names =
+      addresses
+      |> Task.async_stream(&{&1, dns_name(&1.ip)}, timeout: :infinity)
+      |> Enum.flat_map(fn
+        {:ok, {_address, nil}} ->
+          []
+
+        {:ok, {address, name}} ->
+          [
+            %{url: "http://#{name}:#{port}", interface_name: address.interface_name},
+            %{url: "https://#{name}", interface_name: address.interface_name}
+          ]
+      end)
+
+    (Enum.map(addresses, &Map.delete(&1, :ip)) ++ names)
+    |> Enum.uniq_by(& &1.url)
+    |> Enum.sort_by(&String.downcase(&1.url))
+  end
+
+  defp interface_addresses do
     http = ThaliaWeb.Endpoint.config(:http)
     listen = http[:ip]
     every_interface? = listen in [nil, {0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}]
@@ -145,9 +182,21 @@ defmodule Thalia.Server do
         {:addr, {a, b, _, _} = ip} <- opts,
         {a, b} != {169, 254},
         every_interface? or ip == listen do
-      %{url: "http://#{:inet.ntoa(ip)}:#{http[:port]}", interface_name: to_string(name)}
+      %{ip: ip, url: "http://#{:inet.ntoa(ip)}:#{http[:port]}", interface_name: to_string(name)}
     end
-    |> Enum.sort_by(&String.downcase(&1.url))
+  end
+
+  # The address's reverse DNS name when it's a qualified one (a bare host name isn't one other
+  # machines can look up); nil when there's none, or the resolver doesn't answer in time.
+  defp dns_name(ip) do
+    case :inet.gethostbyaddr(ip, 2_000) do
+      {:ok, {:hostent, name, _aliases, _type, _length, _addresses}} ->
+        name = to_string(name)
+        if String.contains?(name, "."), do: name
+
+      {:error, reason} when reason in [:nxdomain, :timeout] ->
+        nil
+    end
   end
 
   @doc """

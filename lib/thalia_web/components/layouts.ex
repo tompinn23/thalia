@@ -24,7 +24,8 @@ defmodule ThaliaWeb.Layouts do
     %{path: "/admin/playback", label: "Playback", icon: "hero-play-circle"},
     %{path: "/admin/users", label: "Users", icon: "hero-users"},
     %{path: "/admin/apps", label: "Apps", icon: "hero-squares-2x2"},
-    %{path: "/admin/security", label: "Security", icon: "hero-shield-check"}
+    %{path: "/admin/security", label: "Security", icon: "hero-shield-check"},
+    %{path: "/admin/logs", label: "Logs", icon: "hero-document-text"}
   ]
 
   @doc """
