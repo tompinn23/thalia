@@ -21,7 +21,7 @@ defmodule Thalia.Scanner.ItemSync do
   alias Thalia.Scanner.Organize
 
   # Parents are saved before their children, which need the parent's id.
-  @depth %{show: 0, movie: 0, season: 1, episode: 2}
+  @depth %{show: 0, movie: 0, audiobook: 0, season: 1, episode: 2}
 
   @typedoc "An `item_files` row: `{item_id, file_id}`."
   @type link :: {integer(), integer()}

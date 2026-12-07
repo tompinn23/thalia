@@ -120,7 +120,10 @@ defmodule Thalia.Segments.Queue do
   defp check_window(%{window_opened: opened} = state, opened), do: state
 
   defp check_window(state, opened) do
-    library_ids = Repo.all(from l in Library, order_by: l.id, select: l.id)
+    # Intros and credits are a video thing: audiobook libraries have neither.
+    library_ids =
+      Repo.all(from l in Library, where: l.type != :audiobooks, order_by: l.id, select: l.id)
+
     Logger.info("Segment detection window open: queueing #{length(library_ids)} libraries")
     run_next(%{state | queue: :queue.from_list(library_ids), window_opened: opened})
   end

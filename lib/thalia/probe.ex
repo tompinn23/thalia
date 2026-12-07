@@ -1,7 +1,7 @@
 defmodule Thalia.Probe do
   @moduledoc """
   What a media file contains, for `Thalia.Media.MediaFile`: its container, duration, bit rate,
-  `Thalia.Media.MediaStream`s and `Thalia.Media.Chapter`s.
+  `Thalia.Media.MediaStream`s, `Thalia.Media.Chapter`s and tags.
 
   `Thalia.Probe.NIF` returns FFmpeg's own values, run in a separate VM by `Thalia.Probe.Worker`;
   this decides what they mean. FFmpeg uses 0 or -99 for "not known" in many fields, and those
@@ -21,7 +21,8 @@ defmodule Thalia.Probe do
           duration_ms: non_neg_integer() | nil,
           bit_rate: pos_integer() | nil,
           streams: [MediaStream.t()],
-          chapters: [Chapter.t()]
+          chapters: [Chapter.t()],
+          tags: %{String.t() => String.t()}
         }
 
   # AV_PROFILE_UNKNOWN / AV_LEVEL_UNKNOWN in libavcodec/defs.h.
@@ -55,7 +56,8 @@ defmodule Thalia.Probe do
            duration_ms: format.duration && div(format.duration, 1000),
            bit_rate: positive(format.bit_rate),
            streams: Enum.map(streams, &stream/1),
-           chapters: Enum.map(chapters, &chapter/1)
+           chapters: Enum.map(chapters, &chapter/1),
+           tags: tags(Map.get(format, :metadata, %{}))
          }}
 
       {:error, {kind, message, log}} ->
@@ -184,6 +186,19 @@ defmodule Thalia.Probe do
 
   defp log_ffmpeg(_path, nil), do: :ok
   defp log_ffmpeg(path, log), do: Logger.debug(fn -> "FFmpeg on #{path}:\n#{log}" end, path: path)
+
+  # Tag names differ in case by format (Vorbis comments are often "ARTIST"): lower case here.
+  # Blank values are left out; a name repeated in other cases keeps its first value.
+  defp tags(metadata) do
+    metadata
+    |> Enum.sort()
+    |> Enum.reduce(%{}, fn {name, value}, acc ->
+      case String.trim(value) do
+        "" -> acc
+        value -> Map.put_new(acc, String.downcase(name), value)
+      end
+    end)
+  end
 
   defp chapter(%{time_base: {num, den}, start: start, end: stop, metadata: metadata}) do
     %Chapter{

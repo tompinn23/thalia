@@ -726,6 +726,28 @@ paths:
                 items: { $ref: "#/components/schemas/MediaFile" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /api/v1/items/{itemId}/book:
+    parameters:
+      - $ref: "#/components/parameters/itemId"
+    get:
+      tags: [items]
+      operationId: getBook
+      security: [{ bearer: ["library:read"] }]
+      summary: An audiobook's parts and chapters
+      description: |
+        An audiobook's files are its parts, played one after another, where a movie's are
+        versions of it. A position in the book (`watch.positionMs`, `PUT .../progress`) is on
+        the timeline that runs through the parts in this order. Play a part with
+        `GET /api/v1/files/{fileId}/stream` when the client plays `mimeType`, else with
+        `startPlayback` and its `fileId`. 404 for anything that isn't an audiobook.
+      responses:
+        "200":
+          description: The book
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Book" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/v1/items/{itemId}/images/{kind}:
     parameters:
       - $ref: "#/components/parameters/itemId"
@@ -2771,7 +2793,7 @@ components:
 
     LibraryType:
       type: string
-      enum: [movies, shows]
+      enum: [movies, shows, audiobooks]
       description: Decides how the organizer reads names, not which files are scanned.
 
     CreateLibrary:
@@ -3159,7 +3181,7 @@ components:
 
     ItemType:
       type: string
-      enum: [show, season, episode, movie]
+      enum: [show, season, episode, movie, audiobook]
 
     ImageKind:
       type: string
@@ -3244,9 +3266,11 @@ components:
 
     Item:
       type: object
-      description: A node of the library tree. Shows contain seasons, seasons contain episodes.
+      description: |
+        A node of the library tree. Shows contain seasons, seasons contain episodes. Movies and
+        audiobooks stand alone; an audiobook's files are its parts (see `getBook`).
       required: [id, libraryId, parentId, type, title, sortTitle, year, seasonNumber, episodeNumber,
-                 imdbId, tmdbId, tvdbId, addedAt, updatedAt, contentUpdatedAt, childCount, episodeCount, durationMs, images,
+                 imdbId, tmdbId, tvdbId, author, narrator, series, seriesPosition, addedAt, updatedAt, contentUpdatedAt, childCount, episodeCount, durationMs, images,
                  overview, genres, rating, airDate, network, contentRating, originalTitle, status, trailerUrl,
                  ratings, watch]
       properties:
@@ -3275,6 +3299,12 @@ components:
         imdbId: { type: [string, "null"], examples: [tt0436992] }
         tmdbId: { type: [string, "null"] }
         tvdbId: { type: [string, "null"] }
+        author: { type: [string, "null"], description: "Audiobooks only: who wrote it" }
+        narrator: { type: [string, "null"], description: "Audiobooks only: who reads it" }
+        series: { type: [string, "null"], description: "Audiobooks only: the series it's in" }
+        seriesPosition:
+          type: [number, "null"]
+          description: "Audiobooks only: its place in `series` (2 for book 2, 2.5 for a novella between)"
         addedAt:
           type: string
           format: date-time
@@ -3570,6 +3600,40 @@ components:
         chapters:
           type: array
           items: { $ref: "#/components/schemas/Chapter" }
+    Book:
+      type: object
+      description: An audiobook with its parts in playing order and chapters on its timeline.
+      required: [item, parts, chapters]
+      properties:
+        item: { $ref: "#/components/schemas/Item" }
+        parts:
+          type: array
+          items:
+            type: object
+            required: [index, fileId, title, startMs, durationMs, mimeType]
+            properties:
+              index: { type: integer, description: From 0, in playing order }
+              fileId: { type: integer, format: int64 }
+              title: { type: string, description: "Its title tag, else its file name" }
+              startMs: { type: integer, format: int64, description: Where it starts in the book }
+              durationMs: { type: integer, format: int64 }
+              mimeType:
+                type: [string, "null"]
+                description: |
+                  For `canPlayType`: what the file is as a plain download, e.g. `audio/mpeg` or
+                  `audio/mp4; codecs="mp4a.40.2"`; null when it has no such type (stream it)
+        chapters:
+          type: array
+          items:
+            type: object
+            required: [index, title, startMs, endMs, part]
+            properties:
+              index: { type: integer }
+              title: { type: string, description: "The file's chapter title, else its part's" }
+              startMs: { type: integer, format: int64, description: Where it starts in the book }
+              endMs: { type: integer, format: int64 }
+              part: { type: integer, description: The index of the part it's in }
+
     Chapter:
       type: object
       required: [index, title, startMs, endMs, image]

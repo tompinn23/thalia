@@ -1,7 +1,10 @@
 defmodule Thalia.Metadata.Images do
   @moduledoc """
   Item artwork, from `Thalia.Metadata.ItemMetadata.images`: the absolute path of an image
-  file beside the media (see `Thalia.Metadata.Local`), or a provider's URL. A URL's image is
+  file beside the media (see `Thalia.Metadata.Local`), a provider's URL, or the cover art inside
+  an audio file (`attached_picture/2`, see `Thalia.Metadata.Audiobook`). Cover art is taken out
+  of its file with ffmpeg the first time it's asked for, and kept like a URL's image, under a
+  name that changes when the file does. A URL's image is
   downloaded the first time it's asked for and kept under `<data_dir>/metadata-images`.
   Provider image URLs are content-addressed (a new image gets a new URL), so a file named
   after its URL never goes stale and needs no table.
@@ -13,6 +16,15 @@ defmodule Thalia.Metadata.Images do
   alias Thalia.Repo
 
   @extensions %{"image/jpeg" => ".jpg", "image/png" => ".png", "image/webp" => ".webp"}
+  @attached "attached-pic:"
+  @extract_timeout_ms 30_000
+
+  @doc """
+  The source for the picture in stream `stream_index` of the media file at `path`: an audio
+  file's cover art.
+  """
+  @spec attached_picture(String.t(), non_neg_integer()) :: String.t()
+  def attached_picture(path, stream_index), do: "#{@attached}#{stream_index}:#{path}"
 
   @doc """
   Where an item's artwork of `kind` ("poster", "backdrop", ...) comes from: a local file's
@@ -49,7 +61,7 @@ defmodule Thalia.Metadata.Images do
     if url?(source) do
       {:ok, hash(source)}
     else
-      case stat(source) do
+      case stat(local_path(source)) do
         {:ok, %File.Stat{type: :regular} = stat} ->
           {:ok, hash("#{source}|#{stat.size}|#{stat.mtime}")}
 
@@ -66,6 +78,7 @@ defmodule Thalia.Metadata.Images do
   @spec file(String.t()) :: {:ok, Path.t()} | {:error, String.t()}
   def file(source) do
     cond do
+      attached?(source) -> extracted(source)
       not url?(source) -> {:ok, source}
       path = kept(source) -> {:ok, path}
       true -> download(source)
@@ -73,6 +86,45 @@ defmodule Thalia.Metadata.Images do
   end
 
   defp url?(source), do: String.starts_with?(source, ["http://", "https://"])
+  defp attached?(source), do: String.starts_with?(source, @attached)
+
+  # The file a source's image is in, or comes out of.
+  defp local_path(@attached <> rest), do: rest |> String.split(":", parts: 2) |> List.last()
+  defp local_path(source), do: source
+
+  # The picture out of its media file as a JPEG, kept under its version.
+  defp extracted(@attached <> rest = source) do
+    [index, path] = String.split(rest, ":", parts: 2)
+
+    with {:ok, version} <- version(source) |> or_message("#{path} is gone") do
+      target = base("#{@attached}#{version}") <> ".jpg"
+
+      if File.regular?(target) do
+        {:ok, target}
+      else
+        File.mkdir_p!(Path.dirname(target))
+        partial = "#{target}.#{System.unique_integer([:positive])}.partial.jpg"
+
+        args =
+          ~w(-nostdin -v error -y -i) ++
+            [path] ++
+            ~w(-map 0:#{index} -frames:v 1 -c:v mjpeg -q:v 2 -f image2) ++ [partial]
+
+        case Thalia.FFmpeg.run(args, @extract_timeout_ms, nil, fn _line, acc -> acc end) do
+          {:ok, _} ->
+            File.rename!(partial, target)
+            {:ok, target}
+
+          {:error, message} ->
+            File.rm(partial)
+            {:error, "cover art of #{path}: #{message}"}
+        end
+      end
+    end
+  end
+
+  defp or_message({:error, :not_found}, message), do: {:error, message}
+  defp or_message(ok, _message), do: ok
 
   # A raw call, made from this process: the file may be on a slow network share, and the
   # VM's one file server would hold up every other file operation behind it.

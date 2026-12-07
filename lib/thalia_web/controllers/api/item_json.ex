@@ -49,6 +49,37 @@ defmodule ThaliaWeb.API.ItemJSON do
     })
   end
 
+  @doc """
+  A `Book`: an audiobook, its parts in playing order (where each starts on the book's
+  timeline) and its chapters on that timeline.
+  """
+  def book(%{book: book}) do
+    %{
+      item: data(book.item),
+      parts:
+        Enum.map(book.parts, fn part ->
+          %{
+            index: part.index,
+            fileId: part.file.id,
+            title: part.title,
+            startMs: part.start_ms,
+            durationMs: part.duration_ms,
+            mimeType: Thalia.Audiobooks.mime_type(part.file)
+          }
+        end),
+      chapters:
+        Enum.map(book.chapters, fn chapter ->
+          %{
+            index: chapter.index,
+            title: chapter.title,
+            startMs: chapter.start_ms,
+            endMs: chapter.end_ms,
+            part: chapter.part
+          }
+        end)
+    }
+  end
+
   # A `Person`; its headshot is at its position in `people` (getPersonImage)
   defp person(person) do
     %{
@@ -84,6 +115,10 @@ defmodule ThaliaWeb.API.ItemJSON do
       imdbId: item.imdb_id,
       tmdbId: item.tmdb_id,
       tvdbId: item.tvdb_id,
+      author: item.author,
+      narrator: item.narrator,
+      series: item.series,
+      seriesPosition: item.series_position,
       addedAt: datetime(item.added_at),
       updatedAt: datetime(item.updated_at),
       contentUpdatedAt: datetime(item.content_updated_at),

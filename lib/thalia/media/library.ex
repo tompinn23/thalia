@@ -3,7 +3,7 @@ defmodule Thalia.Media.Library do
   import Ecto.Changeset
 
   @moduledoc """
-  A library: a named set of folders holding either movies or TV shows.
+  A library: a named set of folders holding movies, TV shows or audiobooks.
 
   This is a plain struct, not yet an `Ecto.Schema`. When you build the backend
   you will probably turn it into a schema (`use Ecto.Schema`) with a `libraries`
@@ -11,7 +11,7 @@ defmodule Thalia.Media.Library do
   are what the templates use, so keep them (or update the templates).
   """
 
-  @type library_type :: :movies | :shows
+  @type library_type :: :movies | :shows | :audiobooks
 
   @typedoc "One folder a library is read from, as an absolute path on the server."
   @type root :: %{id: integer(), path: String.t()}
@@ -43,7 +43,7 @@ defmodule Thalia.Media.Library do
 
   schema "libraries" do
     field :name, :string
-    field :type, Ecto.Enum, values: [:movies, :shows]
+    field :type, Ecto.Enum, values: [:movies, :shows, :audiobooks]
     field :scan_interval_minutes, :integer
     field :auto_trickplay, :boolean, default: false
 

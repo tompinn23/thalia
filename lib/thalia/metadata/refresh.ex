@@ -11,6 +11,10 @@ defmodule Thalia.Metadata.Refresh do
       one that fails for an item is skipped for that item.
     * An item's saved metadata is only replaced when at least one provider answered.
 
+  Audiobook libraries don't ask the providers, which know nothing about books: each book's
+  metadata is read from its files and folder (`Thalia.Metadata.Audiobook`), as if by a
+  provider of its own, `"audiobook"`.
+
   Our folders are worked out from the files, since items don't store one:
   `root/Show (2005)/Season 01/x.mkv` gives the show folder `root/Show (2005)` and the
   season folder `root/Show (2005)/Season 01`; a movie's folder is its file's, unless that
@@ -35,6 +39,7 @@ defmodule Thalia.Metadata.Refresh do
           seasons: non_neg_integer(),
           episodes: non_neg_integer(),
           movies: non_neg_integer(),
+          audiobooks: non_neg_integer(),
           fresh: non_neg_integer(),
           failures: [String.t()]
         }
@@ -72,6 +77,14 @@ defmodule Thalia.Metadata.Refresh do
 
   defp refresh(library_id, stale?, progress) do
     library = Library |> Repo.get!(library_id) |> Repo.preload(:roots)
+
+    if library.type == :audiobooks,
+      do: refresh_audiobooks(library, stale?, progress),
+      else: refresh_chain(library, stale?, progress)
+  end
+
+  defp refresh_chain(library, stale?, progress) do
+    library_id = library.id
     {chain, load_failures} = load_chain(enabled_providers())
     # Only the providers that loaded: one that was down makes its items stale again later.
     asked = Enum.map(chain, & &1.key)
@@ -93,12 +106,15 @@ defmodule Thalia.Metadata.Refresh do
     {counts, failures} =
       stale
       |> Enum.with_index(1)
-      |> Enum.reduce({%{shows: 0, seasons: 0, episodes: 0, movies: 0}, load_failures}, fn
-        {row, done}, acc ->
-          refreshed = refresh_row(row, acc, chain, children, files, roots, asked)
-          progress.(done, total)
-          refreshed
-      end)
+      |> Enum.reduce(
+        {%{shows: 0, seasons: 0, episodes: 0, movies: 0, audiobooks: 0}, load_failures},
+        fn
+          {row, done}, acc ->
+            refreshed = refresh_row(row, acc, chain, children, files, roots, asked)
+            progress.(done, total)
+            refreshed
+        end
+      )
 
     result = Map.merge(counts, %{fresh: length(fresh), failures: kept_failures(failures)})
 
@@ -110,6 +126,79 @@ defmodule Thalia.Metadata.Refresh do
     )
 
     result
+  end
+
+  @audiobook_source "audiobook"
+
+  defp refresh_audiobooks(library, stale?, progress) do
+    asked = [@audiobook_source]
+    rows = rows(library.id)
+    stale_before = DateTime.add(DateTime.utc_now(), -@max_age_days, :day)
+    {stale, fresh} = Enum.split_with(rows, &stale?.(&1, asked, stale_before))
+    files = audiobook_files(library.id)
+    roots = Enum.map(library.roots, & &1.path)
+    # A folder with more than one book's parts in it is no book's own.
+    shared =
+      files |> Enum.flat_map(fn {_id, fs} -> fs |> Enum.map(&book_dir/1) |> Enum.uniq() end)
+
+    shared = shared |> Enum.frequencies() |> Map.filter(fn {_dir, n} -> n > 1 end)
+
+    total = length(stale)
+    progress.(0, total)
+
+    stale
+    |> Enum.with_index(1)
+    |> Enum.each(fn {row, done} ->
+      book_files = Map.get(files, row.id, [])
+
+      dir =
+        case book_files |> Enum.map(&book_dir/1) |> Enum.uniq() do
+          [dir] -> if Map.has_key?(shared, dir) or root?(roots, dir), do: nil, else: dir
+          _none_or_several -> nil
+        end
+
+      info = Thalia.Metadata.Audiobook.info(book_files, dir)
+      merged = %{info: info, sources: [@audiobook_source], answered: true}
+      save!(%{row.id => merged}, asked)
+      progress.(done, total)
+    end)
+
+    result = %{
+      shows: 0,
+      seasons: 0,
+      episodes: 0,
+      movies: 0,
+      audiobooks: total,
+      fresh: length(fresh),
+      failures: []
+    }
+
+    Logger.info(
+      "Metadata for library #{inspect(library.name)}: #{total} audiobooks read, " <>
+        "#{result.fresh} still fresh"
+    )
+
+    result
+  end
+
+  # The folder a part is in; a disc folder's parent.
+  defp book_dir(%{path: path}) do
+    dir = Path.dirname(path)
+    if Thalia.Audiobooks.disc_folder(Path.basename(dir)), do: Path.dirname(dir), else: dir
+  end
+
+  # Each book's files, with what reading their metadata needs.
+  defp audiobook_files(library_id) do
+    from(l in "item_files",
+      join: f in Thalia.Media.MediaFile,
+      on: f.id == l.file_id,
+      join: i in Item,
+      on: i.id == l.item_id,
+      where: i.library_id == ^library_id and i.type == :audiobook,
+      select: {l.item_id, f}
+    )
+    |> Repo.all()
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
   end
 
   defp enabled_providers do

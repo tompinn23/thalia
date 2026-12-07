@@ -68,6 +68,13 @@ defmodule ThaliaWeb.API.ItemController do
     end
   end
 
+  def book(conn, %{"itemId" => item_id}) do
+    with {:ok, id} <- Params.id(item_id),
+         %{} = book <- Media.get_book(conn.assigns.current_scope, id) || {:error, :not_found} do
+      render(conn, :book, book: book)
+    end
+  end
+
   def search(conn, %{"query" => query} = params) do
     with {:ok, page} <- Params.page(params) do
       render(conn, :index, page: Media.search(conn.assigns.current_scope, query, page))

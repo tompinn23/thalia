@@ -80,11 +80,16 @@ defmodule Thalia.Media.ItemQuery do
           fragment("(SELECT count(*) FROM items c WHERE c.parent_id = ?)", i.id)
         ),
       episode_count: episode_count(),
+      # A movie's files are versions of it; an audiobook's are its parts, one after another.
       duration_ms:
         dynamic(
           [item: i],
           fragment(
-            "(SELECT max(f.duration_ms) FROM item_files l JOIN media_files f ON f.id = l.file_id WHERE l.item_id = ?)",
+            """
+            (SELECT CASE ? WHEN 'audiobook' THEN sum(f.duration_ms) ELSE max(f.duration_ms) END
+             FROM item_files l JOIN media_files f ON f.id = l.file_id WHERE l.item_id = ?)
+            """,
+            i.type,
             i.id
           )
         ),

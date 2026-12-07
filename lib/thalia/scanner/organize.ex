@@ -1,6 +1,8 @@
 defmodule Thalia.Scanner.Organize do
   @moduledoc """
-  Builds a library's item tree (show/season/episode or movie) from its media files' paths.
+  Builds a library's item tree (show/season/episode or movie) from its media files' paths;
+  for an audiobook library, its books, from the files' paths and tags
+  (`Thalia.Scanner.Audiobooks`).
 
   Names are read with the library's naming templates first and the built-in
   `Thalia.Scanner.Names` patterns as a fallback. Files in extras folders and samples are
@@ -19,6 +21,7 @@ defmodule Thalia.Scanner.Organize do
   alias Thalia.Scanner.SortTitles
   alias Thalia.Scanner.Names
   alias Thalia.Scanner.ItemSync
+  alias Thalia.Scanner.Audiobooks
 
   @max_examples 50
 
@@ -34,11 +37,15 @@ defmodule Thalia.Scanner.Organize do
           episode_number: non_neg_integer() | nil,
           imdb_id: String.t() | nil,
           tmdb_id: String.t() | nil,
-          tvdb_id: String.t() | nil
+          tvdb_id: String.t() | nil,
+          author: String.t() | nil,
+          narrator: String.t() | nil,
+          series: String.t() | nil,
+          series_position: float() | nil
         }
 
-  @typedoc "A media file to place: its id and absolute path."
-  @type file :: %{id: integer(), path: String.t()}
+  @typedoc "A media file to place: its id, absolute path and tags (audiobooks read them)."
+  @type file :: %{optional(:tags) => map(), id: integer(), path: String.t()}
 
   @typedoc "What planning needs from a library."
   @type library :: %{type: Thalia.Media.Library.library_type(), roots: [%{path: String.t()}]}
@@ -93,7 +100,11 @@ defmodule Thalia.Scanner.Organize do
     episode_number: nil,
     imdb_id: nil,
     tmdb_id: nil,
-    tvdb_id: nil
+    tvdb_id: nil,
+    author: nil,
+    narrator: nil,
+    series: nil,
+    series_position: nil
   }
 
   @typedoc "A show or movie name, as `Names.parse_name/1` returns it."
@@ -124,7 +135,7 @@ defmodule Thalia.Scanner.Organize do
     files =
       from(f in MediaFile,
         where: f.library_id == ^library_id and is_nil(f.probe_error),
-        select: %{id: f.id, path: f.path},
+        select: %{id: f.id, path: f.path, tags: f.tags},
         order_by: f.path
       )
       |> Repo.all()
@@ -160,6 +171,34 @@ defmodule Thalia.Scanner.Organize do
 
   @doc "Plans the item tree for `files` of `library`. Pure: nothing is read or written."
   @spec plan(library(), [file()], templates()) :: plan()
+  def plan(%{type: :audiobooks} = library, files, _templates) do
+    {placed, outside} =
+      Enum.reduce(files, {[], []}, fn file, {placed, outside} ->
+        case relative_parts(library.roots, file.path) do
+          nil ->
+            {placed, [file | outside]}
+
+          parts ->
+            file = file |> Map.put_new(:tags, %{}) |> Map.put(:parts, parts)
+            {[file | placed], outside}
+        end
+      end)
+
+    plan =
+      Enum.reduce(Enum.reverse(outside), @empty_plan, fn file, plan ->
+        add_unmatched(plan, "#{file.path} (outside the library root)")
+      end)
+
+    Enum.reduce(Audiobooks.plan(placed), plan, fn {node, file_ids}, plan ->
+      %{
+        plan
+        | nodes: Map.put(plan.nodes, node.key, node),
+          links: Enum.map(file_ids, &{&1, node.key}) ++ plan.links,
+          by_fallback: plan.by_fallback + length(file_ids)
+      }
+    end)
+  end
+
   def plan(library, files, templates),
     do: Enum.reduce(files, @empty_plan, &plan_file(&2, &1, library, templates))
 
@@ -285,17 +324,18 @@ defmodule Thalia.Scanner.Organize do
         {:placed,
          [
            %{
-             key: key,
-             parent_key: nil,
-             type: :movie,
-             title: name.name,
-             sort_title: SortTitles.of(name.name),
-             year: name.year,
-             season_number: nil,
-             episode_number: nil,
-             imdb_id: name.ids["imdb"],
-             tmdb_id: name.ids["tmdb"],
-             tvdb_id: name.ids["tvdb"]
+             @blank_node
+             | key: key,
+               parent_key: nil,
+               type: :movie,
+               title: name.name,
+               sort_title: SortTitles.of(name.name),
+               year: name.year,
+               season_number: nil,
+               episode_number: nil,
+               imdb_id: name.ids["imdb"],
+               tmdb_id: name.ids["tmdb"],
+               tvdb_id: name.ids["tvdb"]
            }
          ], [{file_id, key}], templated}
     end

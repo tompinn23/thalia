@@ -113,6 +113,7 @@ defmodule ThaliaWeb.Router do
     get "/items/:itemId/children", ItemController, :children
     get "/items/:itemId/episodes", ItemController, :episodes
     get "/items/:itemId/files", ItemController, :files
+    get "/items/:itemId/book", ItemController, :book
     get "/items/:itemId/images/:kind", ImageController, :show
     get "/items/:itemId/people/:index/image", ImageController, :person
     put "/items/:itemId/progress", WatchController, :progress

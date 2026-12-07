@@ -70,6 +70,16 @@ defmodule Thalia.Media do
           offset: non_neg_integer()
         }
 
+  @typedoc """
+  An audiobook with its parts in playing order and its chapters on the book's timeline (see
+  `Thalia.Audiobooks`).
+  """
+  @type book :: %{
+          item: Item.t(),
+          parts: [Thalia.Audiobooks.part()],
+          chapters: [Thalia.Audiobooks.chapter()]
+        }
+
   @typedoc "Everything the movie and watch pages need."
   @type watch_info :: %{
           item: Item.t(),
@@ -302,13 +312,13 @@ defmodule Thalia.Media do
 
   ## Items
 
-  @doc "A movie or episode with its parents and files, or nil."
+  @doc "A movie, episode or audiobook with its parents and files, or nil."
   @spec get_watch_info(Scope.t(), integer()) :: watch_info() | nil
   def get_watch_info(%Scope{} = scope, item_id) do
     user_id = scope.user.id
 
     case get_item(item_id, user_id) do
-      %Item{type: type} = item when type in [:movie, :episode] ->
+      %Item{type: type} = item when type in [:movie, :episode, :audiobook] ->
         files =
           from(f in MediaFile,
             join: l in "item_files",
@@ -321,6 +331,19 @@ defmodule Thalia.Media do
         item |> entry(user_id) |> Map.put(:files, files)
 
       _none_or_container ->
+        nil
+    end
+  end
+
+  @doc "An audiobook with its parts and chapters (see `t:book/0`), or nil."
+  @spec get_book(Scope.t(), integer()) :: book() | nil
+  def get_book(%Scope{} = scope, item_id) do
+    case get_watch_info(scope, item_id) do
+      %{item: %Item{type: :audiobook} = item, files: files} ->
+        parts = Thalia.Audiobooks.parts(files)
+        %{item: item, parts: parts, chapters: Thalia.Audiobooks.chapters(parts)}
+
+      _none_or_video ->
         nil
     end
   end
@@ -578,7 +601,7 @@ defmodule Thalia.Media do
   end
 
   @doc """
-  A page of the movies and episodes the user played or started, most recently played first:
+  A page of the movies, episodes and audiobooks the user played or started, most recently played first:
   one entry per item, at its last play. Options as `search/3`.
   """
   @spec watch_history(Scope.t(), keyword()) :: item_page()
@@ -590,7 +613,10 @@ defmodule Thalia.Media do
       as: :history,
       on: w.item_id == i.id and w.user_id == ^user_id
     )
-    |> where([item: i, history: w], i.type in [:movie, :episode] and not is_nil(w.last_played_at))
+    |> where(
+      [item: i, history: w],
+      i.type in [:movie, :episode, :audiobook] and not is_nil(w.last_played_at)
+    )
     |> page(
       [desc: dynamic([history: w], w.last_played_at), asc: dynamic([item: i], i.id)],
       user_id,
@@ -719,6 +745,8 @@ defmodule Thalia.Media do
   @min_resume_ms 60_000
   # Past this share of the duration, an item counts as finished.
   @played_fraction 0.9
+  # An audiobook's last 10% can be hours: it's finished in its last minute (never before 90%).
+  @book_left_ms 60_000
 
   # One statement, so concurrent reports never upgrade a read lock to a write lock. A report
   # past the end of an item already finished and not restarted (played, at 0) isn't a new play.
@@ -736,7 +764,8 @@ defmodule Thalia.Media do
   @doc """
   Records where the player is. Players send this every 10-30 seconds while
   playing, and on pause and stop. Under a minute counts as not started; past
-  90% of the duration counts as finished (sets `played`, counts one play).
+  90% of the duration counts as finished (sets `played`, counts one play), or for an audiobook,
+  its last minute.
   An item whose duration isn't known is only finished by `set_watched/3`.
   Shows and seasons aren't played themselves (`{:error, :not_playable}`).
   Returns the item with its new watch state.
@@ -756,7 +785,7 @@ defmodule Thalia.Media do
       item ->
         finished? =
           item.duration_ms != nil and item.duration_ms > 0 and
-            position_ms >= item.duration_ms * @played_fraction
+            position_ms >= finished_at(item)
 
         resume_at = if finished? or position_ms < @min_resume_ms, do: 0, else: position_ms
         now = DateTime.utc_now(:second)
@@ -768,10 +797,15 @@ defmodule Thalia.Media do
     end
   end
 
+  defp finished_at(%Item{type: :audiobook, duration_ms: duration}),
+    do: max(duration - @book_left_ms, duration * @played_fraction)
+
+  defp finished_at(%Item{duration_ms: duration}), do: duration * @played_fraction
+
   ## Playback
 
   @doc """
-  Decides how to play a movie or episode on the requesting device: picks the
+  Decides how to play a movie, episode or audiobook part on the requesting device: picks the
   file and tracks, then the cheapest delivery (direct play, remux, or
   transcode). See `Thalia.Media.PlaybackRequest` and `Thalia.Media.Playback`.
   A remux or transcode starts an HLS session (`Thalia.Transcode`).
@@ -824,7 +858,8 @@ defmodule Thalia.Media do
     prefs = Preferences.get_playback(scope)
     decide = &Decider.decide(&1, request, prefs, Transcode.capabilities())
 
-    with %{files: files} <- get_watch_info(scope, item_id) || {:error, :not_found},
+    with %{item: item, files: files} <- get_watch_info(scope, item_id) || {:error, :not_found},
+         request = with_part(item, files, request),
          files = with_sidecars(files),
          {:ok, decision} <- decide.(files),
          {:ok, files, decision} <- with_complexity(scope, files, decision, request, decide),
@@ -857,6 +892,13 @@ defmodule Thalia.Media do
       end
     end
   end
+
+  # An audiobook's files are its parts, not versions to pick the cheapest of: without a file
+  # asked for, its first part plays. Players ask for each part in turn (see `get_book/2`).
+  defp with_part(%Item{type: :audiobook}, [_ | _] = files, %PlaybackRequest{file_id: nil} = r),
+    do: %{r | file_id: hd(Thalia.Audiobooks.order(files)).id}
+
+  defp with_part(_item, _files, request), do: request
 
   # The device burns text subtitles in from some complexity, which the chosen track hasn't been
   # measured for yet: it's measured (which can mean extracting the file's subtitles), and the

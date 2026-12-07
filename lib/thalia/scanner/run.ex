@@ -10,11 +10,13 @@ defmodule Thalia.Scanner.Run do
 
   import Ecto.Query
 
-  # 2: chapters
-  @probe_version 2
+  # 2: chapters, 3: tags
+  @probe_version 3
 
   @video_exts ~w(.mkv .mp4 .m4v .avi .mov .ts .webm)
-  @typedoc "A video file on disk"
+  # What audiobook libraries hold instead of videos.
+  @audio_exts ~w(.m4b .m4a .mp3 .aac .flac .ogg .oga .opus .wma .wav .aiff .mka)
+  @typedoc "A video (or, in an audiobook library, audio) file on disk"
   @type disk_file :: %{path: String.t(), size: integer(), mtime: DateTime.t()}
 
   # Probed files saved per insert.
@@ -28,7 +30,7 @@ defmodule Thalia.Scanner.Run do
   @spec run(Scan.t()) :: {:ok, Scan.t()}
   def run(%Scan{} = scan) do
     library = Repo.get!(Library, scan.library_id) |> Repo.preload(:roots)
-    {on_disk, subtitles, scan} = walk(library.roots, scan)
+    {on_disk, subtitles, scan} = walk(library.roots, media_exts(library.type), scan)
     known = known_files(library.id)
 
     {new, changed, unchanged, removed} = diff(on_disk, known)
@@ -76,11 +78,12 @@ defmodule Thalia.Scanner.Run do
   # The videos and subtitle files under the roots. Counts files_found (videos) as the walk
   # goes. The final count isn't broadcast here: run/1 broadcasts it straight after, with the
   # diff's counts.
-  @spec walk([LibraryRoot.t()], Scan.t()) :: {[disk_file()], [disk_file()], Scan.t()}
-  defp walk(roots, scan) do
+  @spec walk([LibraryRoot.t()], [String.t()], Scan.t()) ::
+          {[disk_file()], [disk_file()], Scan.t()}
+  defp walk(roots, exts, scan) do
     {files, {scan, _last_at}} =
       roots
-      |> Stream.flat_map(&walk_dir(&1.path))
+      |> Stream.flat_map(&walk_dir(&1.path, exts))
       |> Enum.map_reduce({scan, now_ms()}, fn
         {:video, _file} = found, {scan, last_at} ->
           scan = %{scan | files_found: scan.files_found + 1}
@@ -114,7 +117,7 @@ defmodule Thalia.Scanner.Run do
   # file server, which does each operation itself: on a slow network share, every other
   # file operation in the app (code reloading, static files, images) queued behind the walk
   # and the pages froze.
-  defp walk_dir(directory) do
+  defp walk_dir(directory, exts) do
     directory
     |> list_dir!()
     |> Stream.flat_map(fn name ->
@@ -123,13 +126,13 @@ defmodule Thalia.Scanner.Run do
 
       case stat.type do
         :directory ->
-          walk_dir(path)
+          walk_dir(path, exts)
 
         :regular ->
           file = %{path: path, size: stat.size, mtime: DateTime.from_unix!(stat.mtime)}
 
           cond do
-            video?(name) -> [{:video, file}]
+            media?(name, exts) -> [{:video, file}]
             Sidecars.subtitle?(name) -> [{:subtitle, file}]
             true -> []
           end
@@ -238,7 +241,10 @@ defmodule Thalia.Scanner.Run do
       known.probe_version == @probe_version
   end
 
-  defp video?(name), do: String.downcase(Path.extname(name)) in @video_exts
+  defp media?(name, exts), do: String.downcase(Path.extname(name)) in exts
+
+  defp media_exts(:audiobooks), do: @audio_exts
+  defp media_exts(_movies_or_shows), do: @video_exts
 
   defp broadcast(scan), do: tap(scan, &Libraries.broadcast_scan/1)
 
@@ -261,7 +267,8 @@ defmodule Thalia.Scanner.Run do
         duration_ms: result.duration_ms,
         bit_rate: result.bit_rate,
         streams: result.streams,
-        chapters: result.chapters
+        chapters: result.chapters,
+        tags: result.tags
     }
   end
 
@@ -281,6 +288,7 @@ defmodule Thalia.Scanner.Run do
       bit_rate: nil,
       streams: [],
       chapters: [],
+      tags: %{},
       probe_error: nil,
       probe_version: @probe_version,
       probed_at: now,

@@ -65,7 +65,7 @@ defmodule Thalia.Libraries do
 
   @doc """
   Adds a library (the API's `CreateLibrary`). `attrs` has `"name"`, `"type"`
-  ("movies" or "shows"), `"roots"` (absolute paths that don't overlap another
+  ("movies", "shows" or "audiobooks"), `"roots"` (absolute paths that don't overlap another
   library), and optionally `"naming"`, `"scan_interval_minutes"` (5..525600,
   or nil) and `"auto_trickplay"`.
   """
