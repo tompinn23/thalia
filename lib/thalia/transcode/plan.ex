@@ -287,7 +287,8 @@ defmodule Thalia.Transcode.Plan do
     device = HwDevice.for_encoder(encoder.kind)
     profile = String.downcase(source.profile || "")
 
-    if (device && Capabilities.can_decode?(capabilities, device, source.codec, source_depth)) and
+    if device != nil and
+         Capabilities.can_decode?(capabilities, device, source.codec, source_depth) and
          not String.contains?(profile, ["4:2:2", "4:4:4", "rext"]),
        do: device
   end
