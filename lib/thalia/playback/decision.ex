@@ -36,6 +36,17 @@ defmodule Thalia.Playback.Decision do
         }
 
   @enforce_keys [:method, :file_id]
+  defstruct [
+    :method,
+    :file_id,
+    container: nil,
+    video: nil,
+    audio: nil,
+    subtitle: nil,
+    max_bitrate: nil,
+    reasons: []
+  ]
+
   @doc """
   One line for the log: the method, container, each track and what happens to it, and the
   bitrate limit. `Thalia.Media.start_playback/3` logs the reasons beside it.
@@ -62,15 +73,4 @@ defmodule Thalia.Playback.Decision do
 
   defp subtitle(%Subtitle{} = s),
     do: "#{s.stream_index} #{s.delivery}#{s.codec && " as #{s.codec}"}"
-
-  defstruct [
-    :method,
-    :file_id,
-    container: nil,
-    video: nil,
-    audio: nil,
-    subtitle: nil,
-    max_bitrate: nil,
-    reasons: []
-  ]
 end
