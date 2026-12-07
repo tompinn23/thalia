@@ -556,6 +556,30 @@ defmodule ThaliaWeb.OAuth.FlowTest do
       conn = get(conn, ~p"/oauth/device?user_code=BCDF-GHJK")
       assert redirected_to(conn) == "/connect?user_code=BCDF-GHJK"
     end
+
+    test "/link is the same, with the code in the path or the query" do
+      for path <- ["/link/BCDF-GHJK", "/link?user_code=BCDF-GHJK"] do
+        assert redirected_to(get(build_conn(), path)) == "/connect?user_code=BCDF-GHJK"
+      end
+
+      assert redirected_to(get(build_conn(), ~p"/link")) == "/connect"
+      assert redirected_to(get(build_conn(), "/link?user_code=")) == "/connect"
+    end
+
+    test "a scanned /link code survives signing in and fills in /connect" do
+      conn = get(build_conn(), ~p"/link/BCDF-GHJK")
+      conn = get(recycle(conn), redirected_to(conn))
+      assert redirected_to(conn) == ~p"/users/log-in"
+      assert get_session(conn, :user_return_to) == "/connect?user_code=BCDF-GHJK"
+
+      html =
+        build_conn()
+        |> log_in_user(user_fixture())
+        |> get("/connect?user_code=BCDF-GHJK")
+        |> html_response(200)
+
+      assert html =~ ~s(value="BCDF-GHJK")
+    end
   end
 
   describe "bearer tokens" do

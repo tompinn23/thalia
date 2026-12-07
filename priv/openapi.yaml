@@ -1849,6 +1849,34 @@ paths:
         "302":
           description: To `/connect`
 
+  /link:
+    get:
+      tags: [oauth]
+      operationId: linkPage
+      security: []
+      summary: A shorter `/oauth/device`
+      description: |
+        The same as `/oauth/device`, at an address easier to type off a TV or fit in a QR code.
+      parameters:
+        - { name: user_code, in: query, schema: { type: string } }
+      responses:
+        "302":
+          description: To `/connect`
+
+  /link/{userCode}:
+    get:
+      tags: [oauth]
+      operationId: linkPageWithCode
+      security: []
+      summary: "`/link` with the code in the path"
+      description: |
+        For QR codes: sends the browser to `/connect` with the code filled in.
+      parameters:
+        - { name: userCode, in: path, required: true, schema: { type: string } }
+      responses:
+        "302":
+          description: To `/connect?user_code=`
+
   /api/v1/users/{userId}:
     parameters:
       - { name: userId, in: path, required: true, schema: { type: integer, format: int64 } }

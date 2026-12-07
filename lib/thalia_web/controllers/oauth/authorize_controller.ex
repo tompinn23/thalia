@@ -1,6 +1,6 @@
 defmodule ThaliaWeb.OAuth.AuthorizeController do
   @moduledoc """
-  The browser half of OAuth: `/oauth/authorize` and `/oauth/device`.
+  The browser half of OAuth: `/oauth/authorize` and `/oauth/device` (also at `/link`).
 
   These go through the `:browser` pipeline, for the session cookie, but not
   `:require_authenticated_user`: `/oauth/authorize` decides itself what to do
@@ -135,8 +135,12 @@ defmodule ThaliaWeb.OAuth.AuthorizeController do
     redirect(conn, external: URI.to_string(%{uri | query: URI.encode_query(query)}))
   end
 
-  @doc "`/oauth/device`, the `verification_uri`: on to `/connect`, keeping the code."
-  def device(conn, %{"user_code" => user_code}) when is_binary(user_code),
+  @doc """
+  `/oauth/device`, the `verification_uri`, and its shorter aliases `/link` and
+  `/link/:user_code`: on to `/connect`, keeping the code (from the path or
+  `?user_code=`) so a scanned QR code arrives with it filled in.
+  """
+  def device(conn, %{"user_code" => user_code}) when is_binary(user_code) and user_code != "",
     do: redirect(conn, to: ~p"/connect?#{[user_code: user_code]}")
 
   def device(conn, _params), do: redirect(conn, to: ~p"/connect")

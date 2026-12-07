@@ -202,6 +202,16 @@ defmodule ThaliaWeb.Router do
     get "/device", AuthorizeController, :device
   end
 
+  # /link: a shorter /oauth/device, to type off a TV or put in a QR code
+  # (/link/BCDF-GHJK or /link?user_code=BCDF-GHJK fill the code in). Just a
+  # redirect, so :browser alone; /connect asks the user to sign in.
+  scope "/", ThaliaWeb.OAuth do
+    pipe_through :browser
+
+    get "/link", AuthorizeController, :device
+    get "/link/:user_code", AuthorizeController, :device
+  end
+
   scope "/oauth", ThaliaWeb.OAuth do
     pipe_through :bearer
 

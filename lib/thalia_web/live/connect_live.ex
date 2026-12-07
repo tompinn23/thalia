@@ -4,7 +4,8 @@ defmodule ThaliaWeb.ConnectLive do
   asking for what, then allow or deny. Seeing who's asking before granting
   anything stops someone being tricked into typing an attacker's code.
 
-  A TV's QR code can link to `/connect?user_code=BCDF-GHJK` to fill it in.
+  A TV's QR code can link to `/connect?user_code=BCDF-GHJK`, `/link/BCDF-GHJK` or
+  `/link?user_code=BCDF-GHJK` to fill it in.
   """
   use ThaliaWeb, :live_view
 
