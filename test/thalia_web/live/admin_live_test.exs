@@ -90,6 +90,33 @@ defmodule ThaliaWeb.AdminLiveTest do
     end
 
     @tag :tmp_dir
+    test "adding an audiobook library: no naming templates or trickplay", %{
+      conn: conn,
+      tmp_dir: tmp_dir
+    } do
+      Thalia.Libraries.subscribe_scans()
+      {:ok, view, _html} = live(conn, ~p"/admin")
+      view |> element("#add-library") |> render_click()
+
+      view
+      |> form("#add-library-form", library: %{type: "audiobooks"})
+      |> render_change()
+
+      refute has_element?(view, "#add-library-form input[name='library[with_naming]']")
+      refute has_element?(view, "#add-library-form input[name='library[auto_trickplay]']")
+
+      view
+      |> form("#add-library-form", library: %{name: "Books", type: "audiobooks", roots: tmp_dir})
+      |> render_submit()
+
+      [library] = Thalia.Repo.all(Thalia.Media.Library)
+      assert library.type == :audiobooks
+      assert has_element?(view, "#library-#{library.id}")
+      library_id = library.id
+      assert_receive {:scan, %{library_id: ^library_id, status: :completed}}, 5_000
+    end
+
+    @tag :tmp_dir
     test "refreshing a library's metadata says how it went", %{conn: conn, tmp_dir: tmp_dir} do
       scope = Thalia.Accounts.Scope.for_user(admin_fixture())
 

@@ -126,7 +126,7 @@ defmodule ThaliaWeb.Layouts do
               <.nav_link
                 :for={library <- @nav.libraries}
                 path={"/libraries/#{library.id}"}
-                icon={if library.type == :shows, do: "hero-tv", else: "hero-film"}
+                icon={library_icon(library.type)}
                 label={library.name}
                 current={@nav.path}
               />
@@ -277,4 +277,8 @@ defmodule ThaliaWeb.Layouts do
     </div>
     """
   end
+
+  defp library_icon(:shows), do: "hero-tv"
+  defp library_icon(:audiobooks), do: "hero-book-open"
+  defp library_icon(_movies), do: "hero-film"
 end

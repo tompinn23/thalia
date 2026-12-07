@@ -245,6 +245,8 @@ defmodule ThaliaWeb.Router do
       live "/shows/:id", ShowLive, :show
       live "/play/:id", PlayLive, :show
       live "/watch/:id", WatchLive, :show
+      live "/books/:id", BookLive, :show
+      live "/listen/:id", ListenLive, :show
 
       live "/collections", ListLive.Index, :collection
       live "/collections/:id", ListLive.Show, :collection

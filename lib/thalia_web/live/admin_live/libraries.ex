@@ -46,7 +46,7 @@ defmodule ThaliaWeb.AdminLive.Libraries do
                 field={@add_form[:type]}
                 type="select"
                 label="Type"
-                options={[{"TV shows", "shows"}, {"Movies", "movies"}]}
+                options={[{"TV shows", "shows"}, {"Movies", "movies"}, {"Audiobooks", "audiobooks"}]}
               />
             </div>
 
@@ -66,13 +66,25 @@ defmodule ThaliaWeb.AdminLive.Libraries do
               options={scan_interval_options()}
             />
             <.input
+              :if={@add_form[:type].value != "audiobooks"}
               field={@add_form[:auto_trickplay]}
               type="checkbox"
               label="Trickplay for new titles"
             /> <.input field={@add_form[:scan_now]} type="checkbox" label="Scan it straight away" />
-            <.input field={@add_form[:with_naming]} type="checkbox" label="Custom naming templates" />
+            <.input
+              :if={@add_form[:type].value != "audiobooks"}
+              field={@add_form[:with_naming]}
+              type="checkbox"
+              label="Custom naming templates"
+            />
+            <.meta :if={@add_form[:type].value == "audiobooks"} class="mb-4 text-xs">
+              Books are read from their tags and from Author/Series/Book folders.
+            </.meta>
             <.naming_inputs
-              :if={@add_form[:with_naming].value in [true, "true"]}
+              :if={
+                @add_form[:with_naming].value in [true, "true"] and
+                  @add_form[:type].value != "audiobooks"
+              }
               form={@add_form}
               type={@add_form[:type].value}
               fields={@naming_fields}
@@ -209,14 +221,7 @@ defmodule ThaliaWeb.AdminLive.Libraries do
 
           <div class="mt-4 flex flex-wrap gap-4 text-sm">
             <button
-              :for={
-                {panel, label} <- [
-                  folders: "Folders",
-                  automation: "Automation",
-                  naming: "Naming",
-                  history: "Scan history"
-                ]
-              }
+              :for={{panel, label} <- panels(library)}
               type="button"
               phx-click="toggle_panel"
               phx-value-id={library.id}
@@ -231,6 +236,7 @@ defmodule ThaliaWeb.AdminLive.Libraries do
             </button>
 
             <button
+              :if={library.type != :audiobooks}
               type="button"
               phx-click="queue_trickplay"
               phx-value-id={library.id}
@@ -418,9 +424,11 @@ defmodule ThaliaWeb.AdminLive.Libraries do
 
   def handle_info({:metadata_refresh, library_id, {:done, result}}, socket) do
     counts =
-      if library_type(socket, library_id) == :shows,
-        do: "#{result.shows} shows, #{result.seasons} seasons, #{result.episodes} episodes",
-        else: "#{result.movies} movies"
+      case library_type(socket, library_id) do
+        :shows -> "#{result.shows} shows, #{result.seasons} seasons, #{result.episodes} episodes"
+        :audiobooks -> "#{result.audiobooks} audiobooks"
+        _movies -> "#{result.movies} movies"
+      end
 
     failures =
       case result.failures do
@@ -453,6 +461,13 @@ defmodule ThaliaWeb.AdminLive.Libraries do
       entry -> entry.library.name
     end
   end
+
+  # Audiobooks are named by their tags and folders: no naming templates.
+  defp panels(%{type: :audiobooks}),
+    do: [folders: "Folders", automation: "Automation", history: "Scan history"]
+
+  defp panels(_library),
+    do: [folders: "Folders", automation: "Automation", naming: "Naming", history: "Scan history"]
 
   defp library_type(socket, library_id) do
     case library_entry(socket, library_id) do
@@ -492,7 +507,12 @@ defmodule ThaliaWeb.AdminLive.Libraries do
       |> Map.update("roots", [], fn roots ->
         roots |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
       end)
-      |> Map.put("naming", if(params["with_naming"] == "true", do: naming(params)))
+      |> Map.put(
+        "naming",
+        if(params["with_naming"] == "true" and params["type"] != "audiobooks",
+          do: naming(params)
+        )
+      )
 
     with {:ok, library} <- Libraries.create_library(scope, attrs),
          {:ok, _scan} <- maybe_scan(scope, library, params["scan_now"] == "true") do

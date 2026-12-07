@@ -170,7 +170,7 @@ defmodule ThaliaWeb.MediaComponents do
 
   ## Cards
 
-  @doc "A poster with its title: a movie, show or season."
+  @doc "A poster with its title: a movie, show or season; an audiobook's square cover."
   attr :item, Item, required: true
   attr :id, :string, default: nil
 
@@ -184,12 +184,15 @@ defmodule ThaliaWeb.MediaComponents do
 
     ~H"""
     <article id={@id} class="group w-40" title={@item.overview || @item.title}>
-      <div class="relative aspect-[2/3] overflow-hidden bg-surface-2 ring-accent/0 transition group-hover:ring-2 group-hover:ring-accent/70">
+      <div class={[
+        "relative overflow-hidden bg-surface-2 ring-accent/0 transition group-hover:ring-2 group-hover:ring-accent/70",
+        if(@item.type == :audiobook, do: "aspect-square", else: "aspect-[2/3]")
+      ]}>
         <.artwork item={@item} kind={:poster} width={@width} class="size-full" />
         <span
           :if={@item.watch && @item.watch.played}
           class="absolute top-1.5 right-1.5 grid size-6 place-items-center rounded-full bg-accent text-accent-ink"
-          title="Watched"
+          title={if @item.type == :audiobook, do: "Finished", else: "Watched"}
         >
           <.icon name="hero-check-micro" class="size-4" />
         </span>
@@ -205,7 +208,10 @@ defmodule ThaliaWeb.MediaComponents do
     """
   end
 
-  @doc "A movie or episode to resume, or the next episode of a show being watched."
+  @doc """
+  A movie, episode or audiobook to resume, or the next episode of a show being watched. A
+  book's square cover sits on a blurred copy of itself.
+  """
   attr :entry, :map, required: true, doc: "a Thalia.Media.watch_entry"
 
   def continue_card(assigns) do
@@ -221,6 +227,7 @@ defmodule ThaliaWeb.MediaComponents do
 
     detail =
       cond do
+        item.type == :audiobook -> item.author || ""
         not episode? -> if(item.year, do: to_string(item.year), else: "")
         episode_label(item) == "" -> item.title
         true -> "#{episode_label(item)} · #{item.title}"
@@ -235,13 +242,30 @@ defmodule ThaliaWeb.MediaComponents do
         art_kind: art_kind,
         width: @continue_width,
         progress: progress(item),
-        href: item_path(show || item) || "/watch/#{item.id}"
+        href: item_path(show || item) || "/watch/#{item.id}",
+        play: play_path(item) || "/watch/#{item.id}",
+        book?: item.type == :audiobook and :poster in item.images
       )
 
     ~H"""
     <article class="group w-[300px]">
       <div class="relative aspect-video overflow-hidden bg-surface-2 transition group-hover:ring-2 group-hover:ring-accent/70">
-        <.artwork item={@art_item} kind={@art_kind} width={@width} class="size-full" />
+        <%= if @book? do %>
+          <.artwork
+            item={@item}
+            kind={:poster}
+            width={160}
+            class="absolute inset-0 size-full scale-110 opacity-60 blur-xl"
+          />
+          <.artwork
+            item={@item}
+            kind={:poster}
+            width={@width}
+            class="relative mx-auto h-full w-auto aspect-square shadow-2xl shadow-black/60"
+          />
+        <% else %>
+          <.artwork item={@art_item} kind={@art_kind} width={@width} class="size-full" />
+        <% end %>
         <.progress_bar :if={@progress} value={@progress} class="absolute inset-x-0 bottom-0" />
         <span
           :if={!@progress}
@@ -249,7 +273,7 @@ defmodule ThaliaWeb.MediaComponents do
         >
           Next up
         </span>
-        <.play_link navigate={"/watch/#{@item.id}"} label={"Play #{@title}"} />
+        <.play_link navigate={@play} label={"Play #{@title}"} />
       </div>
       <h3 class="mt-2 truncate text-sm font-semibold">
         <.link navigate={@href} class="hover:text-accent">{@title}</.link>
@@ -328,9 +352,20 @@ defmodule ThaliaWeb.MediaComponents do
   attr :entries, :list, required: true
 
   def continue_row(assigns) do
+    books = Enum.count(assigns.entries, &(&1.item.type == :audiobook))
+
+    title =
+      cond do
+        books == 0 -> "Continue watching"
+        books == length(assigns.entries) -> "Continue listening"
+        true -> "Pick up where you left off"
+      end
+
+    assigns = assign(assigns, :title, title)
+
     ~H"""
     <section id="continue-watching" class="mt-8">
-      <h2 class="px-[clamp(16px,4vw,48px)] font-display text-lg">Continue watching</h2>
+      <h2 class="px-[clamp(16px,4vw,48px)] font-display text-lg">{@title}</h2>
       <ul class="scroller mt-2 flex gap-4 overflow-x-auto px-[clamp(16px,4vw,48px)] pt-1 pb-3">
         <li :for={entry <- @entries} class="shrink-0"><.continue_card entry={entry} /></li>
       </ul>

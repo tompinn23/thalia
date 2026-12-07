@@ -28,10 +28,12 @@ defmodule ThaliaWeb.MediaHelpers do
   def item_path(%Item{type: :season, parent_id: nil}), do: nil
   def item_path(%Item{type: :season, id: id, parent_id: show}), do: "/shows/#{show}?season=#{id}"
   def item_path(%Item{type: :episode, id: id}), do: "/watch/#{id}"
+  def item_path(%Item{type: :audiobook, id: id}), do: "/books/#{id}"
 
   @doc "What a card's play button plays: the item itself, or a show's next episode."
   def play_path(%Item{type: type, id: id}) when type in [:movie, :episode], do: "/watch/#{id}"
   def play_path(%Item{type: :show, id: id}), do: "/play/#{id}"
+  def play_path(%Item{type: :audiobook, id: id}), do: "/listen/#{id}"
   def play_path(%Item{}), do: nil
 
   @doc """
@@ -90,7 +92,7 @@ defmodule ThaliaWeb.MediaHelpers do
 
   def display_path(path) when is_binary(path), do: path
 
-  @doc ~S'"2019 · 1h 52m" for a movie, "3 seasons · 24 episodes" for a show.'
+  @doc ~S'"2019 · 1h 52m" for a movie, "3 seasons · 24 episodes" for a show, "Ann Author · 9h 12m" for a book.'
   def item_subtitle(%Item{} = item) do
     parts =
       case item.type do
@@ -106,6 +108,9 @@ defmodule ThaliaWeb.MediaHelpers do
             item.duration_ms && format_duration(item.duration_ms)
           ]
 
+        :audiobook ->
+          [item.author, item.duration_ms && format_duration(item.duration_ms)]
+
         _ ->
           [item.year && to_string(item.year)]
       end
@@ -118,6 +123,23 @@ defmodule ThaliaWeb.MediaHelpers do
     minutes = round(ms / 60_000)
     hours = div(minutes, 60)
     if hours > 0, do: "#{hours}h #{rem(minutes, 60)}m", else: "#{minutes}m"
+  end
+
+  @doc ~S'"Book 2 of The Expanse", "The Expanse" without a position; nil outside a series.'
+  def series_label(%Item{series: nil}), do: nil
+  def series_label(%Item{series: series, series_position: nil}), do: series
+
+  def series_label(%Item{series: series, series_position: position}) do
+    number = if position == trunc(position), do: trunc(position), else: position
+    "Book #{number} of #{series}"
+  end
+
+  @doc ~S'"1:02:03" or "2:03": a clock time for a position in ms.'
+  def format_clock(ms) when is_integer(ms) do
+    seconds = div(ms, 1000)
+    {h, m, s} = {div(seconds, 3600), rem(div(seconds, 60), 60), rem(seconds, 60)}
+    pad = &String.pad_leading(Integer.to_string(&1), 2, "0")
+    if h > 0, do: "#{h}:#{pad.(m)}:#{pad.(s)}", else: "#{m}:#{pad.(s)}"
   end
 
   @doc "0.0..1.0 through a movie or episode, or nil when not part-way."

@@ -36,8 +36,11 @@ defmodule ThaliaWeb.ItemActions do
     noun = noun && " " <> noun
     played? = item.watch && item.watch.played
 
+    {done, undone} =
+      if item.type == :audiobook, do: {"finished", "unfinished"}, else: {"watched", "unwatched"}
+
     watched = %{
-      label: if(played?, do: "Mark#{noun} as unwatched", else: "Mark#{noun} as watched"),
+      label: if(played?, do: "Mark#{noun} as #{undone}", else: "Mark#{noun} as #{done}"),
       event: "set_watched",
       value: %{id: item.id, watched: !played?}
     }
@@ -66,8 +69,13 @@ defmodule ThaliaWeb.ItemActions do
   defp handle_event("set_watched", %{"id" => id, "watched" => watched}, socket) do
     result = Media.set_watched(socket.assigns.current_scope, id, watched)
 
-    {:halt,
-     report(socket, result, if(watched, do: "Marked as watched.", else: "Marked as unwatched."))}
+    {done, undone} =
+      case result do
+        {:ok, %Item{type: :audiobook}} -> {"Marked as finished.", "Marked as unfinished."}
+        _ -> {"Marked as watched.", "Marked as unwatched."}
+      end
+
+    {:halt, report(socket, result, if(watched, do: done, else: undone))}
   end
 
   defp handle_event("add_to_playlist", %{"id" => id, "list" => list_id}, socket) do
