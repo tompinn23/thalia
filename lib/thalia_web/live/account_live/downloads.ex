@@ -1,10 +1,7 @@
 defmodule ThaliaWeb.AccountLive.Downloads do
   @moduledoc """
-  Your downloads: being made, ready to save, or failed.
-
-  Downloads being made change every few seconds. When you implement
-  `Thalia.Downloads`, broadcast those changes over PubSub and subscribe here
-  in `mount/3` (when `connected?/1`), updating with `stream_insert/3`.
+  Your downloads: being made, ready to save, or failed. Updated live as they're made
+  (`Thalia.Downloads.subscribe/1`).
   """
   use ThaliaWeb, :live_view
 
@@ -17,7 +14,7 @@ defmodule ThaliaWeb.AccountLive.Downloads do
       <.page_header title="Account" />
       <.admin_section id="downloads" title="Downloads">
         <.empty :if={@empty?} id="no-downloads">
-          Nothing downloaded. Use a movie's or episode's ⋯ menu to make one.
+          Nothing downloaded. Use a movie's, episode's or audiobook's ⋯ menu to make one.
         </.empty>
         <ul
           id="download-list"
@@ -34,7 +31,9 @@ defmodule ThaliaWeb.AccountLive.Downloads do
                 {if d.show_title, do: "#{d.show_title} · #{d.title}", else: d.title}
               </p>
               <.meta>
-                {d.profile}{if d.size_bytes, do: " · #{file_size(d.size_bytes)}"} · {ago(d.created_at)}
+                {size_label(d)}{if d.size_bytes, do: " · #{file_size(d.size_bytes)}"} · {ago(
+                  d.created_at
+                )}
               </.meta>
               <div :if={d.status in [:queued, :running]} class="mt-2 flex items-center gap-3">
                 <.progress_bar value={if d.status == :running, do: d.progress} class="max-w-xs" />
@@ -61,7 +60,9 @@ defmodule ThaliaWeb.AccountLive.Downloads do
 
   @impl true
   def mount(_params, _session, socket) do
-    downloads = Downloads.list_downloads(socket.assigns.current_scope)
+    scope = socket.assigns.current_scope
+    if connected?(socket), do: Downloads.subscribe(scope)
+    downloads = Downloads.list_downloads(scope)
 
     {:ok,
      socket
@@ -75,5 +76,23 @@ defmodule ThaliaWeb.AccountLive.Downloads do
       :ok -> {:noreply, stream_delete_by_dom_id(socket, :downloads, "downloads-#{id}")}
       {:error, reason} -> {:noreply, put_flash(socket, :error, error_message(reason))}
     end
+  end
+
+  @impl true
+  def handle_info({:download, download}, socket) do
+    # A new one goes on top; one already listed is updated where it is.
+    {:noreply,
+     socket
+     |> assign(:empty?, false)
+     |> stream_insert(:downloads, download, at: 0)}
+  end
+
+  def handle_info({:download_deleted, id}, socket),
+    do: {:noreply, stream_delete_by_dom_id(socket, :downloads, "downloads-#{id}")}
+
+  # What size it was made in: "720p", or "64 kbps" for an audiobook.
+  defp size_label(d) do
+    profile = Thalia.Downloads.Profile.get(d.profile)
+    if d.type == :audiobook, do: profile.book_label, else: profile.label
   end
 end

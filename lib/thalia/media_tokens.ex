@@ -25,11 +25,13 @@ defmodule Thalia.MediaTokens do
 
   @typedoc """
   What a token opens: everything of one HLS session, one file's bytes (direct play), one file's
-  subtitles and fonts, one file's trickplay thumbnails, one file's chapter pictures, or every
-  item's artwork.
+  subtitles and fonts, one file's trickplay thumbnails, one file's chapter pictures, one
+  download's file (so an app's background download needs no header, and outlives its access
+  token), or every item's artwork.
   """
   @type grant ::
           {:session, String.t()}
+          | {:download, String.t()}
           | {:file, integer()}
           | {:subtitles, integer()}
           | {:trickplay, integer()}
@@ -40,7 +42,7 @@ defmodule Thalia.MediaTokens do
   @images_lifetime_s 48 * 3600
   @clock_skew_s 60
   @mac_bytes 16
-  @shape ~r/\Av1\.[A-Za-z0-9_-]{1,64}\.[sftkci]\.\d{1,12}\.\d{1,18}\.[A-Za-z0-9_-]{22}\z/
+  @shape ~r/\Av1\.[A-Za-z0-9_-]{1,64}\.[sftkcid]\.\d{1,12}\.\d{1,18}\.[A-Za-z0-9_-]{22}\z/
 
   @doc "The grant every item's artwork takes."
   @spec images() :: grant()
@@ -119,6 +121,9 @@ defmodule Thalia.MediaTokens do
       match = Regex.run(~r"\A/api/v1/sessions/([0-9a-f-]{36})/[^/]+\z", path) ->
         {:session, Enum.at(match, 1)}
 
+      match = Regex.run(~r"\A/api/v1/downloads/([0-9a-f-]{36})/file\z", path) ->
+        {:download, Enum.at(match, 1)}
+
       match = Regex.run(~r"\A/api/v1/files/(\d{1,18})/stream\z", path) ->
         {:file, String.to_integer(Enum.at(match, 1))}
 
@@ -140,6 +145,7 @@ defmodule Thalia.MediaTokens do
   end
 
   defp code({:session, _id}), do: "s"
+  defp code({:download, _id}), do: "d"
   defp code({:file, _id}), do: "f"
   defp code({:subtitles, _id}), do: "t"
   defp code({:trickplay, _id}), do: "k"

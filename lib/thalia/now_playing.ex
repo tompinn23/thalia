@@ -2,7 +2,7 @@ defmodule Thalia.NowPlaying do
   @moduledoc """
   Who is playing what, for the admin Playback page (`Thalia.Server.now_playing/1`). A player is
   known from the playback request that started it (`Thalia.Media.start_playback/3`) and the
-  progress reports it sends while it plays (`Thalia.Media.report_progress/3`): direct play is a
+  progress reports it sends while it plays (`Thalia.Media.report_progress/4`): direct play is a
   plain file download, so nothing else says it's still there.
 
   A player that hasn't reported for #{30} s is paused, and after two minutes it's gone. Kept in

@@ -474,6 +474,25 @@ defmodule Thalia.Transcode.Plan do
       offset ++ ["-avoid_negative_ts", "disabled"] ++ hls_args(plan)
   end
 
+  @doc """
+  The ffmpeg arguments for the same run written to one MP4 at `output` instead of HLS
+  segments, at full speed from the start, chapters kept (a download). `extra` goes before the
+  output's format: more streams' `-map`s and the output's metadata.
+  """
+  @spec file_args(t(), [String.t()], String.t()) :: [String.t()]
+  def file_args(%__MODULE__{} = plan, extra, output) do
+    {devices, decode, video} = video_args(plan.video, plan)
+    global = ~w(-hide_banner -nostdin -nostats -loglevel warning -progress pipe:1 -y) ++ devices
+
+    global ++
+      decode ++
+      ["-i", plan.input] ++
+      video ++
+      audio_args(plan.audio) ++
+      ~w(-dn -map_metadata:g -1 -map_chapters 0) ++
+      extra ++ ~w(-movflags +faststart -f mp4) ++ [output]
+  end
+
   # {global device options, the input's decode options, the output's video options}
   defp video_args(nil, _plan), do: {[], [], []}
 

@@ -55,9 +55,11 @@ defmodule ThaliaWeb.ItemActions do
       end
 
     downloads =
-      for profile <- assigns.menu_profiles, item.type in [:movie, :episode] do
+      for profile <- assigns.menu_profiles, item.type in [:movie, :episode, :audiobook] do
+        size = if item.type == :audiobook, do: profile.book_label, else: profile.label
+
         %{
-          label: "Download · #{profile.label}",
+          label: "Download · #{size}",
           event: "download",
           value: %{id: item.id, profile: profile.id}
         }

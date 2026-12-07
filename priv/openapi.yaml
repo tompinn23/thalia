@@ -82,6 +82,8 @@ tags:
     description: Getting media to a player
   - name: watch
     description: What each user has watched, and where they are in it
+  - name: downloads
+    description: Offline copies the server makes for an app to save and play without it
   - name: collections
     description: Shared lists of movies and shows, such as franchises
   - name: playlists
@@ -920,8 +922,8 @@ paths:
       security: [{ bearer: ["playback"] }]
       summary: Where the player is in a movie or episode
       description: |
-        Send every 10-30 s while playing, and on pause and stop. Positions under a minute resume
-        from the start. Past 90% of the item's duration it counts as finished: `played` is set,
+        Send every 10-30 s while playing, and on pause and stop; playing done offline, once back,
+        with `playedAt`. Positions under a minute resume from the start. Past 90% of the item's duration it counts as finished: `played` is set,
         `playCount` goes up once (repeated reports past the end of the same viewing do not count
         again) and it resumes from the start.
       requestBody:
@@ -968,6 +970,177 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Item" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/downloads/profiles:
+    get:
+      tags: [downloads]
+      operationId: listDownloadProfiles
+      security: [{ bearer: ["playback"] }]
+      summary: The sizes a download can be made in
+      description: Largest first. A movie's or episode's size is `label`; an audiobook's `bookLabel`.
+      responses:
+        "200":
+          description: The profiles
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/DownloadProfile" }
+
+  /api/v1/downloads:
+    get:
+      tags: [downloads]
+      operationId: listDownloads
+      security: [{ bearer: ["playback"] }]
+      summary: The user's downloads, newest first
+      description: |
+        Poll this (or `getDownload`) while downloads are `queued` or `running`, every few
+        seconds; `progress` moves once a percent.
+      parameters:
+        - name: itemId
+          in: query
+          required: false
+          description: Only the item's downloads; for a show or season, its episodes'
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        "200":
+          description: The downloads
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Download" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+    post:
+      tags: [downloads]
+      operationId: requestDownloads
+      security: [{ bearer: ["playback"] }]
+      summary: Have the server make downloads of an item
+      description: |
+        A movie or episode becomes an MP4 (H.264 or, at `high`, HEVC as it is; AAC audio, or Dolby
+        Digital as it is at `high`; the file's text subtitles as MP4 text tracks; chapters), an
+        audiobook one M4B (AAC, with its chapters on the book's timeline, cover and tags). A show
+        or season gets one download per episode, in order.
+
+        Downloads are made in the background, one at a time. Asking again for one the user has (the
+        same item, file, profile and audio track) answers with that one, and retries it if it
+        failed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DownloadRequest" }
+            example: { itemId: 42, profile: medium }
+      responses:
+        "202":
+          description: The downloads, queued (or as they already were)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Download" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422":
+          description: The item has no files to download
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /api/v1/downloads/{downloadId}:
+    parameters:
+      - $ref: "#/components/parameters/downloadId"
+    get:
+      tags: [downloads]
+      operationId: getDownload
+      security: [{ bearer: ["playback"] }]
+      summary: One download
+      responses:
+        "200":
+          description: The download
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Download" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [downloads]
+      operationId: deleteDownload
+      security: [{ bearer: ["playback"] }]
+      summary: Cancel a download, or delete the server's copy of a finished one
+      description: |
+        The server keeps a finished download's file until it is deleted, so it can be fetched
+        again; delete it once the app has saved it to free the space.
+      responses:
+        "204":
+          description: Deleted
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/downloads/{downloadId}/file:
+    parameters:
+      - $ref: "#/components/parameters/downloadId"
+      - name: Range
+        in: header
+        required: false
+        description: One byte range, as for streamFile, to resume a download that was cut off
+        schema: { type: string, examples: ["bytes=1048576-"] }
+      - name: If-Range
+        in: header
+        required: false
+        description: An ETag or Last-Modified date; the Range is honoured only if the file is still that version
+        schema: { type: string }
+    get:
+      tags: [downloads]
+      operationId: getDownloadFile
+      security: [{ bearer: ["playback"] }, { mediaToken: ["playback"] }]
+      summary: A finished download's file
+      description: |
+        As `streamFile` sends a file: ranges, ETag, Last-Modified and 304s. `Content-Disposition`
+        is `attachment`, named as `fileName`. The download's `url` carries a media token when
+        listed with a bearer token, so a background download (iOS `URLSession`) can fetch it
+        without an `Authorization` header, for 24 hours. 409 until the download is `ready`.
+      responses:
+        "200":
+          description: The whole file
+          headers:
+            Accept-Ranges:
+              schema: { type: string, const: bytes }
+            ETag:
+              schema: { type: string }
+            Last-Modified:
+              schema: { type: string }
+            Content-Length:
+              schema: { type: integer, format: int64 }
+            Content-Disposition:
+              description: "`attachment`, named as the download's `fileName`"
+              schema: { type: string }
+          content:
+            video/mp4:
+              schema: { type: string, contentMediaType: video/mp4 }
+            audio/mp4:
+              schema: { type: string, contentMediaType: audio/mp4 }
+        "206":
+          description: The requested range
+          headers:
+            Content-Range:
+              schema: { type: string, examples: ["bytes 1048576-2097151/2097152"] }
+          content:
+            video/mp4:
+              schema: { type: string, contentMediaType: video/mp4 }
+            audio/mp4:
+              schema: { type: string, contentMediaType: audio/mp4 }
+        "304":
+          description: Not modified
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Not ready yet
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "416":
+          description: The range starts past the end of the file
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /api/v1/files/{fileId}/stream:
     parameters:
@@ -2544,6 +2717,12 @@ components:
         A media token, for the one file, session or kind of artwork it was issued for; GET and HEAD
         only. Issued with the URLs that need one.
   parameters:
+    downloadId:
+      name: downloadId
+      in: path
+      required: true
+      description: A download's id
+      schema: { type: string, format: uuid }
     libraryId:
       name: libraryId
       in: path
@@ -3407,6 +3586,95 @@ components:
           format: int64
           minimum: 0
           description: Where the player is, in ms of the item's time
+        playedAt:
+          type: string
+          format: date-time
+          description: |
+            When the player was there; leave out for now. For playing done offline (a download),
+            reported once the app is back: a position played before the last one recorded, on
+            another device meanwhile, does not move the resume point back, though finishing
+            still counts. A time in the future is taken as now.
+
+    DownloadProfile:
+      type: object
+      description: |
+        A size a download can be made in. A movie or episode is scaled down to fit `maxWidth` x
+        `maxHeight` (never up) under `videoBitrate`, its audio under `audioBitrate` (for stereo;
+        more channels get more); a stream already within them is copied. An audiobook is AAC at
+        `bookBitrate` with `bookChannels` channels.
+      required: [id, label, maxWidth, maxHeight, videoBitrate, audioBitrate, bytesPerHour,
+                 bookLabel, bookBitrate, bookChannels, bookBytesPerHour]
+      properties:
+        id: { type: string, enum: [high, medium, low] }
+        label: { type: string, examples: ["1080p"] }
+        maxWidth: { type: integer }
+        maxHeight: { type: integer }
+        videoBitrate: { type: integer, description: Most bits/s for the video }
+        audioBitrate: { type: integer, description: Most bits/s for stereo audio }
+        bytesPerHour: { type: integer, format: int64, description: About the most an hour of video takes }
+        bookLabel: { type: string, examples: ["64 kbps"] }
+        bookBitrate: { type: integer }
+        bookChannels: { type: integer, enum: [1, 2] }
+        bookBytesPerHour: { type: integer, format: int64 }
+
+    DownloadRequest:
+      type: object
+      required: [itemId, profile]
+      properties:
+        itemId:
+          type: integer
+          format: int64
+          description: A movie, episode or audiobook; or a show or season, for its episodes
+        profile: { type: string, enum: [high, medium, low] }
+        audioStream:
+          type: [integer, "null"]
+          minimum: 0
+          description: A movie's or episode's audio track (a stream index); else the user's preferred one
+        fileId:
+          type: [integer, "null"]
+          format: int64
+          description: Which of a movie's or episode's files (versions); else its first
+        unplayedOnly:
+          type: boolean
+          default: false
+          description: For a show or season, leave out episodes the user has watched
+
+    Download:
+      type: object
+      description: |
+        An offline copy, made by the server. `status` goes `queued`, `running` (with `progress`),
+        then `ready` (with `url`, `sizeBytes` and `durationMs`) or `failed` (with `error`).
+        Positions in an audiobook's download are on the book's timeline, as `getBook`'s chapters
+        and `reportProgress` are.
+      required: [id, itemId, fileId, type, title, showTitle, seasonNumber, episodeNumber, profile,
+                 audioStream, status, progress, sizeBytes, durationMs, mimeType, fileName, url, error,
+                 createdAt, updatedAt, finishedAt]
+      properties:
+        id: { type: string, format: uuid }
+        itemId: { type: integer, format: int64 }
+        fileId: { type: integer, format: int64, description: "The file it's made from: an audiobook's first part" }
+        type: { type: [string, "null"], enum: [movie, episode, audiobook, null] }
+        title: { type: string }
+        showTitle: { type: [string, "null"], description: An episode's show }
+        seasonNumber: { type: [integer, "null"] }
+        episodeNumber: { type: [integer, "null"] }
+        profile: { type: string, enum: [high, medium, low] }
+        audioStream: { type: [integer, "null"], description: The audio track asked for; null for the preferred one }
+        status: { type: string, enum: [queued, running, ready, failed] }
+        progress: { type: number, minimum: 0, maximum: 1 }
+        sizeBytes: { type: [integer, "null"], format: int64 }
+        durationMs: { type: [integer, "null"], format: int64 }
+        mimeType: { type: string, enum: [video/mp4, audio/mp4] }
+        fileName: { type: string, description: "A name to save it as, e.g. `Show - S01E02 - Title (720p).mp4`" }
+        url:
+          type: [string, "null"]
+          description: |
+            Where to fetch the file (getDownloadFile), once ready; with a media token (`?t=`) when
+            listed with a bearer token
+        error: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        finishedAt: { type: [string, "null"], format: date-time }
 
     MediaFile:
       type: object

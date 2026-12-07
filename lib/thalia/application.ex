@@ -55,6 +55,9 @@ defmodule Thalia.Application do
       # What ffmpeg and the GPU can do here, probed once
       Thalia.Transcode.Capabilities,
       {DynamicSupervisor, name: Thalia.Transcode.Sessions, strategy: :one_for_one},
+      # Makes downloads (offline copies) in the background, one task each
+      {Task.Supervisor, name: Thalia.Downloads.Tasks},
+      Thalia.Downloads.Queue,
       # Who is playing what, for the admin Playback page
       Thalia.NowPlaying,
       # Extracts and converts subtitles, one job per file at a time

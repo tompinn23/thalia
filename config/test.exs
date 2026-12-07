@@ -21,6 +21,9 @@ config :thalia, :timed_scans, false
 # scanned. Tests run Thalia.Segments.Detector themselves.
 config :thalia, :segments, enabled: false
 config :thalia, :discovery, enabled: false
+# Downloads would be made in the background, outliving the test that asked: tests make them
+# with Thalia.Downloads.Worker.make/1.
+config :thalia, :downloads, enabled: false
 config :thalia, :chapter_images, enabled: false
 config :mdns_lite, skip_udp: true
 

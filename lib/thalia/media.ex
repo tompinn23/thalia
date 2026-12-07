@@ -743,6 +743,8 @@ defmodule Thalia.Media do
 
   # Under this, a position counts as not started.
   @min_resume_ms 60_000
+  # A report this many seconds old or less is the player now, shown on the Playback page.
+  @live_report_s 120
   # Past this share of the duration, an item counts as finished.
   @played_fraction 0.9
   # An audiobook's last 10% can be hours: it's finished in its last minute (never before 90%).
@@ -752,13 +754,15 @@ defmodule Thalia.Media do
   # past the end of an item already finished and not restarted (played, at 0) isn't a new play.
   @progress """
   INSERT INTO watch_states (user_id, item_id, position_ms, played, play_count, last_played_at, updated_at)
-  VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?5)
+  VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)
   ON CONFLICT (user_id, item_id) DO UPDATE SET
     play_count = play_count + CASE WHEN ?4 AND NOT (played AND position_ms = 0) THEN 1 ELSE 0 END,
     played = max(played, ?4),
-    position_ms = ?3,
-    last_played_at = ?5,
-    updated_at = ?5
+    position_ms =
+      CASE WHEN last_played_at IS NULL OR ?5 >= last_played_at THEN ?3 ELSE position_ms END,
+    last_played_at =
+      CASE WHEN last_played_at IS NULL OR ?5 >= last_played_at THEN ?5 ELSE last_played_at END,
+    updated_at = ?6
   """
 
   @doc """
@@ -769,11 +773,23 @@ defmodule Thalia.Media do
   An item whose duration isn't known is only finished by `set_watched/3`.
   Shows and seasons aren't played themselves (`{:error, :not_playable}`).
   Returns the item with its new watch state.
+
+  `played_at:` when the player was there, for a report sent later: an app playing a download
+  offline sends what it played once it's back. A position played before the last one recorded
+  (on another device meanwhile) doesn't move the resume point back, though finishing still
+  counts. Defaults to now; a time in the future is taken as now.
   """
-  @spec report_progress(Scope.t(), integer(), non_neg_integer()) ::
+  @spec report_progress(Scope.t(), integer(), non_neg_integer(), keyword()) ::
           {:ok, Item.t()} | {:error, :not_found | :not_playable}
-  def report_progress(%Scope{} = scope, item_id, position_ms) do
+  def report_progress(%Scope{} = scope, item_id, position_ms, opts \\ []) do
     user_id = scope.user.id
+    now = DateTime.utc_now(:second)
+
+    played_at =
+      case Keyword.get(opts, :played_at) do
+        %DateTime{} = at -> Enum.min([DateTime.truncate(at, :second), now], DateTime)
+        nil -> now
+      end
 
     case get_item(item_id, user_id) do
       nil ->
@@ -788,11 +804,14 @@ defmodule Thalia.Media do
             position_ms >= finished_at(item)
 
         resume_at = if finished? or position_ms < @min_resume_ms, do: 0, else: position_ms
-        now = DateTime.utc_now(:second)
         # Raw queries bind booleans as text, which SQLite reads as false: pass 1 or 0.
         finished = if finished?, do: 1, else: 0
-        Repo.query!(@progress, [user_id, item_id, resume_at, finished, now])
-        NowPlaying.progress(user_id, item_id, position_ms)
+        Repo.query!(@progress, [user_id, item_id, resume_at, finished, played_at, now])
+
+        # A report of offline playing is history, not something playing now.
+        if DateTime.diff(now, played_at) < @live_report_s,
+          do: NowPlaying.progress(user_id, item_id, position_ms)
+
         {:ok, get_item(item_id, user_id)}
     end
   end

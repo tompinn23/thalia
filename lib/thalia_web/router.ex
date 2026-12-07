@@ -116,6 +116,12 @@ defmodule ThaliaWeb.Router do
     get "/items/:itemId/book", ItemController, :book
     get "/items/:itemId/images/:kind", ImageController, :show
     get "/items/:itemId/people/:index/image", ImageController, :person
+    get "/downloads/profiles", DownloadController, :profiles
+    get "/downloads", DownloadController, :index
+    post "/downloads", DownloadController, :create
+    get "/downloads/:downloadId", DownloadController, :show
+    delete "/downloads/:downloadId", DownloadController, :delete
+    get "/downloads/:downloadId/file", DownloadController, :file
     put "/items/:itemId/progress", WatchController, :progress
     put "/items/:itemId/played", WatchController, :played
     delete "/items/:itemId/played", WatchController, :unplayed
