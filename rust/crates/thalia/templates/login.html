@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Sign in</h1>
+{% if reauth %}<p class="muted">You need to reauthenticate to perform sensitive actions on your account.</p>{% endif %}
+<form id="login_form_password" action="/users/log-in" method="post">
+  <input type="hidden" name="_csrf_token" value="{{ csrf }}">
+  <label for="user_username">Username</label>
+  <input type="text" id="user_username" name="user[username]" value="{{ username }}" autocomplete="username" spellcheck="false" required autofocus{% if reauth %} readonly{% endif %}>
+  <label for="user_password">Password</label>
+  <input type="password" id="user_password" name="user[password]" autocomplete="current-password" spellcheck="false">
+  <button class="primary wide" name="user[remember_me]" value="true">Log in and stay logged in <span aria-hidden="true">→</span></button>
+  <button class="ghost wide">Log in only this time</button>
+</form>
+{% endblock %}

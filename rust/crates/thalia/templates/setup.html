@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block content %}
+{% if open %}
+<p class="muted"><small>FIRST RUN</small></p>
+<h1>Welcome to calliope</h1>
+<p class="muted">Create the admin account.</p>
+<form id="setup-form" action="/setup" method="post">
+  <input type="hidden" name="_csrf_token" value="{{ csrf }}">
+  <label for="setup_token">Setup token</label>
+  <input type="text" id="setup_token" name="setup[token]" value="{{ token }}" placeholder="From the server's log" autocomplete="off" spellcheck="false" required>
+  <label for="setup_username">Admin username</label>
+  <input type="text" id="setup_username" name="setup[username]" value="{{ username }}" autocomplete="username" required>
+  <label for="setup_password">Password</label>
+  <input type="password" id="setup_password" name="setup[password]" autocomplete="new-password" required>
+  <button class="primary wide">Create admin</button>
+</form>
+{% else %}
+<h1>All set</h1>
+<p class="muted">calliope has an admin already.</p>
+<p><a href="/users/log-in">Sign in</a></p>
+{% endif %}
+{% endblock %}

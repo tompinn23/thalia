@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 id="oauth-consent">Allow {{ client }}?</h1>
+<p class="muted">Signed in as <b>{{ username }}</b>. It will return to <code>{{ returns_to }}</code>.</p>
+<p>It will be able to:</p>
+<ul id="oauth-consent-grants">
+{% for grant in grants %}  <li>{{ grant }}</li>
+{% endfor %}</ul>
+<form id="oauth-consent-form" action="/oauth/authorize" method="post">
+  <input type="hidden" name="_csrf_token" value="{{ csrf }}">
+{% for (name, value) in params %}  <input type="hidden" name="{{ name }}" value="{{ value }}">
+{% endfor %}  <div class="row">
+    <button id="consent-allow" class="primary" name="decision" value="allow">Allow</button>
+    <button id="consent-deny" class="ghost" name="decision" value="deny">Deny</button>
+  </div>
+</form>
+<p class="muted"><small>Only allow apps you trust. You can sign it out later from your account's Devices page.</small></p>
+{% endblock %}

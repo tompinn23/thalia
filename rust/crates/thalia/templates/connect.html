@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block content %}
+{% match outcome %}
+{% when Some(true) %}
+<h1 id="connect-allowed">Device connected</h1>
+<p class="muted">Your device is signing in now. You can close this page.</p>
+{% when Some(false) %}
+<h1 id="connect-denied">Not allowed</h1>
+<p class="muted">The device was not signed in. You can close this page.</p>
+{% when None %}
+{% if let Some(asked) = asked %}
+<h1 id="connect-asked">Allow {{ asked.client }}?</h1>
+<p class="muted">Code <b>{{ asked.user_code }}</b>, signed in as <b>{{ username }}</b>. Only allow it if this is the code on your own screen.</p>
+<p>It will be able to:</p>
+<ul>
+{% for grant in asked.grants %}  <li>{{ grant }}</li>
+{% endfor %}</ul>
+<form id="connect-decide-form" action="/connect" method="post">
+  <input type="hidden" name="_csrf_token" value="{{ csrf }}">
+  <input type="hidden" name="connect[user_code]" value="{{ asked.user_code }}">
+  <div class="row">
+    <button id="allow" class="primary" name="approve" value="true">Allow</button>
+    <button id="deny" class="ghost" name="approve" value="false">Deny</button>
+  </div>
+</form>
+{% else %}
+<h1>Connect a device</h1>
+<p class="muted">Enter the code shown on your TV.</p>
+<form id="connect-form" action="/connect" method="post">
+  <input type="hidden" name="_csrf_token" value="{{ csrf }}">
+  <label for="connect_user_code">Code</label>
+  <input type="text" class="code" id="connect_user_code" name="connect[user_code]" value="{{ user_code }}" placeholder="BCDF-GHJK" autocomplete="off" autocapitalize="characters" spellcheck="false" required autofocus>
+  <button class="primary wide">Continue</button>
+</form>
+{% endif %}
+{% endmatch %}
+{% endblock %}
