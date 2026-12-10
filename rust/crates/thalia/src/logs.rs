@@ -176,10 +176,19 @@ impl<'a> MakeWriter<'a> for RotatingFile {
 }
 
 fn severity(level: &str) -> Option<u8> {
-    ["debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"]
-        .iter()
-        .position(|l| *l == level)
-        .map(|n| n as u8)
+    [
+        "debug",
+        "info",
+        "notice",
+        "warning",
+        "error",
+        "critical",
+        "alert",
+        "emergency",
+    ]
+    .iter()
+    .position(|l| *l == level)
+    .map(|n| n as u8)
 }
 
 /// The newest `limit` events at `level` or above (info, warning or error), newest first, from
@@ -228,16 +237,16 @@ fn tail(file: &Path) -> String {
 
 /// Oldest first. Lines before the first event's (the tail cut into its message) are dropped.
 fn parse(text: &str) -> Vec<Event> {
-    let start = regex::Regex::new(
-        r"\A(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d\.\d{3}) \[(\w+)\] (.*)\z",
-    )
-    .expect("valid regex");
+    let start = regex::Regex::new(r"\A(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d\.\d{3}) \[(\w+)\] (.*)\z")
+        .expect("valid regex");
     let mut events: Vec<Event> = vec![];
     for line in text.split('\n') {
         let parsed = start.captures(line).and_then(|c| {
-            let at =
-                NaiveDateTime::parse_from_str(&format!("{} {}", &c[1], &c[2]), "%Y-%m-%d %H:%M:%S%.3f")
-                    .ok()?;
+            let at = NaiveDateTime::parse_from_str(
+                &format!("{} {}", &c[1], &c[2]),
+                "%Y-%m-%d %H:%M:%S%.3f",
+            )
+            .ok()?;
             severity(&c[3])?;
             Some(Event {
                 at,
@@ -283,7 +292,8 @@ mod tests {
         assert_eq!(messages, ["last", "two\nlines", "hello", "old"]);
         assert_eq!(
             all[2].at,
-            NaiveDateTime::parse_from_str("2026-12-04 02:00:00.123", "%Y-%m-%d %H:%M:%S%.3f").unwrap()
+            NaiveDateTime::parse_from_str("2026-12-04 02:00:00.123", "%Y-%m-%d %H:%M:%S%.3f")
+                .unwrap()
         );
         let warnings: Vec<String> = recent(dir.path(), "warning", 1)
             .into_iter()
@@ -301,6 +311,9 @@ mod tests {
             (&f).write_all(&line).unwrap();
         }
         assert!(dir.path().join("thalia.log.0").exists());
-        assert_eq!(std::fs::metadata(path(dir.path())).unwrap().len(), 4_000_000);
+        assert_eq!(
+            std::fs::metadata(path(dir.path())).unwrap().len(),
+            4_000_000
+        );
     }
 }

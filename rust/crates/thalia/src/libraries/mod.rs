@@ -74,11 +74,13 @@ pub async fn list_admin_libraries(state: &AppState, scope: &Scope) -> ApiResult<
 }
 
 async fn recent_scans(db: &Pool, library_id: i64) -> sqlx::Result<Vec<Scan>> {
-    sqlx::query_as("SELECT * FROM scans WHERE library_id = ? ORDER BY queued_at DESC, id DESC LIMIT ?")
-        .bind(library_id)
-        .bind(RECENT_SCANS)
-        .fetch_all(db)
-        .await
+    sqlx::query_as(
+        "SELECT * FROM scans WHERE library_id = ? ORDER BY queued_at DESC, id DESC LIMIT ?",
+    )
+    .bind(library_id)
+    .bind(RECENT_SCANS)
+    .fetch_all(db)
+    .await
 }
 
 async fn fetch_library(db: &Pool, library_id: i64) -> ApiResult<Library> {
@@ -210,7 +212,11 @@ pub struct NewLibrary {
 
 /// Adds a library. A folder overlapping one a library already reads is 409; other invalid
 /// input 400.
-pub async fn create_library(state: &AppState, _scope: &Scope, attrs: NewLibrary) -> ApiResult<Library> {
+pub async fn create_library(
+    state: &AppState,
+    _scope: &Scope,
+    attrs: NewLibrary,
+) -> ApiResult<Library> {
     let db = state.db();
     let mut errors = Errors::default();
     let name = attrs.name.filter(|n| !n.trim().is_empty());
@@ -329,7 +335,11 @@ pub async fn rename_library(
 ///
 /// Thalia stopped the library's scan, metadata refresh and segment detection first; those
 /// queues are other modules' (scanner, metadata, segments), which find the library gone.
-pub async fn delete_library(state: &AppState, _scope: &Scope, library_id: i64) -> ApiResult<Library> {
+pub async fn delete_library(
+    state: &AppState,
+    _scope: &Scope,
+    library_id: i64,
+) -> ApiResult<Library> {
     let db = state.db();
     let library = fetch_library(db, library_id).await?;
     sqlx::query("DELETE FROM libraries WHERE id = ?")
@@ -537,7 +547,11 @@ pub async fn get_scan(state: &AppState, _scope: &Scope, scan_id: i64) -> ApiResu
 /// Queues trickplay (seek-bar thumbnails) for the library's files that have none, retrying those
 /// that failed. Returns how many files were queued (0 when all are made or queued);
 /// `trickplay_disabled` when it's turned off.
-pub async fn queue_trickplay(state: &AppState, _scope: &Scope, library_id: i64) -> ApiResult<usize> {
+pub async fn queue_trickplay(
+    state: &AppState,
+    _scope: &Scope,
+    library_id: i64,
+) -> ApiResult<usize> {
     let library = fetch_library(state.db(), library_id).await?;
     if !state.settings().trickplay_enabled {
         return Err(ApiError::trickplay_disabled());

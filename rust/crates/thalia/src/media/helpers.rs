@@ -365,7 +365,10 @@ mod tests {
         assert_eq!(ago(at(11, 59, 50), now), "just now");
         assert_eq!(ago(at(11, 55, 0), now), "5 minutes ago");
         assert_eq!(
-            ago(Some(Utc.with_ymd_and_hms(2026, 11, 19, 12, 0, 0).unwrap()), now),
+            ago(
+                Some(Utc.with_ymd_and_hms(2026, 11, 19, 12, 0, 0).unwrap()),
+                now
+            ),
             "3 days ago"
         );
         assert_eq!(ago(at(14, 0, 0), now), "in 2 hours");

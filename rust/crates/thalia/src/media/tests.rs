@@ -165,9 +165,16 @@ async fn a_next_up_episode_opened_and_left_within_a_minute_stays_next_up() {
     let dash = dashboard(state, scope).await.unwrap();
     assert_eq!(dash.continue_watching.len(), 1);
     assert_eq!(dash.continue_watching[0].item.title, "The Train Job");
-    let page = continue_watching(state, scope, Page { limit: 100, offset: 0 })
-        .await
-        .unwrap();
+    let page = continue_watching(
+        state,
+        scope,
+        Page {
+            limit: 100,
+            offset: 0,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(titles(&page.items), ["The Train Job"]);
     let show = get_show_page(state, scope, firefly, None)
         .await

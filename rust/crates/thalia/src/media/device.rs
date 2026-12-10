@@ -208,7 +208,8 @@ fn limit_error(key: &str, value: &Value) -> Option<String> {
             .then(|| "must be a positive number".into()),
         "interlaced" => (!value.is_boolean()).then(|| "must be true or false".into()),
         "profiles" => {
-            let ok = matches!(value, Value::Array(l) if !l.is_empty() && l.iter().all(Value::is_string));
+            let ok =
+                matches!(value, Value::Array(l) if !l.is_empty() && l.iter().all(Value::is_string));
             (!ok).then(|| {
                 "must be a non-empty list of profile names; leave it out for no limit".into()
             })
@@ -289,18 +290,20 @@ impl Device {
                 for option in options {
                     let o = option.as_object().unwrap_or(&empty);
                     let mut e = Errors::default();
-                    let container =
-                        match o.get("container").map(|v| cast_enum(v, &["mkv", "mp4", "webm", "mov", "ts", "avi"])) {
-                            None | Some(Ok(None)) => {
-                                e.add("container", "can't be blank");
-                                None
-                            }
-                            Some(Ok(v)) => v,
-                            Some(Err(())) => {
-                                e.add("container", "is invalid");
-                                None
-                            }
-                        };
+                    let container = match o
+                        .get("container")
+                        .map(|v| cast_enum(v, &["mkv", "mp4", "webm", "mov", "ts", "avi"]))
+                    {
+                        None | Some(Ok(None)) => {
+                            e.add("container", "can't be blank");
+                            None
+                        }
+                        Some(Ok(v)) => v,
+                        Some(Err(())) => {
+                            e.add("container", "is invalid");
+                            None
+                        }
+                    };
                     let codecs = match o.get("codecs").map(cast_strings) {
                         None | Some(Ok(None)) => {
                             e.add("codecs", "can't be blank");
@@ -345,9 +348,7 @@ impl Device {
                         e.add("segments", "can't be blank");
                         None
                     }
-                    Some(Ok(Some(list)))
-                        if list.iter().all(|s| s == "fmp4" || s == "ts") =>
-                    {
+                    Some(Ok(Some(list))) if list.iter().all(|s| s == "fmp4" || s == "ts") => {
                         Some(list)
                     }
                     Some(_) => {
@@ -553,7 +554,10 @@ mod tests {
             let err = codecs(json!({ "h264": limits })).unwrap_err();
             let messages = err.details["device"]["codecs"].as_array().unwrap();
             assert_eq!(messages.len(), 1, "{limits}");
-            assert!(messages[0].as_str().unwrap().starts_with("h264 "), "{limits}");
+            assert!(
+                messages[0].as_str().unwrap().starts_with("h264 "),
+                "{limits}"
+            );
         }
         assert!(codecs(json!({"h264": 1})).is_err());
     }

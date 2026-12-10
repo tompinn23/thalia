@@ -62,7 +62,10 @@ async fn automation_is_replaced_as_a_whole() {
     let lib = update_automation(&t.state, &scope, library.id, Some(60), Some(true))
         .await
         .unwrap();
-    assert_eq!((lib.scan_interval_minutes, lib.auto_trickplay), (Some(60), true));
+    assert_eq!(
+        (lib.scan_interval_minutes, lib.auto_trickplay),
+        (Some(60), true)
+    );
     let lib = update_automation(&t.state, &scope, library.id, None, Some(false))
         .await
         .unwrap();
@@ -87,7 +90,10 @@ async fn a_library_scans_once_at_a_time() {
     let scan = start_scan(&t.state, &scope, library.id).await.unwrap();
     assert_eq!(scan.status, "queued");
     let event = events.recv().await.unwrap();
-    assert_eq!((event.topic.as_str(), event.name.as_str()), ("scans", "scan"));
+    assert_eq!(
+        (event.topic.as_str(), event.name.as_str()),
+        ("scans", "scan")
+    );
     assert_eq!(event.payload["id"], scan.id);
 
     let err = start_scan(&t.state, &scope, library.id).await.unwrap_err();

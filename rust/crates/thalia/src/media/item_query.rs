@@ -319,9 +319,7 @@ impl ItemRow {
         if self.m_item_id.is_some() {
             use chrono::Datelike;
             item.title = self.m_title.unwrap_or(item.title);
-            item.year = item
-                .year
-                .or(self.m_air_date.map(|d| i64::from(d.year())));
+            item.year = item.year.or(self.m_air_date.map(|d| i64::from(d.year())));
             item.imdb_id = item.imdb_id.or(self.m_imdb_id);
             item.tmdb_id = item.tmdb_id.or(self.m_tmdb_id);
             item.tvdb_id = item.tvdb_id.or(self.m_tvdb_id);

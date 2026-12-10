@@ -93,9 +93,7 @@ static THREE_LETTERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z]{3}$
 /// en and eng are eng; a code that isn't a language is kept as typed, for the error to name.
 fn three_letters(code: &str) -> String {
     let code = code.trim().to_lowercase();
-    languages::code(&code)
-        .map(String::from)
-        .unwrap_or(code)
+    languages::code(&code).map(String::from).unwrap_or(code)
 }
 
 /// Lowercased three-letter codes, duplicates dropped; at most 8.
@@ -146,7 +144,10 @@ pub async fn save_playback(
         .trim()
         .to_string();
     if subtitle_mode.is_empty() {
-        errors.push(("subtitle_mode".to_string(), vec!["can't be blank".to_string()]));
+        errors.push((
+            "subtitle_mode".to_string(),
+            vec!["can't be blank".to_string()],
+        ));
     } else if !MODES.contains(&subtitle_mode.as_str()) {
         errors.push(("subtitle_mode".to_string(), vec!["is invalid".to_string()]));
     }
@@ -218,7 +219,10 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(err.details["subtitle_mode"], serde_json::json!(["is invalid"]));
+        assert_eq!(
+            err.details["subtitle_mode"],
+            serde_json::json!(["is invalid"])
+        );
         assert_eq!(
             err.details["audio_languages"],
             serde_json::json!(["klingon: use language codes, like en or eng"])

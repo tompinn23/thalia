@@ -48,8 +48,14 @@ mod tests {
     #[test]
     fn a_window_within_a_day() {
         let w = (t(2), t(6));
-        assert_eq!(opened_at(at("2026-12-04 03:00:00"), w), Some(at("2026-12-04 02:00:00")));
-        assert_eq!(opened_at(at("2026-12-04 02:00:00"), w), Some(at("2026-12-04 02:00:00")));
+        assert_eq!(
+            opened_at(at("2026-12-04 03:00:00"), w),
+            Some(at("2026-12-04 02:00:00"))
+        );
+        assert_eq!(
+            opened_at(at("2026-12-04 02:00:00"), w),
+            Some(at("2026-12-04 02:00:00"))
+        );
         assert_eq!(opened_at(at("2026-12-04 06:00:00"), w), None);
         assert_eq!(opened_at(at("2026-12-04 01:59:59"), w), None);
     }
@@ -57,8 +63,14 @@ mod tests {
     #[test]
     fn a_window_over_midnight() {
         let w = (t(23), t(5));
-        assert_eq!(opened_at(at("2026-12-04 23:30:00"), w), Some(at("2026-12-04 23:00:00")));
-        assert_eq!(opened_at(at("2026-12-05 04:00:00"), w), Some(at("2026-12-04 23:00:00")));
+        assert_eq!(
+            opened_at(at("2026-12-04 23:30:00"), w),
+            Some(at("2026-12-04 23:00:00"))
+        );
+        assert_eq!(
+            opened_at(at("2026-12-05 04:00:00"), w),
+            Some(at("2026-12-04 23:00:00"))
+        );
         assert_eq!(opened_at(at("2026-12-05 12:00:00"), w), None);
     }
 }

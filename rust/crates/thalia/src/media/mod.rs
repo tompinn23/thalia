@@ -38,16 +38,18 @@ pub use types::*;
 
 /// Libraries with their roots, oldest root first.
 async fn with_roots(db: &Pool, rows: Vec<models::Library>) -> sqlx::Result<Vec<Library>> {
-    let roots: Vec<models::LibraryRoot> =
-        sqlx::query_as("SELECT * FROM library_roots ORDER BY id")
-            .fetch_all(db)
-            .await?;
+    let roots: Vec<models::LibraryRoot> = sqlx::query_as("SELECT * FROM library_roots ORDER BY id")
+        .fetch_all(db)
+        .await?;
     let mut by_library: HashMap<i64, Vec<LibraryRoot>> = HashMap::new();
     for r in roots {
-        by_library.entry(r.library_id).or_default().push(LibraryRoot {
-            id: r.id,
-            path: r.path,
-        });
+        by_library
+            .entry(r.library_id)
+            .or_default()
+            .push(LibraryRoot {
+                id: r.id,
+                path: r.path,
+            });
     }
     Ok(rows
         .into_iter()
@@ -82,10 +84,9 @@ pub async fn load_library(db: &Pool, library_id: i64) -> sqlx::Result<Option<Lib
 
 /// The libraries the user can browse, by name, with their roots.
 pub async fn list_libraries(state: &AppState, _scope: &Scope) -> ApiResult<Vec<Library>> {
-    let rows: Vec<models::Library> =
-        sqlx::query_as("SELECT * FROM libraries ORDER BY name, id")
-            .fetch_all(state.db())
-            .await?;
+    let rows: Vec<models::Library> = sqlx::query_as("SELECT * FROM libraries ORDER BY name, id")
+        .fetch_all(state.db())
+        .await?;
     Ok(with_roots(state.db(), rows).await?)
 }
 
@@ -99,7 +100,11 @@ pub async fn get_library(
 }
 
 /// A media file by id, or None.
-pub async fn get_file(state: &AppState, _scope: &Scope, file_id: i64) -> ApiResult<Option<MediaFile>> {
+pub async fn get_file(
+    state: &AppState,
+    _scope: &Scope,
+    file_id: i64,
+) -> ApiResult<Option<MediaFile>> {
     Ok(load_file(state.db(), file_id).await?)
 }
 
@@ -356,8 +361,7 @@ async fn items_by_ids(db: &Pool, user_id: i64, ids: &[i64]) -> sqlx::Result<Vec<
         .collect::<Vec<_>>()
         .join(", ");
     q.filter(format!("i.id IN ({list})"));
-    let mut by_id: HashMap<i64, Item> =
-        q.all(db).await?.into_iter().map(|i| (i.id, i)).collect();
+    let mut by_id: HashMap<i64, Item> = q.all(db).await?.into_iter().map(|i| (i.id, i)).collect();
     Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
 }
 
@@ -476,9 +480,11 @@ pub async fn get_show_page(
         episode,
     });
 
-    let wanted = season_id
-        .or(opened_season)
-        .or_else(|| up_next.as_ref().and_then(|u| u.season.as_ref().map(|s| s.id)));
+    let wanted = season_id.or(opened_season).or_else(|| {
+        up_next
+            .as_ref()
+            .and_then(|u| u.season.as_ref().map(|s| s.id))
+    });
     let season = seasons
         .iter()
         .find(|s| Some(s.id) == wanted)
@@ -655,7 +661,11 @@ pub async fn list_episodes(
 /// The files behind a movie or episode, with their streams (subtitle files beside them
 /// included, as external streams), by path. Shows and seasons have none of their own. Not found
 /// for no such item.
-pub async fn list_files(state: &AppState, scope: &Scope, item_id: i64) -> ApiResult<Vec<MediaFile>> {
+pub async fn list_files(
+    state: &AppState,
+    scope: &Scope,
+    item_id: i64,
+) -> ApiResult<Vec<MediaFile>> {
     let item = item_for(state.db(), item_id, scope.user_id())
         .await?
         .ok_or_else(ApiError::not_found)?;
@@ -733,7 +743,11 @@ pub async fn watch_history(state: &AppState, scope: &Scope, page: Page) -> ApiRe
 
 /// The episode after this one: the next in its season, else the first of the next numbered
 /// season. None when there is none, or for movies.
-pub async fn next_episode(state: &AppState, scope: &Scope, episode: &Item) -> ApiResult<Option<Item>> {
+pub async fn next_episode(
+    state: &AppState,
+    scope: &Scope,
+    episode: &Item,
+) -> ApiResult<Option<Item>> {
     if episode.item_type != ItemType::Episode {
         return Ok(None);
     }
@@ -774,7 +788,12 @@ pub async fn next_episode(state: &AppState, scope: &Scope, episode: &Item) -> Ap
 
 /// Shows and movies in any library whose title contains `query`, ignoring case and accents
 /// ("amelie" finds "Amélie").
-pub async fn search(state: &AppState, scope: &Scope, query: &str, page: Page) -> ApiResult<ItemPage> {
+pub async fn search(
+    state: &AppState,
+    scope: &Scope,
+    query: &str,
+    page: Page,
+) -> ApiResult<ItemPage> {
     let pattern = format!("%{}%", like_escape(&query.trim().to_lowercase()));
     let folded = format!("%{}%", like_escape(&sort_titles::of(query)));
     let mut q = ItemQuery::new(scope.user_id());
@@ -789,7 +808,9 @@ pub async fn search(state: &AppState, scope: &Scope, query: &str, page: Page) ->
 
 /// '!' escapes LIKE's wildcards, so a search for "100%" means the text.
 fn like_escape(text: &str) -> String {
-    text.replace('!', "!!").replace('%', "!%").replace('_', "!_")
+    text.replace('!', "!!")
+        .replace('%', "!%")
+        .replace('_', "!_")
 }
 
 // ---- watch progress ----
@@ -1011,9 +1032,8 @@ pub async fn with_sidecars(db: &Pool, files: Vec<MediaFile>) -> sqlx::Result<Vec
         .map(|f| f.id.to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    let sql = format!(
-        "SELECT * FROM subtitle_files WHERE file_id IN ({ids}) ORDER BY file_id, path"
-    );
+    let sql =
+        format!("SELECT * FROM subtitle_files WHERE file_id IN ({ids}) ORDER BY file_id, path");
     let rows: Vec<models::SubtitleFile> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .fetch_all(db)
         .await?;

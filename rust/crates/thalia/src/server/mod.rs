@@ -34,7 +34,11 @@ pub struct SystemInfo {
 }
 
 /// Settings in the given groups (server, playback, thumbnails, security).
-pub async fn list_settings(state: &AppState, _scope: &Scope, groups: &[&str]) -> ApiResult<Vec<Setting>> {
+pub async fn list_settings(
+    state: &AppState,
+    _scope: &Scope,
+    groups: &[&str],
+) -> ApiResult<Vec<Setting>> {
     settings::list(state, groups).await
 }
 
@@ -154,7 +158,12 @@ pub async fn detected_addresses(state: &AppState, _scope: &Scope) -> Vec<Detecte
     let addresses = interface_addresses(state);
     let lookups = addresses.iter().map(|a| {
         let ip = a.ip;
-        async move { tokio::task::spawn_blocking(move || dns_name(ip)).await.ok().flatten() }
+        async move {
+            tokio::task::spawn_blocking(move || dns_name(ip))
+                .await
+                .ok()
+                .flatten()
+        }
     });
     let names = futures::future::join_all(lookups).await;
 

@@ -191,7 +191,11 @@ struct DuplicateRow {
     tvdb: Option<String>,
 }
 
-async fn problems(state: &AppState, library_id: i64, category: Category) -> sqlx::Result<Vec<Problem>> {
+async fn problems(
+    state: &AppState,
+    library_id: i64,
+    category: Category,
+) -> sqlx::Result<Vec<Problem>> {
     let db = state.db();
     match category {
         Category::Unmatched => {
@@ -294,7 +298,11 @@ async fn problems(state: &AppState, library_id: i64, category: Category) -> sqlx
     }
 }
 
-async fn title_problems(state: &AppState, library_id: i64, filter: &str) -> sqlx::Result<Vec<Problem>> {
+async fn title_problems(
+    state: &AppState,
+    library_id: i64,
+    filter: &str,
+) -> sqlx::Result<Vec<Problem>> {
     let sql = format!(
         "SELECT i.id, i.type, coalesce(md.title, i.title) AS title, i.year {TITLES} {filter}{TITLES_ORDER}"
     );
@@ -336,7 +344,10 @@ fn same(row: &DuplicateRow) -> String {
 
 /// Files as problems, named after the title they belong to (the first, by id), else their own
 /// name.
-async fn file_problems(state: &AppState, files: Vec<(i64, String, String)>) -> sqlx::Result<Vec<Problem>> {
+async fn file_problems(
+    state: &AppState,
+    files: Vec<(i64, String, String)>,
+) -> sqlx::Result<Vec<Problem>> {
     let titles = file_titles(state, files.iter().map(|f| f.0).collect()).await?;
     Ok(files
         .into_iter()
@@ -368,7 +379,11 @@ async fn file_problems(state: &AppState, files: Vec<(i64, String, String)>) -> s
 
 /// `Path.basename`: after the last `/` (the Elixir only splits on `/`).
 fn basename(path: &str) -> String {
-    path.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string()
+    path.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_string()
 }
 
 async fn file_titles(state: &AppState, file_ids: Vec<i64>) -> sqlx::Result<HashMap<i64, TitleRow>> {
@@ -482,7 +497,10 @@ mod tests {
         .unwrap();
 
         let lib = library.id;
-        assert_eq!(titles(state, &scope, lib, Category::Unmatched).await, ["Heat"]);
+        assert_eq!(
+            titles(state, &scope, lib, Category::Unmatched).await,
+            ["Heat"]
+        );
         assert_eq!(
             titles(state, &scope, lib, Category::NoArtwork).await,
             ["Aliens", "Heat"]
@@ -509,7 +527,12 @@ mod tests {
             titles(state, &scope, lib, Category::TrickplayFailed).await,
             ["Heat"]
         );
-        assert_eq!(titles(state, &scope, lib, Category::MissingFiles).await.len(), 3);
+        assert_eq!(
+            titles(state, &scope, lib, Category::MissingFiles)
+                .await
+                .len(),
+            3
+        );
 
         // The file changed since ffmpeg failed on it: the failure no longer counts.
         sqlx::query("UPDATE media_files SET size_bytes = 2 WHERE id = ?")
@@ -517,7 +540,11 @@ mod tests {
             .execute(state.db())
             .await
             .unwrap();
-        assert!(titles(state, &scope, lib, Category::TrickplayFailed).await.is_empty());
+        assert!(
+            titles(state, &scope, lib, Category::TrickplayFailed)
+                .await
+                .is_empty()
+        );
 
         let sums = summaries(state, &scope).await.unwrap();
         assert_eq!(sums.len(), 1);
@@ -538,6 +565,9 @@ mod tests {
         let page = list_problems(state, &scope, lib, Category::MissingFiles, 1, 1)
             .await
             .unwrap();
-        assert_eq!((page.total, page.limit, page.offset, page.items.len()), (3, 1, 1, 1));
+        assert_eq!(
+            (page.total, page.limit, page.offset, page.items.len()),
+            (3, 1, 1, 1)
+        );
     }
 }

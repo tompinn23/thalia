@@ -9,7 +9,12 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-type Language = (&'static str, &'static str, Option<&'static str>, &'static [&'static str]);
+type Language = (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    &'static [&'static str],
+);
 
 const LANGUAGES: &[Language] = &[
     ("aa", "aar", None, &["afar"]),
@@ -40,7 +45,18 @@ const LANGUAGES: &[Language] = &[
     ("ch", "cha", None, &["chamorro"]),
     ("ce", "che", None, &["chechen"]),
     ("zh", "chi", Some("zho"), &["chinese"]),
-    ("cu", "chu", None, &["church slavic", "old slavonic", "church slavonic", "old bulgarian", "old church slavonic"]),
+    (
+        "cu",
+        "chu",
+        None,
+        &[
+            "church slavic",
+            "old slavonic",
+            "church slavonic",
+            "old bulgarian",
+            "old church slavonic",
+        ],
+    ),
     ("cv", "chv", None, &["chuvash"]),
     ("kw", "cor", None, &["cornish"]),
     ("co", "cos", None, &["corsican"]),
@@ -144,7 +160,12 @@ const LANGUAGES: &[Language] = &[
     ("ps", "pus", None, &["pushto", "pashto"]),
     ("qu", "que", None, &["quechua"]),
     ("rm", "roh", None, &["romansh"]),
-    ("ro", "rum", Some("ron"), &["romanian", "moldavian", "moldovan"]),
+    (
+        "ro",
+        "rum",
+        Some("ron"),
+        &["romanian", "moldavian", "moldovan"],
+    ),
     ("rn", "run", None, &["rundi"]),
     ("ru", "rus", None, &["russian"]),
     ("sg", "sag", None, &["sango"]),

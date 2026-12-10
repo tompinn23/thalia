@@ -84,22 +84,150 @@ const fn def(
 }
 
 pub const DEFINITIONS: &[Definition] = &[
-    def("server.name", "server", "Server name", "Shown to apps looking for servers and signing in", Type::String, None, false),
-    def("server.endpoints", "server", "Addresses apps can use", "Apps try each and use the fastest; when not set, every address this machine has", Type::Origins, None, false),
-    def("discovery.enabled", "server", "Announce on the local network", "Apps on this network find the server by themselves (mDNS)", Type::Bool, None, true),
-    def("transcode.hardware", "playback", "Hardware acceleration", "Use NVENC, Quick Sync, AMF or VA-API where the server has them", Type::Bool, None, true),
-    def("segments.enabled", "playback", "Detect intros and credits", "Nightly, in the detection window", Type::Bool, None, false),
-    def("segments.threads", "playback", "Intro detection threads", "Fingerprints ffmpeg makes at once", Type::Int, Some((1, 32)), false),
-    def("trickplay.enabled", "thumbnails", "Make trickplay thumbnails", "Seek-bar previews", Type::Bool, None, true),
-    def("trickplay.width", "thumbnails", "Trickplay width (px)", "For files made from now on", Type::Int, Some((64, 1920)), false),
-    def("trickplay.interval-seconds", "thumbnails", "Trickplay interval (seconds)", "For files made from now on", Type::Int, Some((1, 600)), false),
-    def("trickplay.columns", "thumbnails", "Trickplay sheet columns", "", Type::Int, Some((1, 50)), false),
-    def("trickplay.rows", "thumbnails", "Trickplay sheet rows", "", Type::Int, Some((1, 50)), false),
-    def("trickplay.keyframes-only", "thumbnails", "Trickplay keyframes only", "Much faster, but frames repeat where keyframes are far apart", Type::Bool, None, false),
-    def("trickplay.max-concurrent", "thumbnails", "Trickplay workers", "Files made at once; half the cores, at most 4, when not set", Type::Int, Some((1, 16)), true),
-    def("chapters.images", "thumbnails", "Make chapter pictures", "", Type::Bool, None, false),
-    def("chapters.width", "thumbnails", "Chapter picture width (px)", "For files made from now on", Type::Int, Some((64, 1920)), false),
-    def("ffmpeg.nice", "thumbnails", "ffmpeg priority", "Niceness of every ffmpeg run (thumbnails, intros, transcodes): 0 normal, 19 lowest", Type::Int, Some((0, 19)), false),
+    def(
+        "server.name",
+        "server",
+        "Server name",
+        "Shown to apps looking for servers and signing in",
+        Type::String,
+        None,
+        false,
+    ),
+    def(
+        "server.endpoints",
+        "server",
+        "Addresses apps can use",
+        "Apps try each and use the fastest; when not set, every address this machine has",
+        Type::Origins,
+        None,
+        false,
+    ),
+    def(
+        "discovery.enabled",
+        "server",
+        "Announce on the local network",
+        "Apps on this network find the server by themselves (mDNS)",
+        Type::Bool,
+        None,
+        true,
+    ),
+    def(
+        "transcode.hardware",
+        "playback",
+        "Hardware acceleration",
+        "Use NVENC, Quick Sync, AMF or VA-API where the server has them",
+        Type::Bool,
+        None,
+        true,
+    ),
+    def(
+        "segments.enabled",
+        "playback",
+        "Detect intros and credits",
+        "Nightly, in the detection window",
+        Type::Bool,
+        None,
+        false,
+    ),
+    def(
+        "segments.threads",
+        "playback",
+        "Intro detection threads",
+        "Fingerprints ffmpeg makes at once",
+        Type::Int,
+        Some((1, 32)),
+        false,
+    ),
+    def(
+        "trickplay.enabled",
+        "thumbnails",
+        "Make trickplay thumbnails",
+        "Seek-bar previews",
+        Type::Bool,
+        None,
+        true,
+    ),
+    def(
+        "trickplay.width",
+        "thumbnails",
+        "Trickplay width (px)",
+        "For files made from now on",
+        Type::Int,
+        Some((64, 1920)),
+        false,
+    ),
+    def(
+        "trickplay.interval-seconds",
+        "thumbnails",
+        "Trickplay interval (seconds)",
+        "For files made from now on",
+        Type::Int,
+        Some((1, 600)),
+        false,
+    ),
+    def(
+        "trickplay.columns",
+        "thumbnails",
+        "Trickplay sheet columns",
+        "",
+        Type::Int,
+        Some((1, 50)),
+        false,
+    ),
+    def(
+        "trickplay.rows",
+        "thumbnails",
+        "Trickplay sheet rows",
+        "",
+        Type::Int,
+        Some((1, 50)),
+        false,
+    ),
+    def(
+        "trickplay.keyframes-only",
+        "thumbnails",
+        "Trickplay keyframes only",
+        "Much faster, but frames repeat where keyframes are far apart",
+        Type::Bool,
+        None,
+        false,
+    ),
+    def(
+        "trickplay.max-concurrent",
+        "thumbnails",
+        "Trickplay workers",
+        "Files made at once; half the cores, at most 4, when not set",
+        Type::Int,
+        Some((1, 16)),
+        true,
+    ),
+    def(
+        "chapters.images",
+        "thumbnails",
+        "Make chapter pictures",
+        "",
+        Type::Bool,
+        None,
+        false,
+    ),
+    def(
+        "chapters.width",
+        "thumbnails",
+        "Chapter picture width (px)",
+        "For files made from now on",
+        Type::Int,
+        Some((64, 1920)),
+        false,
+    ),
+    def(
+        "ffmpeg.nice",
+        "thumbnails",
+        "ffmpeg priority",
+        "Niceness of every ffmpeg run (thumbnails, intros, transcodes): 0 normal, 19 lowest",
+        Type::Int,
+        Some((0, 19)),
+        false,
+    ),
 ];
 
 /// Every setting group there is, in the order the API lists them.
@@ -138,7 +266,9 @@ fn get(settings: &Settings, key: &str) -> Value {
         "segments.threads" => Value::Int(Some(settings.segments_threads.into())),
         "trickplay.enabled" => Value::Bool(settings.trickplay_enabled),
         "trickplay.width" => Value::Int(Some(settings.trickplay_width.into())),
-        "trickplay.interval-seconds" => Value::Int(Some(settings.trickplay_interval_seconds.into())),
+        "trickplay.interval-seconds" => {
+            Value::Int(Some(settings.trickplay_interval_seconds.into()))
+        }
         "trickplay.columns" => Value::Int(Some(settings.trickplay_columns.into())),
         "trickplay.rows" => Value::Int(Some(settings.trickplay_rows.into())),
         "trickplay.keyframes-only" => Value::Bool(settings.trickplay_keyframes_only),
@@ -275,7 +405,9 @@ fn address(url: &str) -> bool {
 }
 
 fn port(p: &str) -> bool {
-    !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) && p.parse::<u32>().is_ok_and(|n| n <= 65535)
+    !p.is_empty()
+        && p.chars().all(|c| c.is_ascii_digit())
+        && p.parse::<u32>().is_ok_and(|n| n <= 65535)
 }
 
 /// Admins' saved values over the defaults, into `AppState::settings`. For the server's start,

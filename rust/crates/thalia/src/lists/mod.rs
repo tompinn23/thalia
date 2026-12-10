@@ -138,7 +138,12 @@ fn check_name(name: Option<&str>) -> ApiResult<Option<String>> {
 }
 
 /// Creates a playlist for the user, or (admins only) a collection.
-pub async fn create_list(state: &AppState, scope: &Scope, kind: Kind, name: &str) -> ApiResult<ItemList> {
+pub async fn create_list(
+    state: &AppState,
+    scope: &Scope,
+    kind: Kind,
+    name: &str,
+) -> ApiResult<ItemList> {
     may_edit(scope, kind)?;
     let name = check_name(Some(name))?.expect("a name");
     let owner_id = (kind == Kind::Playlist).then(|| scope.user_id());
@@ -222,15 +227,14 @@ pub async fn add_items(
     manual(&list)?;
     check_items(db, kind, item_ids).await?;
     let mut tx = db.begin().await?;
-    let present: HashSet<i64> = sqlx::query_as::<_, (i64,)>(
-        "SELECT item_id FROM item_list_items WHERE list_id = ?",
-    )
-    .bind(list.id)
-    .fetch_all(&mut *tx)
-    .await?
-    .into_iter()
-    .map(|(id,)| id)
-    .collect();
+    let present: HashSet<i64> =
+        sqlx::query_as::<_, (i64,)>("SELECT item_id FROM item_list_items WHERE list_id = ?")
+            .bind(list.id)
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .map(|(id,)| id)
+            .collect();
     let mut seen = HashSet::new();
     let new: Vec<i64> = item_ids
         .iter()
@@ -306,7 +310,12 @@ pub async fn set_items(
 }
 
 // The lists of this kind the user may see: every collection, their own playlists.
-async fn fetch(db: &Pool, scope: &Scope, kind: Kind, id: i64) -> sqlx::Result<Option<models::ItemList>> {
+async fn fetch(
+    db: &Pool,
+    scope: &Scope,
+    kind: Kind,
+    id: i64,
+) -> sqlx::Result<Option<models::ItemList>> {
     match kind {
         Kind::Collection => {
             sqlx::query_as("SELECT * FROM item_lists WHERE kind = 'collection' AND id = ?")

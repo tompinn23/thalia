@@ -173,7 +173,11 @@ mod tests {
     }
 
     fn error_fields(n: LibraryNaming) -> Vec<String> {
-        validate(n).unwrap_err().into_iter().map(|(f, _)| f).collect()
+        validate(n)
+            .unwrap_err()
+            .into_iter()
+            .map(|(f, _)| f)
+            .collect()
     }
 
     #[test]
@@ -195,8 +199,9 @@ mod tests {
     #[test]
     fn rejects_templates_missing_their_required_token() {
         assert_eq!(
-            error_fields(naming(|n| n.episode =
-                Some("{Series Title} - {Episode Title}".into()))),
+            error_fields(naming(
+                |n| n.episode = Some("{Series Title} - {Episode Title}".into())
+            )),
             ["episode"]
         );
         assert_eq!(
