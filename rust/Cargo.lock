@@ -3509,6 +3509,7 @@ dependencies = [
  "sha2 0.11.3",
  "sqlx",
  "tempfile",
+ "thalia-probe",
  "thiserror",
  "tokio",
  "tokio-util",
