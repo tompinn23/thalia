@@ -24,7 +24,12 @@ impl<S: Send + Sync> FromRequestParts<S> for Auth {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, ApiError> {
-        parts.extensions.get::<Scope>().cloned().map(Auth).ok_or_else(ApiError::unauthorized)
+        parts
+            .extensions
+            .get::<Scope>()
+            .cloned()
+            .map(Auth)
+            .ok_or_else(ApiError::unauthorized)
     }
 }
 
@@ -43,9 +48,17 @@ pub struct MediaToken(pub String);
 #[cfg(test)]
 pub const TEST_USER_HEADER: &str = "x-test-user-id";
 
-pub async fn api_pipeline(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
+pub async fn api_pipeline(
+    State(state): State<AppState>,
+    mut req: Request,
+    #[allow(unused)] next: Next,
+) -> Response {
     #[cfg(test)]
-    if let Some(id) = req.headers().get(TEST_USER_HEADER).and_then(|v| v.to_str().ok()?.parse::<i64>().ok()) {
+    if let Some(id) = req
+        .headers()
+        .get(TEST_USER_HEADER)
+        .and_then(|v| v.to_str().ok()?.parse::<i64>().ok())
+    {
         let user = sqlx::query_as::<_, crate::db::models::User>("SELECT * FROM users WHERE id = ?")
             .bind(id)
             .fetch_optional(state.db())

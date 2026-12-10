@@ -7,9 +7,9 @@ pub mod error;
 pub mod events;
 pub mod scope;
 pub mod state;
-pub mod web;
 #[cfg(test)]
 pub mod testing;
+pub mod web;
 
 // Accounts, sign-in and the OAuth server.
 pub mod accounts;

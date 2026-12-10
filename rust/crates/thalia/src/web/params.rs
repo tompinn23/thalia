@@ -31,20 +31,48 @@ impl PageQuery {
         let limit = match self.limit.as_deref() {
             None => 100,
             Some(s) => match s.parse::<i64>() {
-                Ok(n) if n < 1 => { errors.push(("limit".into(), vec!["must be greater than or equal to 1".into()])); 0 }
-                Ok(n) if n > 500 => { errors.push(("limit".into(), vec!["must be less than or equal to 500".into()])); 0 }
+                Ok(n) if n < 1 => {
+                    errors.push((
+                        "limit".into(),
+                        vec!["must be greater than or equal to 1".into()],
+                    ));
+                    0
+                }
+                Ok(n) if n > 500 => {
+                    errors.push((
+                        "limit".into(),
+                        vec!["must be less than or equal to 500".into()],
+                    ));
+                    0
+                }
                 Ok(n) => n,
-                Err(_) => { errors.push(("limit".into(), vec!["is invalid".into()])); 0 }
+                Err(_) => {
+                    errors.push(("limit".into(), vec!["is invalid".into()]));
+                    0
+                }
             },
         };
         let offset = match self.offset.as_deref() {
             None => 0,
             Some(s) => match s.parse::<i64>() {
-                Ok(n) if n < 0 => { errors.push(("offset".into(), vec!["must be greater than or equal to 0".into()])); 0 }
+                Ok(n) if n < 0 => {
+                    errors.push((
+                        "offset".into(),
+                        vec!["must be greater than or equal to 0".into()],
+                    ));
+                    0
+                }
                 Ok(n) => n,
-                Err(_) => { errors.push(("offset".into(), vec!["is invalid".into()])); 0 }
+                Err(_) => {
+                    errors.push(("offset".into(), vec!["is invalid".into()]));
+                    0
+                }
             },
         };
-        if errors.is_empty() { Ok(Page { limit, offset }) } else { Err(ApiError::invalid(errors)) }
+        if errors.is_empty() {
+            Ok(Page { limit, offset })
+        } else {
+            Err(ApiError::invalid(errors))
+        }
     }
 }

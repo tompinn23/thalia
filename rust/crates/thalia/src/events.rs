@@ -25,7 +25,11 @@ impl Default for Events {
 impl Events {
     pub fn publish(&self, topic: impl Into<String>, name: impl Into<String>, payload: Value) {
         // No subscribers is fine.
-        let _ = self.0.send(Event { topic: topic.into(), name: name.into(), payload });
+        let _ = self.0.send(Event {
+            topic: topic.into(),
+            name: name.into(),
+            payload,
+        });
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {

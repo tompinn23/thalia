@@ -57,7 +57,10 @@ macro_rules! timestamp {
                 let secs = Utc.timestamp_opt(dt.timestamp(), 0).unwrap();
                 match $fmt {
                     SecondsFormat::Secs => Self(secs),
-                    _ => Self(Utc.timestamp_opt(dt.timestamp(), dt.timestamp_subsec_micros() * 1000).unwrap()),
+                    _ => Self(
+                        Utc.timestamp_opt(dt.timestamp(), dt.timestamp_subsec_micros() * 1000)
+                            .unwrap(),
+                    ),
                 }
             }
         }
@@ -121,7 +124,11 @@ macro_rules! timestamp {
     };
 }
 
-timestamp!(Ts, "An Ecto `:utc_datetime`: whole seconds, `2024-05-01T12:30:00Z`.", SecondsFormat::Secs);
+timestamp!(
+    Ts,
+    "An Ecto `:utc_datetime`: whole seconds, `2024-05-01T12:30:00Z`.",
+    SecondsFormat::Secs
+);
 timestamp!(
     TsUsec,
     "An Ecto `:utc_datetime_usec`: microseconds, `2024-05-01T12:30:00.123456Z`.",
@@ -142,7 +149,12 @@ mod tests {
 
     #[test]
     fn parses_what_ecto_and_sqlite_write() {
-        for s in ["2024-05-01T12:30:00Z", "2024-05-01T12:30:00", "2024-05-01 12:30:00", "2024-05-01T12:30:00+00:00"] {
+        for s in [
+            "2024-05-01T12:30:00Z",
+            "2024-05-01T12:30:00",
+            "2024-05-01 12:30:00",
+            "2024-05-01T12:30:00+00:00",
+        ] {
             assert_eq!(parse(s).unwrap().timestamp(), 1714566600, "{s}");
         }
     }

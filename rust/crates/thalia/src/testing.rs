@@ -7,8 +7,8 @@ use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::ServiceExt;
 
-use crate::db::models::User;
 use crate::db::Ts;
+use crate::db::models::User;
 use crate::state::AppState;
 
 pub struct TestApp {
@@ -45,24 +45,40 @@ pub struct TestResponse {
 
 impl TestResponse {
     pub fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap_or_else(|_| panic!("not JSON: {:?}", String::from_utf8_lossy(&self.body)))
+        serde_json::from_slice(&self.body)
+            .unwrap_or_else(|_| panic!("not JSON: {:?}", String::from_utf8_lossy(&self.body)))
     }
 }
 
 /// A request through the whole router, as `user` (None: not signed in).
-pub async fn request(state: &AppState, method: Method, path: &str, user: Option<&User>, body: Option<Value>) -> TestResponse {
+pub async fn request(
+    state: &AppState,
+    method: Method,
+    path: &str,
+    user: Option<&User>,
+    body: Option<Value>,
+) -> TestResponse {
     let mut req = Request::builder().method(method).uri(path);
     if let Some(u) = user {
         req = req.header(crate::web::auth::TEST_USER_HEADER, u.id.to_string());
     }
     let req = match body {
-        Some(b) => req.header("content-type", "application/json").body(Body::from(b.to_string())),
+        Some(b) => req
+            .header("content-type", "application/json")
+            .body(Body::from(b.to_string())),
         None => req.body(Body::empty()),
     }
     .unwrap();
-    let res = crate::web::router(state.clone()).oneshot(req).await.unwrap();
+    let res = crate::web::router(state.clone())
+        .oneshot(req)
+        .await
+        .unwrap();
     let status = res.status();
     let headers = res.headers().clone();
     let body = res.into_body().collect().await.unwrap().to_bytes();
-    TestResponse { status, headers, body }
+    TestResponse {
+        status,
+        headers,
+        body,
+    }
 }

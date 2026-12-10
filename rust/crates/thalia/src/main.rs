@@ -57,11 +57,14 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     tracing::info!(%addr, "serving");
     // Once serving: an app that finds the server can reach it.
     thalia::discovery::announce(&state);
-    axum::serve(listener, thalia::web::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>())
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    axum::serve(
+        listener,
+        thalia::web::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await?;
     Ok(())
 }
 

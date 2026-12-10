@@ -11,9 +11,9 @@ pub mod oauth;
 pub mod pages;
 pub mod params;
 
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::IntoResponse;
-use axum::{middleware, Json, Router};
+use axum::{Json, Router, middleware};
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 
@@ -30,7 +30,10 @@ pub fn router(state: AppState) -> Router {
     let public_api = api::public_routes().layer(no_store());
 
     // /api/v1: a signed-in user (bearer token, media token or cookie): ThaliaWeb.API.Auth.
-    let api = api::routes().layer(middleware::from_fn_with_state(state.clone(), auth::api_pipeline));
+    let api = api::routes().layer(middleware::from_fn_with_state(
+        state.clone(),
+        auth::api_pipeline,
+    ));
 
     Router::new()
         .nest("/api", public_api)
@@ -43,5 +46,24 @@ pub fn router(state: AppState) -> Router {
 }
 
 async fn not_found() -> impl IntoResponse {
-    (StatusCode::NOT_FOUND, Json(status_body(StatusCode::NOT_FOUND)))
+    (
+        StatusCode::NOT_FOUND,
+        Json(status_body(StatusCode::NOT_FOUND)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::{Method, StatusCode};
+
+    use crate::testing;
+
+    #[tokio::test]
+    async fn unknown_routes_are_json_404s() {
+        let t = testing::app().await;
+        let res = testing::request(&t.state, Method::GET, "/nope", None, None).await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND);
+        assert_eq!(res.json()["title"], "Not Found");
+        // Signed-out /api/v1 requests (401) are tested with the auth pipeline (web::auth).
+    }
 }

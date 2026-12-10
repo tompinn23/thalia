@@ -51,10 +51,17 @@ pub async fn run(pool: &SqlitePool) -> anyhow::Result<()> {
             continue;
         }
         let mut tx = pool.begin().await?;
-        sqlx::raw_sql(sql).execute(&mut *tx).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(*sql))
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(r#"INSERT INTO schema_migrations (version, inserted_at) VALUES (?, ?)"#)
             .bind(version)
-            .bind(chrono::Utc::now().naive_utc().format("%Y-%m-%dT%H:%M:%S").to_string())
+            .bind(
+                chrono::Utc::now()
+                    .naive_utc()
+                    .format("%Y-%m-%dT%H:%M:%S")
+                    .to_string(),
+            )
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;

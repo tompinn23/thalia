@@ -58,7 +58,10 @@ impl Config {
 
     pub fn data_dir(&self) -> PathBuf {
         self.data_dir.clone().unwrap_or_else(|| {
-            self.database_path.parent().map(|p| p.join("data")).unwrap_or_else(|| "data".into())
+            self.database_path
+                .parent()
+                .map(|p| p.join("data"))
+                .unwrap_or_else(|| "data".into())
         })
     }
 
@@ -72,7 +75,8 @@ impl Config {
             data_dir: Some(dir.join("data")),
             ffmpeg_path: "ffmpeg".into(),
             pool_size: 1,
-            secret_key_base: "test-secret-key-base-that-is-at-least-sixty-four-bytes-long-0123456789".into(),
+            secret_key_base:
+                "test-secret-key-base-that-is-at-least-sixty-four-bytes-long-0123456789".into(),
             locked_settings: vec![],
         }
     }

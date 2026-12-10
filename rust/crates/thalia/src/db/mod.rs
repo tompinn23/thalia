@@ -8,8 +8,8 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 pub use sqlx::SqlitePool as Pool;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 
 pub use types::{Ts, TsUsec};
 
@@ -21,7 +21,10 @@ pub async fn connect(path: &Path, pool_size: u32) -> anyhow::Result<Pool> {
         .synchronous(SqliteSynchronous::Normal)
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5));
-    Ok(SqlitePoolOptions::new().max_connections(pool_size).connect_with(options).await?)
+    Ok(SqlitePoolOptions::new()
+        .max_connections(pool_size)
+        .connect_with(options)
+        .await?)
 }
 
 /// A fresh, migrated in-memory database, for tests. One connection, so every query sees it.
@@ -35,4 +38,27 @@ pub async fn connect_memory() -> anyhow::Result<Pool> {
         .await?;
     migrate::run(&pool).await?;
     Ok(pool)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn migrates_and_reads_numeric_whole_numbers_as_f64() {
+        let pool = connect_memory().await.unwrap();
+        let local: (String,) = sqlx::query_as("SELECT kind FROM metadata_providers")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(local.0, "local");
+        // NUMERIC affinity stores 8.0 as the integer 8: it must still read back as an f64.
+        let (r,): (f64,) = sqlx::query_as("SELECT CAST(8.0 AS NUMERIC)")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(r, 8.0);
+        // Running again is a no-op.
+        migrate::run(&pool).await.unwrap();
+    }
 }

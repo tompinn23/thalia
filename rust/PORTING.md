@@ -52,3 +52,5 @@ JSON shapes, status codes, error titles, database rows and file layout under the
 - Keep the Elixir doc comments' intent as Rust doc comments; they explain *why*.
 - Before reporting: `cargo build`, `cargo test` (your modules), `cargo clippy` clean for your
   files, `cargo fmt`. Commit on your worktree branch with a clear message.
+- sqlx 0.9 refuses dynamic SQL strings: `&'static str` literals are fine; a built `String`
+  needs `sqlx::AssertSqlSafe(sql)` (only ever build SQL from fixed fragments, and bind values).

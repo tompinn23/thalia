@@ -5,30 +5,30 @@ use axum::Router;
 
 use crate::state::AppState;
 
+pub mod chapters;
+pub mod clients;
 pub mod health;
-pub mod system;
-pub mod setup;
+pub mod images;
+pub mod items;
 pub mod libraries;
 pub mod library_manage;
-pub mod items;
-pub mod images;
-pub mod watch;
 pub mod lists;
-pub mod scans;
-pub mod settings;
-pub mod now_playing;
 pub mod me;
-pub mod users;
-pub mod clients;
+pub mod now_playing;
+pub mod playback;
+pub mod scans;
 pub mod security;
-pub mod tasks;
-pub mod trickplay;
 pub mod segments;
-pub mod chapters;
+pub mod sessions;
+pub mod settings;
+pub mod setup;
 pub mod stream;
 pub mod subtitles;
-pub mod playback;
-pub mod sessions;
+pub mod system;
+pub mod tasks;
+pub mod trickplay;
+pub mod users;
+pub mod watch;
 
 /// `/api/health`, `/api/v1/system/info`, `/api/v1/setup`: no credentials.
 pub fn public_routes() -> Router<AppState> {
