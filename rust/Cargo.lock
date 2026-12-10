@@ -3492,9 +3492,11 @@ dependencies = [
  "hex",
  "hmac 0.13.0",
  "http-body-util",
+ "if-addrs",
  "image",
  "jsonschema",
  "jsonwebtoken",
+ "libc",
  "mdns-sd",
  "mime_guess",
  "pbkdf2",
@@ -3518,6 +3520,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "unicode-normalization",
  "uuid",
 ]
 
