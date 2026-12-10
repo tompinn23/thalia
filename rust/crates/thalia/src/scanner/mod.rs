@@ -22,3 +22,7 @@ impl Default for Scanner {
 pub async fn start(_state: &AppState) -> anyhow::Result<()> {
     Ok(())
 }
+
+/// Hands a queued scan (its `scans` row, made by `libraries::queue_scan`) to the scanner.
+/// Added by the wave-1 media-core agent as a no-op; the scanner agent fills it in.
+pub fn enqueue(_state: &AppState, _scan_id: i64) {}
