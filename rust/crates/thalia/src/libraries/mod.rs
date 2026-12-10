@@ -342,6 +342,7 @@ pub async fn delete_library(
 ) -> ApiResult<Library> {
     let db = state.db();
     let library = fetch_library(db, library_id).await?;
+    crate::segments::cancel(state, library.id);
     sqlx::query("DELETE FROM libraries WHERE id = ?")
         .bind(library.id)
         .execute(db)
