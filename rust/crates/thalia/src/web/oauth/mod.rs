@@ -150,7 +150,11 @@ async fn token(
 /// `conn.host`: the Host header without its port.
 fn request_host(headers: &HeaderMap, uri: &Uri) -> Option<String> {
     if let Some(host) = uri.host() {
-        return Some(host.trim_start_matches('[').trim_end_matches(']').to_string());
+        return Some(
+            host.trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_string(),
+        );
     }
     let host = headers.get(header::HOST)?.to_str().ok()?;
     let host = if let Some(rest) = host.strip_prefix('[') {

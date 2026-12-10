@@ -20,7 +20,7 @@ SELECT i.id, i.library_id, i.parent_id, i.type, i.title, i.sort_title, i.year,
        i.season_number, i.episode_number, i.imdb_id, i.tmdb_id, i.tvdb_id,
        i.added_at, i.updated_at, i.content_updated_at,
        m.item_id AS m_item_id, m.title AS m_title, m.overview AS m_overview,
-       m.genres AS m_genres, m.rating AS m_rating, m.air_date AS m_air_date,
+       m.genres AS m_genres, CAST(m.rating AS REAL) AS m_rating, m.air_date AS m_air_date,
        m.network AS m_network, m.imdb_id AS m_imdb_id, m.tmdb_id AS m_tmdb_id,
        m.tvdb_id AS m_tvdb_id, m.content_rating AS m_content_rating,
        m.original_title AS m_original_title, m.status AS m_status,
@@ -111,7 +111,11 @@ pub async fn continue_watching(db: &Pool, user_id: i64, page: Page) -> sqlx::Res
         .collect();
     let mut items = Vec::with_capacity(ids.len());
     if !ids.is_empty() {
-        let placeholders = vec!["?"; ids.len()].join(", ");
+        // Numbered like ?1: sqlx counts bare `?`s apart from numbered ones.
+        let placeholders = (2..ids.len() + 2)
+            .map(|n| format!("?{n}"))
+            .collect::<Vec<_>>()
+            .join(", ");
         let sql = format!("{SELECT} WHERE i.id IN ({placeholders})");
         let mut q = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(user_id);
         for id in &ids {
@@ -130,7 +134,8 @@ pub async fn continue_watching(db: &Pool, user_id: i64, page: Page) -> sqlx::Res
 pub async fn watch_history(db: &Pool, user_id: i64, page: Page) -> sqlx::Result<Value> {
     let filter = "JOIN watch_states h ON h.item_id = i.id AND h.user_id = ?1 \
                   WHERE i.type IN ('movie', 'episode') AND h.last_played_at IS NOT NULL";
-    let sql = format!("{SELECT} {filter} ORDER BY h.last_played_at DESC, i.id ASC LIMIT ?2 OFFSET ?3");
+    let sql =
+        format!("{SELECT} {filter} ORDER BY h.last_played_at DESC, i.id ASC LIMIT ?2 OFFSET ?3");
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(user_id)
         .bind(page.limit)

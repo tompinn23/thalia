@@ -226,7 +226,7 @@ mod tests {
         let user = crate::testing::user(&t.state, "user", "user").await;
         let scope = Scope::for_user(admin.clone()).with_ip(Some("10.0.0.1".into()));
         record(
-            &mut *db.acquire().await.unwrap(),
+            &mut db.acquire().await.unwrap(),
             "user_created",
             Record {
                 user: Some(&user),
@@ -238,7 +238,7 @@ mod tests {
         .await
         .unwrap();
         record(
-            &mut *db.acquire().await.unwrap(),
+            &mut db.acquire().await.unwrap(),
             "sign_in_failed",
             Record {
                 username: Some("nobody"),
@@ -250,7 +250,7 @@ mod tests {
         .unwrap();
         // An admin acting on themselves isn't an actor.
         record(
-            &mut *db.acquire().await.unwrap(),
+            &mut db.acquire().await.unwrap(),
             "keys_rotated",
             Record {
                 user: Some(&admin),

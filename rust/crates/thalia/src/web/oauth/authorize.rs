@@ -53,7 +53,12 @@ pub async fn consent(
     handle(&state, browser, params, decision).await
 }
 
-async fn handle(state: &AppState, browser: Browser, params: Params, decision: Decision) -> Response {
+async fn handle(
+    state: &AppState,
+    browser: Browser,
+    params: Params,
+    decision: Decision,
+) -> Response {
     match oauth::check_authorize_request(state.db(), &params).await {
         Ok(request) => continue_with(state, browser, request, params, decision).await,
         Err(AuthorizeError::Page(description)) => {

@@ -221,11 +221,10 @@ fn require_sign_in(mut browser: Browser, return_to: Option<&Uri>) -> Response {
 /// The form fields, after the CSRF check.
 fn checked_form(browser: &Browser, uri: &Uri, headers: &HeaderMap, body: &[u8]) -> Option<Params> {
     let params = request_params(uri, headers, body);
-    let presented = params.get("_csrf_token").map(String::as_str).or_else(|| {
-        headers
-            .get("x-csrf-token")
-            .and_then(|v| v.to_str().ok())
-    });
+    let presented = params
+        .get("_csrf_token")
+        .map(String::as_str)
+        .or_else(|| headers.get("x-csrf-token").and_then(|v| v.to_str().ok()));
     browser.valid_csrf(presented).then_some(params)
 }
 
@@ -343,7 +342,10 @@ fn connect_view(browser: &mut Browser, user_code: String) -> Connect {
     Connect {
         layout,
         csrf: browser.csrf_token(),
-        username: browser.user().map(|u| u.username.clone()).unwrap_or_default(),
+        username: browser
+            .user()
+            .map(|u| u.username.clone())
+            .unwrap_or_default(),
         user_code,
         asked: None,
         outcome: None,

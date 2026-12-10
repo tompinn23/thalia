@@ -244,7 +244,7 @@ async fn make(db: &Pool, attrs: &Attrs, ip: Option<&str>) -> Result<Created, Set
         )?),
     };
     security::record(
-        &mut *tx,
+        &mut tx,
         "setup",
         Record {
             user: Some(&admin),

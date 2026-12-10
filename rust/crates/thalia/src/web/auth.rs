@@ -108,7 +108,7 @@ fn media_token_param(parts: &Parts) -> Option<String> {
 enum Bearer {
     /// No bearer or media token: the cookie decides.
     None,
-    Valid(Scope, Option<String>),
+    Valid(Box<Scope>, Option<String>),
     /// A token that didn't check out: refused, and the 401 says so.
     Invalid,
 }
@@ -119,7 +119,7 @@ async fn fetch_bearer_scope(state: &AppState, parts: &Parts, ip: Option<String>)
     if let Some(token) = bearer_token(&parts.headers) {
         return match oauth::verify_access_token(state, &token).await {
             Some(t) => Bearer::Valid(
-                Scope::for_token(t.user, t.scopes, t.client_id).with_ip(ip),
+                Box::new(Scope::for_token(t.user, t.scopes, t.client_id).with_ip(ip)),
                 None,
             ),
             None => Bearer::Invalid,
@@ -141,7 +141,9 @@ async fn fetch_bearer_scope(state: &AppState, parts: &Parts, ip: Option<String>)
             .await
             {
                 Ok(user) => Bearer::Valid(
-                    Scope::for_token(user, vec![grant.scope().to_string()], None).with_ip(ip),
+                    Box::new(
+                        Scope::for_token(user, vec![grant.scope().to_string()], None).with_ip(ip),
+                    ),
                     Some(token),
                 ),
                 Err(_) => Bearer::Invalid,
@@ -162,11 +164,7 @@ fn www_authenticate(bearer_error: bool) -> &'static str {
 
 /// The `/api/v1` pipeline: the cookie's user, then a bearer or media token over it, then
 /// `require_api_user` (401) and `require_same_origin_cookie` (403).
-pub async fn api_pipeline(
-    State(state): State<AppState>,
-    req: Request,
-    next: Next,
-) -> Response {
+pub async fn api_pipeline(State(state): State<AppState>, req: Request, next: Next) -> Response {
     #[cfg(test)]
     let req = {
         let mut req = req;
@@ -199,7 +197,7 @@ pub async fn api_pipeline(
     match fetch_bearer_scope(&state, &parts, ip).await {
         Bearer::None => {}
         Bearer::Valid(s, token) => {
-            scope = Some(s);
+            scope = Some(*s);
             media_token = token;
         }
         Bearer::Invalid => {
@@ -255,7 +253,7 @@ pub async fn bearer_pipeline(State(state): State<AppState>, req: Request, next: 
     let (mut parts, body) = req.into_parts();
     let ip = client_ip(&parts);
     let (scope, bearer_error) = match fetch_bearer_scope(&state, &parts, ip).await {
-        Bearer::Valid(s, _) => (Some(s), false),
+        Bearer::Valid(s, _) => (Some(*s), false),
         Bearer::Invalid => (None, true),
         Bearer::None => (None, false),
     };
@@ -355,7 +353,10 @@ impl Browser {
     /// Reads the cookies, and the user from the session token (or the remember-me cookie),
     /// reissuing the token when it's older than 7 days.
     pub async fn load(state: &AppState, parts: &Parts) -> Browser {
-        let jar = SignedCookieJar::from_headers(&parts.headers, cookie_key(&state.config.secret_key_base));
+        let jar = SignedCookieJar::from_headers(
+            &parts.headers,
+            cookie_key(&state.config.secret_key_base),
+        );
         let session = jar
             .get(SESSION_COOKIE)
             .and_then(|c| URL_SAFE_NO_PAD.decode(c.value()).ok())
@@ -548,7 +549,6 @@ impl Browser {
     }
 }
 
-
 #[cfg(test)]
 pub mod test_support {
     //! A cookie-keeping client for tests that go through the browser pages and the OAuth
@@ -629,7 +629,10 @@ pub mod test_support {
             let mut req = req.body(body.map(Body::from).unwrap_or_default()).unwrap();
             let addr: SocketAddr = "127.0.0.1:50000".parse().unwrap();
             req.extensions_mut().insert(ConnectInfo(addr));
-            let res = crate::web::router(state.clone()).oneshot(req).await.unwrap();
+            let res = crate::web::router(state.clone())
+                .oneshot(req)
+                .await
+                .unwrap();
             let status = res.status();
             let headers = res.headers().clone();
             for set in headers.get_all("set-cookie") {
@@ -752,11 +755,15 @@ mod tests {
         let t = testing::app().await;
         let res = testing::request(&t.state, Method::GET, "/api/v1/me", None, None).await;
         assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+        // Key order is serde_json's (sorted), which is also what Jason gives for this map.
         assert_eq!(
-            res.body,
-            r#"{"status":401,"title":"Not signed in","details":{}}"#.as_bytes()
+            res.json(),
+            json!({"status": 401, "title": "Not signed in", "details": {}})
         );
-        assert_eq!(res.headers["www-authenticate"], r#"Bearer realm="calliope""#);
+        assert_eq!(
+            res.headers["www-authenticate"],
+            r#"Bearer realm="calliope""#
+        );
     }
 
     #[tokio::test]
@@ -790,7 +797,10 @@ mod tests {
         let mut cross = c.clone().header("sec-fetch-site", "cross-site");
         let res = cross.get(&t.state, "/api/v1/me").await;
         assert_eq!(res.status, 403);
-        assert_eq!(res.json()["title"], "Cookie sign-in needs a same-origin request");
+        assert_eq!(
+            res.json()["title"],
+            "Cookie sign-in needs a same-origin request"
+        );
 
         let res = c
             .json(&t.state, Method::POST, "/api/v1/me/sign-out", json!({}))
@@ -852,7 +862,7 @@ mod tests {
     #[tokio::test]
     async fn reissues_a_token_after_a_few_days() {
         let t = testing::app().await;
-        let user = user_fixture(&t.state, "alice", "user").await;
+        let _user = user_fixture(&t.state, "alice", "user").await;
         let mut c = Client::new();
         let csrf = c.csrf(&t.state).await;
         c.form(

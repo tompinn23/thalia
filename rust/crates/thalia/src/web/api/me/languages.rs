@@ -32,7 +32,18 @@ const LANGUAGES: &[(&str, &str, Option<&str>, &[&str])] = &[
     ("ch", "cha", None, &["chamorro"]),
     ("ce", "che", None, &["chechen"]),
     ("zh", "chi", Some("zho"), &["chinese"]),
-    ("cu", "chu", None, &["church slavic", "old slavonic", "church slavonic", "old bulgarian", "old church slavonic"]),
+    (
+        "cu",
+        "chu",
+        None,
+        &[
+            "church slavic",
+            "old slavonic",
+            "church slavonic",
+            "old bulgarian",
+            "old church slavonic",
+        ],
+    ),
     ("cv", "chv", None, &["chuvash"]),
     ("kw", "cor", None, &["cornish"]),
     ("co", "cos", None, &["corsican"]),
@@ -136,7 +147,12 @@ const LANGUAGES: &[(&str, &str, Option<&str>, &[&str])] = &[
     ("ps", "pus", None, &["pushto", "pashto"]),
     ("qu", "que", None, &["quechua"]),
     ("rm", "roh", None, &["romansh"]),
-    ("ro", "rum", Some("ron"), &["romanian", "moldavian", "moldovan"]),
+    (
+        "ro",
+        "rum",
+        Some("ron"),
+        &["romanian", "moldavian", "moldovan"],
+    ),
     ("rn", "run", None, &["rundi"]),
     ("ru", "rus", None, &["russian"]),
     ("sg", "sag", None, &["sango"]),
@@ -205,7 +221,11 @@ pub fn code(token: &str) -> Option<&'static str> {
     LANGUAGES
         .iter()
         .find(|(two, b, t, _)| *two == language || *b == language || *t == Some(language))
-        .or_else(|| LANGUAGES.iter().find(|(_, _, _, names)| names.contains(&language)))
+        .or_else(|| {
+            LANGUAGES
+                .iter()
+                .find(|(_, _, _, names)| names.contains(&language))
+        })
         .map(|(_, b, _, _)| *b)
 }
 

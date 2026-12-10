@@ -114,7 +114,7 @@ pub async fn create_user(db: &Pool, scope: &Scope, attrs: &Attrs) -> UResult<Use
     };
     let user = accounts::insert_user(&mut conn, &new, role.as_deref().unwrap_or("user")).await?;
     security::record(
-        &mut *conn,
+        &mut conn,
         "user_created",
         Record {
             user: Some(&user),

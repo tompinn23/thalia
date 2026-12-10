@@ -96,8 +96,9 @@ impl Grant {
 }
 
 /// The derived key and its `kid`, per secret (derived once; PBKDF2 is slow on purpose).
-static KEYS: LazyLock<Mutex<Vec<(String, String, [u8; 32])>>> =
-    LazyLock::new(|| Mutex::new(vec![]));
+/// (secret_key_base, kid, key).
+type DerivedKeys = Vec<(String, String, [u8; 32])>;
+static KEYS: LazyLock<Mutex<DerivedKeys>> = LazyLock::new(|| Mutex::new(vec![]));
 
 /// `{kid, key}` for a `secret_key_base`.
 pub fn key(secret_key_base: &str) -> (String, [u8; 32]) {
