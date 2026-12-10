@@ -305,7 +305,7 @@ pub async fn sign_out_device(db: &Pool, scope: &Scope, device_id: &str) -> UResu
             crate::oauth::revoke_family(db, device_id).await?;
             let owner = accounts::get_user(db, *owner).await?;
             security::record(
-                db,
+                &mut *db.acquire().await?,
                 "device_revoked",
                 Record {
                     user: owner.as_ref(),

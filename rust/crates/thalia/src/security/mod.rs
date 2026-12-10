@@ -16,7 +16,7 @@
 
 use chrono::{Duration, Utc};
 use serde::Serialize;
-use sqlx::{Acquire, Sqlite};
+use sqlx::SqliteConnection;
 
 use crate::db::models::{AuditEvent, SigningKey, User};
 use crate::db::{Pool, Ts};
@@ -56,11 +56,11 @@ pub struct Record<'a> {
 }
 
 /// Records an audit event of `event_type`, and deletes those older than 90 days.
-pub async fn record<'a, A>(db: A, event_type: &str, opts: Record<'_>) -> sqlx::Result<()>
-where
-    A: Acquire<'a, Database = Sqlite>,
-{
-    let mut conn = db.acquire().await?;
+pub async fn record(
+    conn: &mut SqliteConnection,
+    event_type: &str,
+    opts: Record<'_>,
+) -> sqlx::Result<()> {
     let actor = opts.by.map(|s| &s.user);
     let ip = match (opts.by, opts.ip) {
         (Some(by), _) => by.ip.clone(),
@@ -98,11 +98,12 @@ where
 }
 
 /// [`record`], logging instead of failing: for places where the event is a side note.
-pub async fn record_or_log<'a, A>(db: A, event_type: &str, opts: Record<'_>)
-where
-    A: Acquire<'a, Database = Sqlite>,
-{
-    if let Err(e) = record(db, event_type, opts).await {
+pub async fn record_or_log(db: &Pool, event_type: &str, opts: Record<'_>) {
+    let result = match db.acquire().await {
+        Ok(mut conn) => record(&mut conn, event_type, opts).await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = result {
         tracing::error!(error = %e, event_type, "recording an audit event failed");
     }
 }
@@ -195,7 +196,7 @@ pub async fn rotate_keys(db: &Pool, scope: &Scope, immediate: bool) -> anyhow::R
         kid.clone()
     };
     record(
-        db,
+        &mut *db.acquire().await?,
         "keys_rotated",
         Record {
             user: Some(&scope.user),
@@ -225,7 +226,7 @@ mod tests {
         let user = crate::testing::user(&t.state, "user", "user").await;
         let scope = Scope::for_user(admin.clone()).with_ip(Some("10.0.0.1".into()));
         record(
-            db,
+            &mut *db.acquire().await.unwrap(),
             "user_created",
             Record {
                 user: Some(&user),
@@ -237,7 +238,7 @@ mod tests {
         .await
         .unwrap();
         record(
-            db,
+            &mut *db.acquire().await.unwrap(),
             "sign_in_failed",
             Record {
                 username: Some("nobody"),
@@ -249,7 +250,7 @@ mod tests {
         .unwrap();
         // An admin acting on themselves isn't an actor.
         record(
-            db,
+            &mut *db.acquire().await.unwrap(),
             "keys_rotated",
             Record {
                 user: Some(&admin),

@@ -292,7 +292,7 @@ pub async fn delete_client(db: &Pool, scope: &Scope, client_id: &str) -> Result<
         .execute(db)
         .await?;
     security::record(
-        db,
+        &mut *db.acquire().await?,
         "client_deleted",
         Record {
             user: Some(&scope.user),

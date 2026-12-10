@@ -51,7 +51,7 @@ pub async fn decide(
         "device_denied"
     };
     security::record(
-        db,
+        &mut *db.acquire().await?,
         event_type,
         Record {
             user: Some(&scope.user),

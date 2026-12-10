@@ -11,7 +11,7 @@ pub mod secret;
 
 use chrono::{Duration, Utc};
 use regex::Regex;
-use sqlx::{Acquire, Sqlite, SqliteConnection};
+use sqlx::SqliteConnection;
 use std::sync::LazyLock;
 
 use crate::db::models::{User, UserToken};
@@ -361,15 +361,11 @@ pub struct SessionUser {
 
 /// Generates a session token (32 random bytes, stored as they are: the cookie holding them is
 /// signed). `authenticated_at` is when the password was typed, now when None.
-pub async fn generate_user_session_token<'a, A>(
-    db: A,
+pub async fn generate_user_session_token(
+    db: &Pool,
     user_id: i64,
     authenticated_at: Option<Ts>,
-) -> sqlx::Result<Vec<u8>>
-where
-    A: Acquire<'a, Database = Sqlite>,
-{
-    let mut conn = db.acquire().await?;
+) -> sqlx::Result<Vec<u8>> {
     let token = secret::random_bytes(SESSION_TOKEN_BYTES);
     let now = Ts::now();
     sqlx::query(
@@ -380,7 +376,7 @@ where
     .bind(&token)
     .bind(authenticated_at.unwrap_or(now))
     .bind(now)
-    .execute(&mut *conn)
+    .execute(db)
     .await?;
     Ok(token)
 }

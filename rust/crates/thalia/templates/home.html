@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>calliope</h1>
+<p class="muted">Signed in as <b>{{ username }}</b>.</p>
+<p><a href="/connect">Connect a device</a></p>
+<form id="log-out-form" action="/users/log-out" method="post">
+  <input type="hidden" name="_csrf_token" value="{{ csrf }}">
+  <input type="hidden" name="_method" value="delete">
+  <button class="ghost">Log out</button>
+</form>
+{% endblock %}
