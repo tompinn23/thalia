@@ -54,3 +54,6 @@ JSON shapes, status codes, error titles, database rows and file layout under the
   files, `cargo fmt`. Commit on your worktree branch with a clear message.
 - sqlx 0.9 refuses dynamic SQL strings: `&'static str` literals are fine; a built `String`
   needs `sqlx::AssertSqlSafe(sql)` (only ever build SQL from fixed fragments, and bind values).
+- NUMERIC columns (`item_metadata.rating`, `media_segments.confidence`): SQLite stores 7.0 as
+  the INTEGER 7, which `f64` won't decode. Use `db::Numeric` (the models do), or
+  `CAST(col AS REAL)` in a SELECT.

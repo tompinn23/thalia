@@ -7,7 +7,7 @@ use serde_json::Value;
 use sqlx::FromRow;
 use sqlx::types::Json;
 
-use super::{Ts, TsUsec};
+use super::{Numeric, Ts, TsUsec};
 
 // ---- accounts ----
 
@@ -299,7 +299,7 @@ pub struct ItemMetadata {
     pub overview: Option<String>,
     pub genres: Json<Vec<String>>,
     /// NUMERIC column: SQLite may hand back an integer for a whole number.
-    pub rating: Option<f64>,
+    pub rating: Option<Numeric>,
     pub air_date: Option<chrono::NaiveDate>,
     pub network: Option<String>,
     pub imdb_id: Option<String>,
@@ -355,7 +355,7 @@ pub struct MediaSegment {
     pub start_ms: i64,
     pub end_ms: i64,
     pub source: String,
-    pub confidence: f64,
+    pub confidence: Numeric,
     pub created_at: Ts,
 }
 

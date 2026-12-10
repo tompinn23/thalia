@@ -39,7 +39,7 @@ fn select_list() -> String {
          i.season_number, i.episode_number, i.imdb_id, i.tmdb_id, i.tvdb_id, i.content_updated_at, \
          i.added_at, i.updated_at, \
          m.item_id AS m_item_id, m.title AS m_title, m.overview AS m_overview, m.genres AS m_genres, \
-         m.rating AS m_rating, m.air_date AS m_air_date, m.network AS m_network, \
+         CAST(m.rating AS REAL) AS m_rating, m.air_date AS m_air_date, m.network AS m_network, \
          m.imdb_id AS m_imdb_id, m.tmdb_id AS m_tmdb_id, m.tvdb_id AS m_tvdb_id, \
          m.content_rating AS m_content_rating, m.original_title AS m_original_title, \
          m.status AS m_status, m.trailer_url AS m_trailer_url, m.ratings AS m_ratings, \

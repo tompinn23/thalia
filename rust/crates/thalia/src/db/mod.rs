@@ -11,7 +11,7 @@ use std::time::Duration;
 pub use sqlx::SqlitePool as Pool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 
-pub use types::{Ts, TsUsec};
+pub use types::{Numeric, Ts, TsUsec};
 
 /// Opens (creating it if need be) the database at `path`, set up as ecto_sqlite3 sets it up.
 pub async fn connect(path: &Path, pool_size: u32) -> anyhow::Result<Pool> {

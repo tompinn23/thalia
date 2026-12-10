@@ -897,7 +897,7 @@ pub async fn start_device(
     let scopes = requested_scopes(&client, params.get("scope").map(String::as_str))?;
     let (device_code, hash) = new_secret();
     let user_code = insert_device_code(db, &client, &scopes, &hash).await?;
-    let base = endpoints(state)
+    let base = crate::server::endpoints(state)
         .into_iter()
         .find(|e| host.is_some() && Uri::new(e).and_then(|u| u.host).as_deref() == host)
         .unwrap_or_else(|| issuer(state));
@@ -912,20 +912,6 @@ pub async fn start_device(
         expires_in: DEVICE_CODE_TTL,
         interval: DEVICE_INTERVAL,
     })
-}
-
-/// The addresses apps may reach the server at (Thalia.Server.endpoints/0): the
-/// `server.endpoints` setting, or the issuer when it isn't set.
-///
-/// Approximation: the Elixir server also lists this machine's interface addresses when the
-/// setting is empty. Private helper until the media-core `server` module has `endpoints`.
-fn endpoints(state: &AppState) -> Vec<String> {
-    let saved = state.settings().server_endpoints;
-    if saved.is_empty() {
-        vec![issuer(state)]
-    } else {
-        saved
-    }
 }
 
 // User codes are short, so two could collide: try again with a new one.

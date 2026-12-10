@@ -4,9 +4,6 @@
 //! (below, with `me/languages.rs`) are private copies of what the media core will own
 //! (Thalia.Media, Thalia.Preferences, Thalia.Scanner.Languages): dedupe once those land.
 
-mod items;
-mod languages;
-
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -14,14 +11,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde_json::{Map, Value, json};
-use sqlx::types::Json as SqlJson;
 
 use crate::accounts::changeset::Errors;
-use crate::db::Pool;
-use crate::db::models::UserPreferences;
 use crate::error::{ApiError, ApiResult};
 use crate::media_tokens;
-use crate::scope::{Scope, role_scopes};
+use crate::preferences::{self, Playback, PlaybackChanges};
+use crate::scope::role_scopes;
 use crate::state::AppState;
 use crate::users;
 use crate::web::api::users::device_json;
@@ -84,15 +79,6 @@ async fn show(State(state): State<AppState>, Auth(scope): Auth) -> Json<Value> {
 
 // ---- playback preferences (Thalia.Preferences) ----
 
-const MAX_LANGUAGES: usize = 8;
-const MODES: &[&str] = &["off", "forced", "foreign", "always"];
-
-struct Playback {
-    audio_languages: Vec<String>,
-    subtitle_languages: Vec<String>,
-    subtitle_mode: String,
-}
-
 fn preferences_json(p: &Playback) -> Json<Value> {
     Json(json!({
         "audioLanguages": p.audio_languages,
@@ -101,74 +87,35 @@ fn preferences_json(p: &Playback) -> Json<Value> {
     }))
 }
 
-/// The user's preferences; the defaults (no languages, subtitles off) until they save some.
-async fn get_playback(db: &Pool, scope: &Scope) -> sqlx::Result<Playback> {
-    let row =
-        sqlx::query_as::<_, UserPreferences>("SELECT * FROM user_preferences WHERE user_id = ?")
-            .bind(scope.user.id)
-            .fetch_optional(db)
-            .await?;
-    Ok(match row {
-        Some(r) => Playback {
-            audio_languages: r.audio_languages.0,
-            subtitle_languages: r.subtitle_languages.0,
-            subtitle_mode: r.subtitle_mode,
-        },
-        None => Playback {
-            audio_languages: vec![],
-            subtitle_languages: vec![],
-            subtitle_mode: "off".into(),
-        },
-    })
-}
-
 async fn preferences(State(state): State<AppState>, Auth(scope): Auth) -> ApiResult<Json<Value>> {
-    Ok(preferences_json(&get_playback(state.db(), &scope).await?))
+    Ok(preferences_json(
+        &preferences::get_playback(&state, &scope).await?,
+    ))
 }
 
-// Playback.changeset's languages: three-letter codes, lower case, duplicates dropped, at most 8.
-fn languages(value: &Value, field: &str, errors: &mut Errors) -> Vec<String> {
-    let Some(list) = value.as_array() else {
-        errors.add(field, "is invalid");
-        return vec![];
-    };
-    let Some(codes) = list
-        .iter()
-        .map(|v| v.as_str().map(str::to_string))
-        .collect::<Option<Vec<String>>>()
-    else {
-        errors.add(field, "is invalid");
-        return vec![];
-    };
-    let mut out: Vec<String> = vec![];
-    for code in codes {
-        // en and eng are eng; a code that isn't a language is kept as typed, for the error.
-        let code = code.trim().to_lowercase();
-        let code = languages::code(&code).map_or(code, str::to_string);
-        if !out.contains(&code) {
-            out.push(code);
+/// A list of strings, or "is invalid" for the field (Ecto's cast of `{:array, :string}`).
+fn strings(value: Value, field: &str, errors: &mut Errors) -> Vec<String> {
+    match value {
+        Value::Array(list) => match list
+            .into_iter()
+            .map(|v| v.as_str().map(str::to_string))
+            .collect()
+        {
+            Some(codes) => codes,
+            None => {
+                errors.add(field, "is invalid");
+                vec![]
+            }
+        },
+        _ => {
+            errors.add(field, "is invalid");
+            vec![]
         }
     }
-    if out.len() > MAX_LANGUAGES {
-        errors.add(
-            field,
-            format!("should have at most {MAX_LANGUAGES} item(s)"),
-        );
-    }
-    let bad: Vec<&str> = out
-        .iter()
-        .filter(|c| !(c.len() == 3 && c.bytes().all(|b| b.is_ascii_lowercase())))
-        .map(String::as_str)
-        .collect();
-    if !bad.is_empty() {
-        errors.add(
-            field,
-            format!("{}: use language codes, like en or eng", bad.join(", ")),
-        );
-    }
-    out
 }
 
+/// PUT /me/preferences: what's left out goes back to its default (no languages, subtitles
+/// off), as MeController does before Thalia.Preferences.save_playback checks the rest.
 async fn save_preferences(
     State(state): State<AppState>,
     Auth(scope): Auth,
@@ -180,26 +127,18 @@ async fn save_preferences(
         Some(v) => Some(v.clone()),
     };
     let mut errors = Errors::default();
-    let audio = languages(
-        &field("audioLanguages").unwrap_or(json!([])),
+    let audio = strings(
+        field("audioLanguages").unwrap_or(json!([])),
         "audio_languages",
         &mut errors,
     );
-    let subtitles = languages(
-        &field("subtitleLanguages").unwrap_or(json!([])),
+    let subtitles = strings(
+        field("subtitleLanguages").unwrap_or(json!([])),
         "subtitle_languages",
         &mut errors,
     );
     let mode = match field("subtitleMode").unwrap_or(json!("off")) {
-        Value::String(s) if s.trim().is_empty() => {
-            errors.add("subtitle_mode", "can't be blank");
-            String::new()
-        }
-        Value::String(s) if MODES.contains(&s.as_str()) => s,
-        Value::String(s) => {
-            errors.add("subtitle_mode", "is invalid");
-            s
-        }
+        Value::String(s) => s,
         _ => {
             errors.add("subtitle_mode", "is invalid");
             String::new()
@@ -208,23 +147,17 @@ async fn save_preferences(
     if !errors.is_empty() {
         return Err(errors.into());
     }
-    sqlx::query(
-        "INSERT INTO user_preferences (user_id, audio_languages, subtitle_languages, subtitle_mode) \
-         VALUES (?, ?, ?, ?) ON CONFLICT (user_id) DO UPDATE SET \
-         audio_languages = excluded.audio_languages, subtitle_languages = excluded.subtitle_languages, \
-         subtitle_mode = excluded.subtitle_mode",
+    let saved = preferences::save_playback(
+        &state,
+        &scope,
+        PlaybackChanges {
+            audio_languages: Some(audio),
+            subtitle_languages: Some(subtitles),
+            subtitle_mode: Some(mode),
+        },
     )
-    .bind(scope.user.id)
-    .bind(SqlJson(&audio))
-    .bind(SqlJson(&subtitles))
-    .bind(&mode)
-    .execute(state.db())
     .await?;
-    Ok(preferences_json(&Playback {
-        audio_languages: audio,
-        subtitle_languages: subtitles,
-        subtitle_mode: mode,
-    }))
+    Ok(preferences_json(&saved))
 }
 
 // ---- continue watching and history (library:read) ----
@@ -236,9 +169,8 @@ async fn continue_watching(
 ) -> ApiResult<Json<Value>> {
     scope.require("library:read")?;
     let page = q.page()?;
-    Ok(Json(
-        items::continue_watching(state.db(), scope.user.id, page).await?,
-    ))
+    let page = crate::media::continue_watching(&state, &scope, page).await?;
+    Ok(Json(crate::web::api::items::page_json(&page)))
 }
 
 async fn history(
@@ -248,9 +180,8 @@ async fn history(
 ) -> ApiResult<Json<Value>> {
     scope.require("library:read")?;
     let page = q.page()?;
-    Ok(Json(
-        items::watch_history(state.db(), scope.user.id, page).await?,
-    ))
+    let page = crate::media::watch_history(&state, &scope, page).await?;
+    Ok(Json(crate::web::api::items::page_json(&page)))
 }
 
 // ---- devices, password, sign-out (Thalia.Users) ----

@@ -159,3 +159,40 @@ mod tests {
         }
     }
 }
+
+/// A NUMERIC column (Ecto's `:float` in ecto_sqlite3): SQLite keeps a whole number such as 7.0
+/// as the INTEGER 7, which a plain `f64` refuses to decode. Read and write those columns as
+/// `Numeric` (or `CAST(col AS REAL)` in the SELECT).
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Numeric(pub f64);
+
+impl Type<Sqlite> for Numeric {
+    fn type_info() -> SqliteTypeInfo {
+        <f64 as Type<Sqlite>>::type_info()
+    }
+    fn compatible(ty: &SqliteTypeInfo) -> bool {
+        <f64 as Type<Sqlite>>::compatible(ty) || <i64 as Type<Sqlite>>::compatible(ty)
+    }
+}
+
+impl<'q> Encode<'q, Sqlite> for Numeric {
+    fn encode_by_ref(
+        &self,
+        buf: &mut <Sqlite as sqlx::Database>::ArgumentBuffer,
+    ) -> Result<IsNull, BoxDynError> {
+        <f64 as Encode<'q, Sqlite>>::encode(self.0, buf)
+    }
+}
+
+impl<'r> Decode<'r, Sqlite> for Numeric {
+    fn decode(value: SqliteValueRef<'r>) -> Result<Self, BoxDynError> {
+        <f64 as Decode<'r, Sqlite>>::decode(value).map(Numeric)
+    }
+}
+
+impl From<Numeric> for f64 {
+    fn from(n: Numeric) -> f64 {
+        n.0
+    }
+}
