@@ -1,0 +1,12 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "proprietary"
+
+[profile.dev.package."*"]
+# Dependencies optimised even in debug builds: image scaling and crypto are slow otherwise.
+opt-level = 2
