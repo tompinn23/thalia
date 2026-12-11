@@ -121,7 +121,7 @@ async fn a_remux_copies_the_streams_into_segments_cut_at_the_keyframes() {
     assert_eq!(keyframes, "[0,2000,4000,6000,8000,10000,12000]");
     assert_eq!(source, "index");
 
-    let dir = crate::transcode::transcodes_dir(state).join(&session);
+    let dir = state.transcoder.dir().join(&session);
     assert!(dir.is_dir());
     let close = format!("/api/v1/sessions/{session}");
     assert_eq!(

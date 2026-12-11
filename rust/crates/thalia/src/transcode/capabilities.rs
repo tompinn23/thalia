@@ -31,8 +31,9 @@ use serde::Serialize;
 use tokio::sync::OnceCell;
 
 use super::hw_device::{HwDevice, Kind};
+use crate::config::SharedSettings;
 use crate::ffmpeg::Ffmpeg;
-use crate::state::AppState;
+use crate::now_playing::NowPlaying;
 
 /// An encoder that works here.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,71 +108,67 @@ pub fn tone_map_filter(mapper: ToneMapper, format: &str) -> String {
 /// The Vulkan device libplacebo runs on is made under this name: `-filter_hw_device vk`.
 pub const VULKAN_DEVICE: &str = "vk";
 
-/// Handle kept in `AppState::services`: the probe's result, once it's run.
+/// What this machine's ffmpeg can do: the probe's result, once it's run.
+#[derive(Clone)]
 pub struct Capabilities {
-    probed: OnceCell<Arc<Caps>>,
+    ffmpeg: Ffmpeg,
+    settings: SharedSettings,
+    probed: Arc<OnceCell<Arc<Caps>>>,
 }
 
 impl Capabilities {
-    pub fn new() -> Self {
+    pub fn new(ffmpeg: Ffmpeg, settings: SharedSettings) -> Self {
         Capabilities {
-            probed: OnceCell::new(),
+            ffmpeg,
+            settings,
+            probed: Arc::new(OnceCell::new()),
         }
     }
-}
 
-impl Default for Capabilities {
-    fn default() -> Self {
-        Self::new()
+    /// Starts the probe in the background (from `AppState::start`).
+    pub fn spawn(&self) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            this.get().await;
+        });
     }
-}
 
-/// Starts the probe in the background (from `AppState::start`).
-pub async fn start(state: &AppState) -> anyhow::Result<()> {
-    let state = state.clone();
-    tokio::spawn(async move {
-        get(&state).await;
-    });
-    Ok(())
-}
+    /// What this machine can do; waits for the startup probe when it's still running (and runs
+    /// it when nothing started it).
+    pub async fn get(&self) -> Arc<Caps> {
+        self.probed
+            .get_or_init(|| async {
+                #[cfg(test)]
+                {
+                    // One probe for every test's state: it takes seconds, and the answer is the
+                    // same.
+                    static SHARED: OnceCell<Arc<Caps>> = OnceCell::const_new();
+                    let hardware = self.settings.get().transcode_hardware;
+                    SHARED
+                        .get_or_init(|| async { Arc::new(probe(&self.ffmpeg, hardware).await) })
+                        .await
+                        .clone()
+                }
+                #[cfg(not(test))]
+                {
+                    Arc::new(probe(&self.ffmpeg, self.settings.get().transcode_hardware).await)
+                }
+            })
+            .await
+            .clone()
+    }
 
-/// What this machine can do; waits for the startup probe when it's still running (and runs it
-/// when nothing started it).
-pub async fn get(state: &AppState) -> Arc<Caps> {
-    state
-        .services
-        .capabilities
-        .probed
-        .get_or_init(|| async {
-            #[cfg(test)]
-            {
-                // One probe for every test's state: it takes seconds, and the answer is the same.
-                static SHARED: OnceCell<Arc<Caps>> = OnceCell::const_new();
-                let hardware = state.settings().transcode_hardware;
-                let ffmpeg = state.ffmpeg.clone();
-                SHARED
-                    .get_or_init(|| async { Arc::new(probe(&ffmpeg, hardware).await) })
-                    .await
-                    .clone()
-            }
-            #[cfg(not(test))]
-            {
-                Arc::new(
-                    probe(
-                        &state.ffmpeg.clone(),
-                        state.settings().transcode_hardware,
-                    )
-                    .await,
-                )
-            }
-        })
-        .await
-        .clone()
-}
+    /// What this machine can do, or None while the startup probe is still running; never waits.
+    pub fn probed(&self) -> Option<Arc<Caps>> {
+        self.probed.get().cloned()
+    }
 
-/// What this machine can do, or None while the startup probe is still running; never waits.
-pub fn probed(state: &AppState) -> Option<Arc<Caps>> {
-    state.services.capabilities.probed.get().cloned()
+    /// What ffmpeg can do here, and what's playing now; None while the startup probe runs.
+    pub fn hardware_report(&self, now_playing: &NowPlaying) -> Option<HardwareReport> {
+        let caps = self.probed()?;
+        let hardware_enabled = self.settings.get().transcode_hardware;
+        build_report(&self.ffmpeg, &caps, hardware_enabled, now_playing)
+    }
 }
 
 // ---- the probe ----
@@ -681,10 +678,12 @@ static HARDWARE_FILTERS: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// What ffmpeg can do here, and what's playing now; None while the startup probe runs.
-pub fn hardware_report(state: &AppState) -> Option<HardwareReport> {
-    let caps = probed(state)?;
-    let hardware_enabled = state.settings().transcode_hardware;
+fn build_report(
+    ffmpeg: &Ffmpeg,
+    caps: &Caps,
+    hardware_enabled: bool,
+    now_playing: &NowPlaying,
+) -> Option<HardwareReport> {
     let render_device_present =
         (!caps.windows).then(|| std::path::Path::new(&caps.vaapi_device).exists());
     let cpu_tone_mapping = caps.filter("zscale") && caps.filter("tonemap");
@@ -725,18 +724,16 @@ pub fn hardware_report(state: &AppState) -> Option<HardwareReport> {
         .cloned()
         .collect();
     filters.sort();
-    let methods: Vec<String> = state
-        .now_playing
+    let methods: Vec<String> = now_playing
         .active()
         .into_iter()
         .map(|e| e.decision.method)
         .collect();
     let count = |m: &str| methods.iter().filter(|x| *x == m).count();
-    let ffmpeg = state.ffmpeg.clone();
     let notes = hardware_notes(
         hardware_enabled,
         &encoders,
-        &caps,
+        caps,
         render_device_present,
         cpu_tone_mapping,
     );
@@ -819,13 +816,14 @@ mod tests {
     #[tokio::test]
     async fn probes_the_system_ffmpeg_and_reports() {
         let t = crate::testing::app().await;
-        assert!(hardware_report(&t.state).is_none());
-        let caps = get(&t.state).await;
+        let capabilities = &t.state.capabilities;
+        assert!(capabilities.hardware_report(&t.state.now_playing).is_none());
+        let caps = capabilities.get().await;
         // The system ffmpeg in development has libx264 and the aac encoder.
         assert_eq!(caps.encoders["h264"].name, "libx264");
         assert_eq!(caps.encoders["aac"].kind, Kind::Software);
         assert!(caps.filter("scale"));
-        let report = hardware_report(&t.state).unwrap();
+        let report = capabilities.hardware_report(&t.state.now_playing).unwrap();
         assert!(report.encoders.iter().any(|e| e.encoder == "libx264"));
         assert_eq!(report.load.transcodes, 0);
         assert!(

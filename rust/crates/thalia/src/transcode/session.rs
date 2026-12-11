@@ -33,16 +33,18 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use super::Sessions;
 use super::capabilities::Caps;
 use super::plan::{BurnText, Plan};
 use super::playlist;
 use super::segmenting::{self, Segments};
 use crate::db::models::FileKeyframes;
+use crate::ffmpeg::Ffmpeg;
 use crate::ffmpeg::{self, FfmpegProcess};
+use crate::keyframes::Keyframes;
 use crate::media::MediaFile;
 use crate::playback::decision::Decision;
 use crate::probe::ProbeError;
-use crate::state::AppState;
 
 // A segment no further than this past where the run is gets waited for; further is a seek.
 const WAIT_AHEAD_MS: i64 = 2 * 6 * 1000;
@@ -169,14 +171,22 @@ pub struct Options {
     pub capabilities: Arc<Caps>,
 }
 
+/// What a session task needs from the server.
+pub struct Deps {
+    pub ffmpeg: Ffmpeg,
+    pub keyframes: Keyframes,
+    /// The registry the session leaves when it ends.
+    pub sessions: Sessions,
+}
+
 /// Starts the session's task, its first segments already being written.
-pub fn start(state: &AppState, options: Options) -> SessionHandle {
+pub fn start(deps: Deps, options: Options) -> SessionHandle {
     let (tx, rx) = mpsc::unbounded_channel();
     let handle = SessionHandle {
         owner_id: options.owner_id,
         tx: tx.clone(),
     };
-    let session = Session::new(state.clone(), options, tx);
+    let session = Session::new(deps, options, tx);
     tokio::spawn(session.run(rx));
     handle
 }
@@ -227,7 +237,7 @@ impl Waiter {
 }
 
 struct Session {
-    state: AppState,
+    deps: Deps,
     id: String,
     tx: mpsc::UnboundedSender<Msg>,
     file: MediaFile,
@@ -261,7 +271,7 @@ struct Session {
 }
 
 impl Session {
-    fn new(state: AppState, o: Options, tx: mpsc::UnboundedSender<Msg>) -> Session {
+    fn new(deps: Deps, o: Options, tx: mpsc::UnboundedSender<Msg>) -> Session {
         let copy_video = o.decision.video.as_ref().is_some_and(|v| v.copy);
         let groups = if copy_video {
             segmenting::group_starts(&o.boundaries, segmenting::MIN_REMUX_SEGMENT_MS)
@@ -270,7 +280,7 @@ impl Session {
         };
         let tag = format!("session {}", &o.id[..8.min(o.id.len())]);
         Session {
-            state,
+            deps,
             id: o.id,
             tx,
             read_ahead_ms: 2_000 * super::plan::burst_seconds(o.decision.method),
@@ -347,7 +357,7 @@ impl Session {
     // Kills ffmpeg, deletes the segments and leaves the registry. Waiting callers get `closed`
     // as their senders go.
     async fn terminate(mut self) {
-        self.state.services.transcode.remove(&self.id);
+        self.deps.sessions.remove(&self.id);
         self.waiters.clear();
         let mut tasks = vec![];
         if let Some(run) = self.run.take() {
@@ -604,7 +614,7 @@ impl Session {
             return;
         }
         let args = plan.args();
-        let process = match self.state.ffmpeg.open(&args) {
+        let process = match self.deps.ffmpeg.open(&args) {
             Ok(p) => p,
             Err(e) => {
                 self.fail(e.to_string());
@@ -733,7 +743,7 @@ impl Session {
         let Some(stored) = self.index_keyframes.take() else {
             return;
         };
-        if let Err(e) = self.state.keyframes.distrust(&stored).await {
+        if let Err(e) = self.deps.keyframes.distrust(&stored).await {
             tracing::error!(error = %e, "keyframes: database error");
         }
         let index = self
@@ -747,12 +757,13 @@ impl Session {
             self.tag,
             self.file.path
         );
-        let state = self.state.clone();
+        let keyframes = self.deps.keyframes.clone();
         let file = self.file.clone();
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let read = tokio::spawn(async move {
-                state.keyframes.fetch(&file, index)
+                keyframes
+                    .fetch(&file, index)
                     .await
                     .map_err(|e: ProbeError| e.to_string())
             })

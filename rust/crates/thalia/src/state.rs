@@ -35,6 +35,13 @@ pub struct Inner {
     // ---- end media, libraries, lists, preferences, server ----
     pub services: Services,
 
+    // ---- subtitles, transcode and playback ----
+    pub subtitles: crate::subtitles::Subtitles,
+    pub capabilities: crate::transcode::Capabilities,
+    pub transcoder: crate::transcode::Transcoder,
+    pub playback: crate::playback::Playback,
+    // ---- end subtitles, transcode and playback ----
+
     // ---- accounts, auth and OAuth ----
     pub media_tokens: crate::media_tokens::MediaTokens,
     pub accounts: crate::accounts::Accounts,
@@ -55,9 +62,6 @@ pub struct Services {
     pub trickplay: crate::trickplay::Queue,
     pub segments: crate::segments::Queue,
     pub chapter_images: crate::chapter_images::Queue,
-    pub subtitles: crate::subtitles::Jobs,
-    pub transcode: crate::transcode::Sessions,
-    pub capabilities: crate::transcode::capabilities::Capabilities,
 }
 
 impl std::ops::Deref for AppState {
@@ -76,15 +80,13 @@ impl AppState {
             trickplay: crate::trickplay::Queue::new(),
             segments: crate::segments::Queue::new(),
             chapter_images: crate::chapter_images::Queue::new(),
-            subtitles: crate::subtitles::Jobs::new(),
-            transcode: crate::transcode::Sessions::new(),
-            capabilities: crate::transcode::capabilities::Capabilities::new(),
         };
         let settings = SharedSettings::default();
         let events = Events::default();
         let probe = crate::probe::Probe::new();
         let keyframes = crate::keyframes::Keyframes::new(db.clone(), probe.clone());
-        let ffmpeg = crate::ffmpeg::Ffmpeg::configured(config.ffmpeg_path.clone(), settings.clone());
+        let ffmpeg =
+            crate::ffmpeg::Ffmpeg::configured(config.ffmpeg_path.clone(), settings.clone());
 
         // ---- media, libraries, lists, preferences, server ----
         let media = crate::media::Media::new(db.clone());
@@ -110,6 +112,31 @@ impl AppState {
         // ---- end media, libraries, lists, preferences, server ----
 
         let accounts_area = AccountsArea::new(&config, &db);
+
+        // ---- subtitles, transcode and playback ----
+        let subtitles = crate::subtitles::Subtitles::new(
+            ffmpeg.clone(),
+            media.clone(),
+            config.data_dir().join("subtitles"),
+        );
+        let capabilities = crate::transcode::Capabilities::new(ffmpeg.clone(), settings.clone());
+        let transcoder = crate::transcode::Transcoder::new(
+            ffmpeg.clone(),
+            keyframes.clone(),
+            capabilities.clone(),
+            config.data_dir().join("transcodes"),
+        );
+        let playback = crate::playback::Playback::new(
+            media.clone(),
+            preferences.clone(),
+            transcoder.clone(),
+            subtitles.clone(),
+            now_playing.clone(),
+            accounts_area.media_tokens.clone(),
+            probe.clone(),
+        );
+        // ---- end subtitles, transcode and playback ----
+
         AppState(Arc::new(Inner {
             // ---- accounts, auth and OAuth ----
             media_tokens: accounts_area.media_tokens,
@@ -139,6 +166,12 @@ impl AppState {
             health,
             discovery,
             services,
+            // ---- subtitles, transcode and playback ----
+            subtitles,
+            capabilities,
+            transcoder,
+            playback,
+            // ---- end subtitles, transcode and playback ----
         }))
     }
 
@@ -153,7 +186,7 @@ impl AppState {
 
     /// Starts the background work, in Thalia.Application's order. Call once, after migrating.
     pub async fn start(&self) -> anyhow::Result<()> {
-        crate::transcode::sweep(self).await;
+        self.transcoder.sweep().await;
         self.apps.ensure_built_in_clients().await?;
         self.server_settings.apply_saved().await?;
         self.setup.start().await?;
@@ -162,8 +195,8 @@ impl AppState {
         crate::trickplay::start(self).await?;
         crate::segments::start(self).await?;
         crate::chapter_images::start(self).await?;
-        crate::transcode::capabilities::start(self).await?;
-        crate::subtitles::start(self).await?;
+        self.capabilities.spawn();
+        self.subtitles.start().await?;
         Ok(())
     }
 
@@ -231,6 +264,34 @@ impl axum::extract::FromRef<AppState> for crate::discovery::Discovery {
 }
 
 // ---- end media, libraries, lists, preferences, server ----
+
+// ---- subtitles, transcode and playback ----
+
+impl axum::extract::FromRef<AppState> for crate::subtitles::Subtitles {
+    fn from_ref(s: &AppState) -> Self {
+        s.subtitles.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::transcode::Capabilities {
+    fn from_ref(s: &AppState) -> Self {
+        s.capabilities.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::transcode::Transcoder {
+    fn from_ref(s: &AppState) -> Self {
+        s.transcoder.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::playback::Playback {
+    fn from_ref(s: &AppState) -> Self {
+        s.playback.clone()
+    }
+}
+
+// ---- end subtitles, transcode and playback ----
 
 // ---- accounts, auth and OAuth ----
 

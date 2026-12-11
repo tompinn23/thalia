@@ -9,7 +9,7 @@
 //! quick.
 //!
 //! Cache entries are named after the source's size and modified time, so a changed file is
-//! extracted afresh. [`Jobs`] runs one job per entry at a time.
+//! extracted afresh. [`Subtitles`] runs one job per entry at a time.
 
 pub mod complexity;
 pub mod jobs;
@@ -17,13 +17,16 @@ pub mod text;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
 use crate::db::models::SubtitleFile;
+use crate::error::ApiResult;
+use crate::ffmpeg::Ffmpeg;
 use crate::media::{Complexity, MediaFile, MediaStream, StreamType};
-use crate::state::AppState;
+use crate::media::{Media, SubtitleSource};
 
 pub use jobs::Jobs;
 
@@ -117,74 +120,6 @@ fn lossless_format(codec: Option<&str>) -> Format {
     }
 }
 
-/// Subtitle stream `stream` of `file` as a `format` file in the cache. `sidecar` is the subtitle
-/// file the stream is, for an external one (`media::subtitle_source`). `Error::ImageSubtitle`
-/// for a picture format (PGS, VobSub, DVB), which can only be burned into the video.
-pub async fn subtitle(
-    state: &AppState,
-    file: &MediaFile,
-    stream: &MediaStream,
-    sidecar: Option<&SubtitleFile>,
-    format: Format,
-) -> Result<PathBuf, Error> {
-    if !text_subtitle(stream.codec.as_deref()) {
-        return Err(Error::ImageSubtitle);
-    }
-    match sidecar {
-        None => embedded(state, file, stream, format).await,
-        Some(sidecar) => self::sidecar(state, sidecar, format).await,
-    }
-}
-
-/// How demanding text subtitle stream `stream` is to draw (`complexity::classify`): measured
-/// from its ASS form for ASS and SSA, extracting it first if need be, so the first call for a
-/// file can read the whole file. Other text formats are `Plain`.
-pub async fn complexity(
-    state: &AppState,
-    file: &MediaFile,
-    stream: &MediaStream,
-    sidecar: Option<&SubtitleFile>,
-) -> Result<Complexity, Error> {
-    let codec = stream.codec.as_deref();
-    if matches!(codec, Some("ass" | "ssa")) {
-        let ass = subtitle(state, file, stream, sidecar, Format::Ass).await?;
-        let script = tokio::fs::read(&ass)
-            .await
-            .map_err(|e| Error::Failed(format!("{}: {e}", ass.display())))?;
-        Ok(complexity::classify(&String::from_utf8_lossy(&script)))
-    } else if text_subtitle(codec) {
-        Ok(Complexity::Plain)
-    } else {
-        Err(Error::ImageSubtitle)
-    }
-}
-
-/// What libass needs to paint a text subtitle into the video: the track as ASS and the folder
-/// holding the file's font attachments (None when it has none), all in the cache.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BurnFiles {
-    pub ass: PathBuf,
-    pub fonts: Option<PathBuf>,
-}
-
-pub async fn burn_files(
-    state: &AppState,
-    file: &MediaFile,
-    stream: &MediaStream,
-    sidecar: Option<&SubtitleFile>,
-) -> Result<BurnFiles, Error> {
-    let ass = subtitle(state, file, stream, sidecar, Format::Ass).await?;
-    let mut first = None;
-    for index in fonts(file).keys() {
-        let path = font(state, file, *index).await?;
-        first.get_or_insert(path);
-    }
-    Ok(BurnFiles {
-        ass,
-        fonts: first.and_then(|p| p.parent().map(Path::to_path_buf)),
-    })
-}
-
 /// The file's font attachments: stream index => Content-Type.
 pub fn fonts(file: &MediaFile) -> BTreeMap<i64, &'static str> {
     file.streams
@@ -199,247 +134,364 @@ pub fn fonts(file: &MediaFile) -> BTreeMap<i64, &'static str> {
         .collect()
 }
 
-/// Font attachment `index` of the file, in the cache. `Error::NotFound` for one it doesn't have.
-pub async fn font(state: &AppState, file: &MediaFile, index: i64) -> Result<PathBuf, Error> {
-    let fonts = fonts(file);
-    let dir = file_dir(state, file).join("fonts");
-    let wanted = dir.join(index.to_string());
-    if !fonts.contains_key(&index) {
-        return Err(Error::NotFound);
-    }
-    if wanted.exists() {
-        return Ok(wanted);
-    }
-    let job = {
-        let (state, file, dir, wanted, indexes) = (
-            state.clone(),
-            file.clone(),
-            dir.clone(),
-            wanted.clone(),
-            fonts.keys().copied().collect::<Vec<_>>(),
-        );
-        async move { ensure(&wanted, dump_fonts(&state, &file, &indexes, &dir)).await }
-    };
-    in_job(state, &dir, job, &wanted).await
+/// What libass needs to paint a text subtitle into the video: the track as ASS and the folder
+/// holding the file's font attachments (None when it has none), all in the cache.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BurnFiles {
+    pub ass: PathBuf,
+    pub fonts: Option<PathBuf>,
 }
 
-// --- streams inside media files ---------------------------------------------------------------
+/// Text subtitles and fonts, extracted and converted into a cache folder. One job per cache
+/// entry runs at a time.
+#[derive(Clone)]
+pub struct Subtitles {
+    ffmpeg: Ffmpeg,
+    media: Media,
+    /// The cache: `<data_dir>/subtitles`.
+    dir: Arc<PathBuf>,
+    jobs: Jobs,
+}
 
-fn file_dir(state: &AppState, file: &MediaFile) -> PathBuf {
-    cache_dir(
-        state,
-        &format!(
+impl Subtitles {
+    pub fn new(ffmpeg: Ffmpeg, media: Media, dir: PathBuf) -> Self {
+        Subtitles {
+            ffmpeg,
+            media,
+            dir: Arc::new(dir),
+            jobs: Jobs::new(),
+        }
+    }
+
+    /// Starts the background work (from `AppState::start`): jobs run as they're asked for.
+    pub async fn start(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    /// Stream `stream_index` of media file `file_id`: the file, the stream and the subtitle
+    /// file it is, for an external one.
+    pub async fn source(&self, file_id: i64, stream_index: i64) -> ApiResult<SubtitleSource> {
+        self.media.subtitle_source(file_id, stream_index).await
+    }
+
+    /// A media file by id, or None.
+    pub async fn file(&self, file_id: i64) -> ApiResult<Option<MediaFile>> {
+        self.media.get_file(file_id).await
+    }
+
+    /// Subtitle stream `stream` of `file` as a `format` file in the cache. `sidecar` is the
+    /// subtitle file the stream is, for an external one (`media::subtitle_source`).
+    /// `Error::ImageSubtitle` for a picture format (PGS, VobSub, DVB), which can only be burned
+    /// into the video.
+    pub async fn subtitle(
+        &self,
+        file: &MediaFile,
+        stream: &MediaStream,
+        sidecar: Option<&SubtitleFile>,
+        format: Format,
+    ) -> Result<PathBuf, Error> {
+        if !text_subtitle(stream.codec.as_deref()) {
+            return Err(Error::ImageSubtitle);
+        }
+        match sidecar {
+            None => self.embedded(file, stream, format).await,
+            Some(sidecar) => self.sidecar(sidecar, format).await,
+        }
+    }
+
+    /// How demanding text subtitle stream `stream` is to draw (`complexity::classify`): measured
+    /// from its ASS form for ASS and SSA, extracting it first if need be, so the first call for
+    /// a file can read the whole file. Other text formats are `Plain`.
+    pub async fn complexity(
+        &self,
+        file: &MediaFile,
+        stream: &MediaStream,
+        sidecar: Option<&SubtitleFile>,
+    ) -> Result<Complexity, Error> {
+        let codec = stream.codec.as_deref();
+        if matches!(codec, Some("ass" | "ssa")) {
+            let ass = self.subtitle(file, stream, sidecar, Format::Ass).await?;
+            let script = tokio::fs::read(&ass)
+                .await
+                .map_err(|e| Error::Failed(format!("{}: {e}", ass.display())))?;
+            Ok(complexity::classify(&String::from_utf8_lossy(&script)))
+        } else if text_subtitle(codec) {
+            Ok(Complexity::Plain)
+        } else {
+            Err(Error::ImageSubtitle)
+        }
+    }
+
+    pub async fn burn_files(
+        &self,
+        file: &MediaFile,
+        stream: &MediaStream,
+        sidecar: Option<&SubtitleFile>,
+    ) -> Result<BurnFiles, Error> {
+        let ass = self.subtitle(file, stream, sidecar, Format::Ass).await?;
+        let mut first = None;
+        for index in fonts(file).keys() {
+            let path = self.font(file, *index).await?;
+            first.get_or_insert(path);
+        }
+        Ok(BurnFiles {
+            ass,
+            fonts: first.and_then(|p| p.parent().map(Path::to_path_buf)),
+        })
+    }
+
+    /// Font attachment `index` of the file, in the cache. `Error::NotFound` for one it doesn't
+    /// have.
+    pub async fn font(&self, file: &MediaFile, index: i64) -> Result<PathBuf, Error> {
+        let fonts = fonts(file);
+        let dir = self.file_dir(file).join("fonts");
+        let wanted = dir.join(index.to_string());
+        if !fonts.contains_key(&index) {
+            return Err(Error::NotFound);
+        }
+        if wanted.exists() {
+            return Ok(wanted);
+        }
+        let job = {
+            let (this, file, dir, wanted, indexes) = (
+                self.clone(),
+                file.clone(),
+                dir.clone(),
+                wanted.clone(),
+                fonts.keys().copied().collect::<Vec<_>>(),
+            );
+            async move { ensure(&wanted, this.dump_fonts(&file, &indexes, &dir)).await }
+        };
+        self.in_job(&dir, job, &wanted).await
+    }
+
+    // --- streams inside media files -----------------------------------------------------------
+
+    fn file_dir(&self, file: &MediaFile) -> PathBuf {
+        self.cache_dir(&format!(
             "f{}-{}-{}",
             file.id,
             file.size_bytes,
             file.mtime.timestamp()
-        ),
-    )
-}
-
-async fn embedded(
-    state: &AppState,
-    file: &MediaFile,
-    stream: &MediaStream,
-    format: Format,
-) -> Result<PathBuf, Error> {
-    let dir = file_dir(state, file);
-    let lossless = lossless_format(stream.codec.as_deref());
-    let extracted = dir.join(format!("{}.{}", stream.stream_index, lossless.as_str()));
-    let wanted = dir.join(format!("{}.{}", stream.stream_index, format.as_str()));
-    if wanted.exists() {
-        return Ok(wanted);
+        ))
     }
-    let job = {
-        let (state, file, dir, extracted, wanted) = (
-            state.clone(),
-            file.clone(),
-            dir.clone(),
-            extracted.clone(),
-            wanted.clone(),
-        );
-        async move {
-            ensure(&extracted, extract_all(&state, &file, &dir)).await?;
-            ensure(&wanted, convert(&state, &extracted, format, &wanted)).await
-        }
-    };
-    in_job(state, &dir, job, &wanted).await
-}
 
-/// Every text subtitle stream of the file, each as <index>.<format>, in one read of the file.
-async fn extract_all(state: &AppState, file: &MediaFile, dir: &Path) -> Result<(), Error> {
-    let outputs: Vec<(i64, Format)> = file
-        .streams
-        .iter()
-        .filter(|s| {
-            s.stream_type == StreamType::Subtitle
-                && !s.external
-                && text_subtitle(s.codec.as_deref())
+    async fn embedded(
+        &self,
+        file: &MediaFile,
+        stream: &MediaStream,
+        format: Format,
+    ) -> Result<PathBuf, Error> {
+        let dir = self.file_dir(file);
+        let lossless = lossless_format(stream.codec.as_deref());
+        let extracted = dir.join(format!("{}.{}", stream.stream_index, lossless.as_str()));
+        let wanted = dir.join(format!("{}.{}", stream.stream_index, format.as_str()));
+        if wanted.exists() {
+            return Ok(wanted);
+        }
+        let job = {
+            let (this, file, dir, extracted, wanted) = (
+                self.clone(),
+                file.clone(),
+                dir.clone(),
+                extracted.clone(),
+                wanted.clone(),
+            );
+            async move {
+                ensure(&extracted, this.extract_all(&file, &dir)).await?;
+                ensure(&wanted, this.convert(&extracted, format, &wanted)).await
+            }
+        };
+        self.in_job(&dir, job, &wanted).await
+    }
+
+    /// Every text subtitle stream of the file, each as <index>.<format>, in one read of the file.
+    async fn extract_all(&self, file: &MediaFile, dir: &Path) -> Result<(), Error> {
+        let outputs: Vec<(i64, Format)> = file
+            .streams
+            .iter()
+            .filter(|s| {
+                s.stream_type == StreamType::Subtitle
+                    && !s.external
+                    && text_subtitle(s.codec.as_deref())
+            })
+            .map(|s| (s.stream_index, lossless_format(s.codec.as_deref())))
+            .collect();
+        in_work_dir(dir, "extract", |work| async move {
+            let mut args = vec!["-i".to_string(), file.path.clone()];
+            for (index, format) in &outputs {
+                let (codec, muxer, _) = format.ffmpeg();
+                args.extend([
+                    "-map".into(),
+                    format!("0:{index}"),
+                    "-c:s".into(),
+                    codec.into(),
+                    "-f".into(),
+                    muxer.into(),
+                    work.join(format!("{index}.{}", format.as_str()))
+                        .to_string_lossy()
+                        .into_owned(),
+                ]);
+            }
+            self.run_ffmpeg(
+                args,
+                EXTRACT_TIMEOUT,
+                &format!("extracting the subtitles of {}", file.path),
+            )
+            .await
         })
-        .map(|s| (s.stream_index, lossless_format(s.codec.as_deref())))
-        .collect();
-    in_work_dir(dir, "extract", |work| async move {
-        let mut args = vec!["-i".to_string(), file.path.clone()];
-        for (index, format) in &outputs {
-            let (codec, muxer, _) = format.ffmpeg();
-            args.extend([
-                "-map".into(),
-                format!("0:{index}"),
-                "-c:s".into(),
-                codec.into(),
-                "-f".into(),
-                muxer.into(),
-                work.join(format!("{index}.{}", format.as_str()))
-                    .to_string_lossy()
-                    .into_owned(),
-            ]);
-        }
-        ffmpeg(
-            state,
-            args,
-            EXTRACT_TIMEOUT,
-            &format!("extracting the subtitles of {}", file.path),
-        )
         .await
-    })
-    .await
-}
+    }
 
-async fn dump_fonts(
-    state: &AppState,
-    file: &MediaFile,
-    indexes: &[i64],
-    dir: &Path,
-) -> Result<(), Error> {
-    in_work_dir(dir, "dump", |work| async move {
-        let mut args = vec![];
-        for index in indexes {
-            args.push(format!("-dump_attachment:{index}"));
-            args.push(work.join(index.to_string()).to_string_lossy().into_owned());
-        }
-        // Nothing to write: the attachments are dumped while the input is opened.
-        args.extend(["-i", &file.path, "-t", "0", "-f", "null", "-"].map(String::from));
-        ffmpeg(
-            state,
-            args,
-            CONVERT_TIMEOUT,
-            &format!("extracting the fonts of {}", file.path),
-        )
+    async fn dump_fonts(&self, file: &MediaFile, indexes: &[i64], dir: &Path) -> Result<(), Error> {
+        in_work_dir(dir, "dump", |work| async move {
+            let mut args = vec![];
+            for index in indexes {
+                args.push(format!("-dump_attachment:{index}"));
+                args.push(work.join(index.to_string()).to_string_lossy().into_owned());
+            }
+            // Nothing to write: the attachments are dumped while the input is opened.
+            args.extend(["-i", &file.path, "-t", "0", "-f", "null", "-"].map(String::from));
+            self.run_ffmpeg(
+                args,
+                CONVERT_TIMEOUT,
+                &format!("extracting the fonts of {}", file.path),
+            )
+            .await
+        })
         .await
-    })
-    .await
-}
+    }
 
-// --- subtitle files next to the media -----------------------------------------------------------
+    // --- subtitle files next to the media -------------------------------------------------------
 
-async fn sidecar(
-    state: &AppState,
-    sidecar: &SubtitleFile,
-    format: Format,
-) -> Result<PathBuf, Error> {
-    let hash = hex::encode(Sha256::digest(sidecar.path.as_bytes()));
-    let dir = cache_dir(
-        state,
-        &format!(
+    async fn sidecar(&self, sidecar: &SubtitleFile, format: Format) -> Result<PathBuf, Error> {
+        let hash = hex::encode(Sha256::digest(sidecar.path.as_bytes()));
+        let dir = self.cache_dir(&format!(
             "s{}-{}-{}",
             &hash[..16],
             sidecar.size_bytes,
             sidecar.mtime.timestamp()
-        ),
-    );
-    let extension = Path::new(&sidecar.path)
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy().to_lowercase()))
-        .unwrap_or_default();
-    let utf8 = dir.join(format!("source{extension}"));
-    // Served as it is, decoded to UTF-8: but not an .ssa, which ffmpeg rewrites as real ASS.
-    let as_is = format_of_codec(&sidecar.codec) == Some(format) && sidecar.codec != "ssa";
-    let wanted = if as_is {
-        utf8.clone()
-    } else {
-        dir.join(format!("sidecar.{}", format.as_str()))
-    };
-    if wanted.exists() {
-        return Ok(wanted);
-    }
-    let job = {
-        let (state, source, dir_, utf8, wanted) = (
-            state.clone(),
-            sidecar.path.clone(),
-            dir.clone(),
-            utf8.clone(),
-            wanted.clone(),
-        );
-        async move {
-            let _ = dir_;
-            ensure(&utf8, async {
-                let bytes = tokio::fs::read(&source)
-                    .await
-                    .map_err(|e| Error::Failed(format!("{source}: {e}")))?;
-                let text = text::decode(&bytes).map_err(Error::Failed)?;
-                write_atomically(&utf8, &text).await
-            })
-            .await?;
-            ensure(&wanted, convert(&state, &utf8, format, &wanted)).await
+        ));
+        let extension = Path::new(&sidecar.path)
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy().to_lowercase()))
+            .unwrap_or_default();
+        let utf8 = dir.join(format!("source{extension}"));
+        // Served as it is, decoded to UTF-8: but not an .ssa, which ffmpeg rewrites as real ASS.
+        let as_is = format_of_codec(&sidecar.codec) == Some(format) && sidecar.codec != "ssa";
+        let wanted = if as_is {
+            utf8.clone()
+        } else {
+            dir.join(format!("sidecar.{}", format.as_str()))
+        };
+        if wanted.exists() {
+            return Ok(wanted);
         }
-    };
-    in_job(state, &dir, job, &wanted).await
-}
+        let job = {
+            let (this, source, utf8, wanted) = (
+                self.clone(),
+                sidecar.path.clone(),
+                utf8.clone(),
+                wanted.clone(),
+            );
+            async move {
+                ensure(&utf8, async {
+                    let bytes = tokio::fs::read(&source)
+                        .await
+                        .map_err(|e| Error::Failed(format!("{source}: {e}")))?;
+                    let text = text::decode(&bytes).map_err(Error::Failed)?;
+                    write_atomically(&utf8, &text).await
+                })
+                .await?;
+                ensure(&wanted, this.convert(&utf8, format, &wanted)).await
+            }
+        };
+        self.in_job(&dir, job, &wanted).await
+    }
 
-// --- ffmpeg and the cache -----------------------------------------------------------------------
+    // --- ffmpeg and the cache -------------------------------------------------------------------
 
-async fn convert(state: &AppState, from: &Path, format: Format, to: &Path) -> Result<(), Error> {
-    let (codec, muxer, _) = format.ffmpeg();
-    let dir = to.parent().expect("the cache entry has a folder");
-    let tmp = dir.join(format!(
-        ".convert-{}.{}",
-        uuid::Uuid::new_v4(),
-        format.as_str()
-    ));
-    let args = [
-        "-i",
-        &from.to_string_lossy(),
-        "-map",
-        "0:0",
-        "-c:s",
-        codec,
-        "-f",
-        muxer,
-        &tmp.to_string_lossy(),
-    ]
-    .map(String::from)
-    .to_vec();
-    let result = match ffmpeg(
-        state,
-        args,
-        CONVERT_TIMEOUT,
-        &format!("converting {} to {}", from.display(), format.as_str()),
-    )
-    .await
-    {
-        Ok(()) => tokio::fs::rename(&tmp, to)
-            .await
-            .map_err(|e| Error::Failed(format!("{}: {e}", to.display()))),
-        Err(e) => Err(e),
-    };
-    let _ = tokio::fs::remove_file(&tmp).await;
-    result
-}
-
-async fn ffmpeg(
-    state: &AppState,
-    args: Vec<String>,
-    timeout: Duration,
-    what: &str,
-) -> Result<(), Error> {
-    let mut all: Vec<String> = ["-nostdin", "-hide_banner", "-v", "error", "-y"]
+    async fn convert(&self, from: &Path, format: Format, to: &Path) -> Result<(), Error> {
+        let (codec, muxer, _) = format.ffmpeg();
+        let dir = to.parent().expect("the cache entry has a folder");
+        let tmp = dir.join(format!(
+            ".convert-{}.{}",
+            uuid::Uuid::new_v4(),
+            format.as_str()
+        ));
+        let args = [
+            "-i",
+            &from.to_string_lossy(),
+            "-map",
+            "0:0",
+            "-c:s",
+            codec,
+            "-f",
+            muxer,
+            &tmp.to_string_lossy(),
+        ]
         .map(String::from)
         .to_vec();
-    all.extend(args);
-    state.ffmpeg.clone()
-        .run(all, timeout, (), |_, ()| {})
-        .await
-        .map_err(|e| Error::Failed(format!("{what} failed: {e}")))
+        let result = match self
+            .run_ffmpeg(
+                args,
+                CONVERT_TIMEOUT,
+                &format!("converting {} to {}", from.display(), format.as_str()),
+            )
+            .await
+        {
+            Ok(()) => tokio::fs::rename(&tmp, to)
+                .await
+                .map_err(|e| Error::Failed(format!("{}: {e}", to.display()))),
+            Err(e) => Err(e),
+        };
+        let _ = tokio::fs::remove_file(&tmp).await;
+        result
+    }
+
+    async fn run_ffmpeg(
+        &self,
+        args: Vec<String>,
+        timeout: Duration,
+        what: &str,
+    ) -> Result<(), Error> {
+        let mut all: Vec<String> = ["-nostdin", "-hide_banner", "-v", "error", "-y"]
+            .map(String::from)
+            .to_vec();
+        all.extend(args);
+        self.ffmpeg
+            .clone()
+            .run(all, timeout, (), |_, ()| {})
+            .await
+            .map_err(|e| Error::Failed(format!("{what} failed: {e}")))
+    }
+
+    /// The job for `dir`; afterwards `wanted` should be there.
+    async fn in_job(
+        &self,
+        dir: &Path,
+        job: impl std::future::Future<Output = Result<(), Error>> + Send + 'static,
+        wanted: &Path,
+    ) -> Result<PathBuf, Error> {
+        tokio::fs::create_dir_all(dir)
+            .await
+            .map_err(|e| Error::Failed(format!("{}: {e}", dir.display())))?;
+        self.jobs
+            .run(dir.to_string_lossy().into_owned(), job, WAIT_TIMEOUT)
+            .await?;
+        if wanted.exists() {
+            Ok(wanted.to_path_buf())
+        } else {
+            Err(Error::Failed(format!(
+                "ffmpeg didn't write {}",
+                wanted.display()
+            )))
+        }
+    }
+
+    fn cache_dir(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
 }
 
 /// Runs `fun` in a fresh directory inside `dir`, then moves what it wrote into `dir`: what's in
@@ -467,27 +519,6 @@ where
     result
 }
 
-/// The job for `dir`; afterwards `wanted` should be there.
-async fn in_job(
-    state: &AppState,
-    dir: &Path,
-    job: impl std::future::Future<Output = Result<(), Error>> + Send + 'static,
-    wanted: &Path,
-) -> Result<PathBuf, Error> {
-    tokio::fs::create_dir_all(dir)
-        .await
-        .map_err(|e| Error::Failed(format!("{}: {e}", dir.display())))?;
-    Jobs::run(state, dir.to_string_lossy().into_owned(), job, WAIT_TIMEOUT).await?;
-    if wanted.exists() {
-        Ok(wanted.to_path_buf())
-    } else {
-        Err(Error::Failed(format!(
-            "ffmpeg didn't write {}",
-            wanted.display()
-        )))
-    }
-}
-
 async fn ensure(
     path: &Path,
     make: impl std::future::Future<Output = Result<(), Error>>,
@@ -500,15 +531,6 @@ async fn write_atomically(path: &Path, content: &[u8]) -> Result<(), Error> {
     let io = |e: std::io::Error| Error::Failed(format!("{}: {e}", path.display()));
     tokio::fs::write(&tmp, content).await.map_err(io)?;
     tokio::fs::rename(&tmp, path).await.map_err(io)
-}
-
-fn cache_dir(state: &AppState, name: &str) -> PathBuf {
-    state.config.data_dir().join("subtitles").join(name)
-}
-
-/// Starts the background work (from `AppState::start`): jobs run as they're asked for.
-pub async fn start(_state: &AppState) -> anyhow::Result<()> {
-    Ok(())
 }
 
 #[cfg(test)]
