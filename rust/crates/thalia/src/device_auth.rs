@@ -8,7 +8,7 @@
 
 use crate::db::models::User;
 use crate::db::{Pool, Ts};
-use crate::oauth::{self, DecideError};
+use crate::oauth::{self, DecideError, OAuth};
 use crate::scope::Scope;
 use crate::security::{self, Record};
 
@@ -21,42 +21,59 @@ pub struct Asked {
     pub grants: Vec<&'static str>,
 }
 
-/// The pending request for a typed code; None when there's none.
-pub async fn lookup(db: &Pool, user: &User, user_code: &str) -> sqlx::Result<Option<Asked>> {
-    Ok(oauth::get_pending_device(db, user_code)
-        .await?
-        .map(|(device, client)| Asked {
-            grants: oauth::describe_scopes(&device.scopes.0, user),
-            user_code: device.user_code,
-            client: client.name,
-        }))
+/// The person's side of the device flow: looking a code up, and allowing or denying it.
+#[derive(Clone)]
+pub struct DeviceAuth {
+    db: Pool,
+    oauth: OAuth,
 }
 
-/// Allows or denies a code, and records it. `authenticated_at` is when the user typed their
-/// password (the tokens' auth_time).
-pub async fn decide(
-    db: &Pool,
-    scope: &Scope,
-    authenticated_at: Option<Ts>,
-    user_code: &str,
-    approve: bool,
-) -> Result<(), DecideError> {
-    oauth::decide_device(db, &scope.user, authenticated_at, user_code, approve).await?;
-    let event_type = if approve {
-        "device_approved"
-    } else {
-        "device_denied"
-    };
-    security::record(
-        &mut *db.acquire().await?,
-        event_type,
-        Record {
-            user: Some(&scope.user),
-            by: Some(scope),
-            detail: Some(format!("code {user_code}")),
-            ..Default::default()
-        },
-    )
-    .await?;
-    Ok(())
+impl DeviceAuth {
+    pub fn new(db: Pool, oauth: OAuth) -> Self {
+        DeviceAuth { db, oauth }
+    }
+
+    /// The pending request for a typed code; None when there's none.
+    pub async fn lookup(&self, user: &User, user_code: &str) -> sqlx::Result<Option<Asked>> {
+        Ok(self
+            .oauth
+            .get_pending_device(user_code)
+            .await?
+            .map(|(device, client)| Asked {
+                grants: oauth::describe_scopes(&device.scopes.0, user),
+                user_code: device.user_code,
+                client: client.name,
+            }))
+    }
+
+    /// Allows or denies a code, and records it. `authenticated_at` is when the user typed their
+    /// password (the tokens' auth_time).
+    pub async fn decide(
+        &self,
+        scope: &Scope,
+        authenticated_at: Option<Ts>,
+        user_code: &str,
+        approve: bool,
+    ) -> Result<(), DecideError> {
+        self.oauth
+            .decide_device(&scope.user, authenticated_at, user_code, approve)
+            .await?;
+        let event_type = if approve {
+            "device_approved"
+        } else {
+            "device_denied"
+        };
+        security::record(
+            &mut *self.db.acquire().await?,
+            event_type,
+            Record {
+                user: Some(&scope.user),
+                by: Some(scope),
+                detail: Some(format!("code {user_code}")),
+                ..Default::default()
+            },
+        )
+        .await?;
+        Ok(())
+    }
 }

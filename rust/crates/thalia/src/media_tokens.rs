@@ -20,7 +20,7 @@
 //! refuses old tokens as signed with an unknown key. Same key and format as the Elixir server,
 //! so tokens it issued keep working.
 
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 
 use chrono::{DateTime, NaiveTime, Utc};
 use hmac::{Hmac, KeyInit, Mac};
@@ -28,8 +28,8 @@ use regex::Regex;
 use sha2::Sha256;
 
 use crate::accounts::secret::{b64url, secure_compare, sha256};
+use crate::db::Ts;
 use crate::db::models::User;
-use crate::db::{Pool, Ts};
 
 /// What a token opens: everything of one HLS session, one file's bytes (direct play), one
 /// file's subtitles and fonts, one file's trickplay thumbnails, one file's chapter pictures, or
@@ -111,17 +111,8 @@ pub enum MediaTokenError {
     NoAccount,
 }
 
-/// The derived key and its `kid`, per secret (derived once; PBKDF2 is slow on purpose).
-/// (secret_key_base, kid, key).
-type DerivedKeys = Vec<(String, String, [u8; 32])>;
-static KEYS: LazyLock<Mutex<DerivedKeys>> = LazyLock::new(|| Mutex::new(vec![]));
-
-/// The `kid` and key for a `secret_key_base`.
+/// The `kid` and key for a `secret_key_base` (PBKDF2, slow on purpose: derive it once).
 pub fn key(secret_key_base: &str) -> (String, [u8; 32]) {
-    let mut keys = KEYS.lock().unwrap();
-    if let Some((_, kid, key)) = keys.iter().find(|(s, _, _)| s == secret_key_base) {
-        return (kid.clone(), *key);
-    }
     let mut key = [0u8; 32];
     pbkdf2::pbkdf2_hmac::<Sha256>(
         secret_key_base.as_bytes(),
@@ -130,7 +121,6 @@ pub fn key(secret_key_base: &str) -> (String, [u8; 32]) {
         &mut key,
     );
     let kid: String = b64url(sha256(key)).chars().take(8).collect();
-    keys.push((secret_key_base.to_string(), kid.clone(), key));
     (kid, key)
 }
 
@@ -141,87 +131,94 @@ fn mac(key: &[u8; 32], grant: &Grant, iat: i64, user_id: i64) -> String {
     b64url(&out[..MAC_BYTES])
 }
 
-/// A token for `grant`, issued now to user `user_id`.
-pub fn issue(secret_key_base: &str, grant: &Grant, user_id: i64) -> String {
-    issue_at(secret_key_base, grant, user_id, Utc::now().timestamp())
+/// Issues and checks media tokens with the key derived from `secret_key_base`.
+#[derive(Clone)]
+pub struct MediaTokens {
+    kid: Arc<str>,
+    key: [u8; 32],
 }
 
-fn issue_at(secret_key_base: &str, grant: &Grant, user_id: i64, iat: i64) -> String {
-    let (kid, key) = key(secret_key_base);
-    format!(
-        "v1.{kid}.{}.{iat}.{user_id}.{}",
-        grant.code(),
-        mac(&key, grant, iat, user_id)
-    )
-}
-
-/// User `user_id`'s token for every item's artwork, and when it expires: the same all day, so
-/// image URLs made with it stay the same and cache.
-pub fn issue_images(secret_key_base: &str, user_id: i64) -> (String, Ts) {
-    let day = Utc::now()
-        .date_naive()
-        .and_time(NaiveTime::MIN)
-        .and_utc()
-        .timestamp();
-    let expires = DateTime::from_timestamp(day + IMAGES_LIFETIME_S, 0).unwrap_or_default();
-    (
-        issue_at(secret_key_base, &Grant::Images, user_id, day),
-        Ts::from(expires),
-    )
-}
-
-/// The user a token was issued to, when it's valid for `grant` (what the request's path needs,
-/// [`grant_for_path`]); else why not.
-pub fn verify(secret_key_base: &str, token: &str, grant: &Grant) -> Result<i64, MediaTokenError> {
-    use MediaTokenError::*;
-    let (kid, key) = key(secret_key_base);
-    if !SHAPE.is_match(token) {
-        return Err(Malformed);
-    }
-    let parts: Vec<&str> = token.split('.').collect();
-    let [_, token_kid, code, iat, user_id, token_mac] = parts.as_slice() else {
-        return Err(Malformed);
-    };
-    if *code != grant.code() {
-        return Err(WrongUrl);
-    }
-    if *token_kid != kid {
-        return Err(UnknownKey);
-    }
-    let iat: i64 = iat.parse().map_err(|_| Malformed)?;
-    let user_id: i64 = user_id.parse().map_err(|_| Malformed)?;
-    // Compared as text, so a token has one spelling; in constant time, so how much of a guess
-    // matched doesn't show in how long a refusal takes.
-    if !secure_compare(token_mac, mac(&key, grant, iat, user_id)) {
-        return Err(WrongUrl);
-    }
-    let now = Utc::now().timestamp();
-    if iat > now + CLOCK_SKEW_S {
-        return Err(FromTheFuture);
-    }
-    if now > iat + grant.lifetime() + CLOCK_SKEW_S {
-        return Err(Expired);
-    }
-    Ok(user_id)
-}
-
-/// The user a token is valid for `grant` for, while their account still exists and isn't
-/// disabled; else why not.
-pub async fn authenticate(
-    db: &Pool,
-    secret_key_base: &str,
-    token: &str,
-    grant: &Grant,
-) -> Result<User, MediaTokenError> {
-    let user_id = verify(secret_key_base, token, grant)?;
-    match crate::accounts::get_user(db, user_id).await {
-        Ok(Some(u)) if !u.disabled => Ok(u),
-        Ok(Some(_)) => Err(MediaTokenError::Disabled),
-        Ok(None) => Err(MediaTokenError::NoAccount),
-        Err(e) => {
-            tracing::error!(error = %e, "media token: reading the user failed");
-            Err(MediaTokenError::NoAccount)
+impl MediaTokens {
+    /// Derives the key from `secret_key_base` (once: PBKDF2 is slow on purpose).
+    pub fn new(secret_key_base: &str) -> Self {
+        let (kid, key) = key(secret_key_base);
+        MediaTokens {
+            kid: kid.into(),
+            key,
         }
+    }
+
+    /// A token for `grant`, issued now to user `user_id`.
+    pub fn issue(&self, grant: &Grant, user_id: i64) -> String {
+        self.issue_at(grant, user_id, Utc::now().timestamp())
+    }
+
+    fn issue_at(&self, grant: &Grant, user_id: i64, iat: i64) -> String {
+        format!(
+            "v1.{}.{}.{iat}.{user_id}.{}",
+            self.kid,
+            grant.code(),
+            mac(&self.key, grant, iat, user_id)
+        )
+    }
+
+    /// User `user_id`'s token for every item's artwork, and when it expires: the same all day,
+    /// so image URLs made with it stay the same and cache.
+    pub fn issue_images(&self, user_id: i64) -> (String, Ts) {
+        let day = Utc::now()
+            .date_naive()
+            .and_time(NaiveTime::MIN)
+            .and_utc()
+            .timestamp();
+        let expires = DateTime::from_timestamp(day + IMAGES_LIFETIME_S, 0).unwrap_or_default();
+        (
+            self.issue_at(&Grant::Images, user_id, day),
+            Ts::from(expires),
+        )
+    }
+
+    /// The user a token was issued to, when it's valid for `grant` (what the request's path
+    /// needs, [`grant_for_path`]); else why not. Whether that account still exists and isn't
+    /// disabled is for the caller to check.
+    pub fn verify(&self, token: &str, grant: &Grant) -> Result<i64, MediaTokenError> {
+        use MediaTokenError::*;
+        if !SHAPE.is_match(token) {
+            return Err(Malformed);
+        }
+        let parts: Vec<&str> = token.split('.').collect();
+        let [_, token_kid, code, iat, user_id, token_mac] = parts.as_slice() else {
+            return Err(Malformed);
+        };
+        if *code != grant.code() {
+            return Err(WrongUrl);
+        }
+        if *token_kid != &*self.kid {
+            return Err(UnknownKey);
+        }
+        let iat: i64 = iat.parse().map_err(|_| Malformed)?;
+        let user_id: i64 = user_id.parse().map_err(|_| Malformed)?;
+        // Compared as text, so a token has one spelling; in constant time, so how much of a
+        // guess matched doesn't show in how long a refusal takes.
+        if !secure_compare(token_mac, mac(&self.key, grant, iat, user_id)) {
+            return Err(WrongUrl);
+        }
+        let now = Utc::now().timestamp();
+        if iat > now + CLOCK_SKEW_S {
+            return Err(FromTheFuture);
+        }
+        if now > iat + grant.lifetime() + CLOCK_SKEW_S {
+            return Err(Expired);
+        }
+        Ok(user_id)
+    }
+}
+
+/// Whether the account a media token was issued to may use it: it exists and isn't disabled.
+pub fn check_user(user: Option<User>) -> Result<User, MediaTokenError> {
+    match user {
+        Some(u) if !u.disabled => Ok(u),
+        Some(_) => Err(MediaTokenError::Disabled),
+        None => Err(MediaTokenError::NoAccount),
     }
 }
 
@@ -269,6 +266,10 @@ mod tests {
 
     const SECRET: &str = "test-secret-key-base-that-is-at-least-sixty-four-bytes-long-0123456789";
 
+    fn tokens() -> MediaTokens {
+        MediaTokens::new(SECRET)
+    }
+
     #[test]
     fn derives_the_key_as_the_elixir_server_does() {
         // Computed with Python's hashlib (PBKDF2-HMAC-SHA256, 1000 iterations) and hmac.
@@ -279,43 +280,45 @@ mod tests {
         );
         assert_eq!(kid, "WnoL5b75");
         assert_eq!(
-            issue_at(SECRET, &Grant::File(42), 7, 1_700_000_000),
+            tokens().issue_at(&Grant::File(42), 7, 1_700_000_000),
             "v1.WnoL5b75.f.1700000000.7.Np17-0k_jCtfko-3gSg5BA"
         );
     }
 
     #[test]
     fn verifies_only_for_its_url_and_time() {
-        let token = issue(SECRET, &Grant::File(42), 7);
-        assert_eq!(verify(SECRET, &token, &Grant::File(42)), Ok(7));
+        let m = tokens();
+        let other = MediaTokens::new("another secret");
+        let token = m.issue(&Grant::File(42), 7);
+        assert_eq!(m.verify(&token, &Grant::File(42)), Ok(7));
         assert_eq!(
-            verify(SECRET, &token, &Grant::File(43)),
+            m.verify(&token, &Grant::File(43)),
             Err(MediaTokenError::WrongUrl)
         );
         assert_eq!(
-            verify(SECRET, &token, &Grant::Trickplay(42)),
+            m.verify(&token, &Grant::Trickplay(42)),
             Err(MediaTokenError::WrongUrl)
         );
         assert_eq!(
-            verify("another secret", &token, &Grant::File(42)),
+            other.verify(&token, &Grant::File(42)),
             Err(MediaTokenError::UnknownKey)
         );
         assert_eq!(
-            verify(SECRET, "nonsense", &Grant::File(42)),
+            m.verify("nonsense", &Grant::File(42)),
             Err(MediaTokenError::Malformed)
         );
-        let old = issue_at(SECRET, &Grant::File(42), 7, 1_700_000_000);
+        let old = m.issue_at(&Grant::File(42), 7, 1_700_000_000);
         assert_eq!(
-            verify(SECRET, &old, &Grant::File(42)),
+            m.verify(&old, &Grant::File(42)),
             Err(MediaTokenError::Expired)
         );
-        let future = issue_at(SECRET, &Grant::File(42), 7, Utc::now().timestamp() + 600);
+        let future = m.issue_at(&Grant::File(42), 7, Utc::now().timestamp() + 600);
         assert_eq!(
-            verify(SECRET, &future, &Grant::File(42)),
+            m.verify(&future, &Grant::File(42)),
             Err(MediaTokenError::FromTheFuture)
         );
-        let (images, expires) = issue_images(SECRET, 7);
-        assert_eq!(verify(SECRET, &images, &Grant::Images), Ok(7));
+        let (images, expires) = m.issue_images(7);
+        assert_eq!(m.verify(&images, &Grant::Images), Ok(7));
         assert!(expires > Ts::now());
     }
 

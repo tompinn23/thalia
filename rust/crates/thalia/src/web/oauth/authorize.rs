@@ -11,8 +11,7 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 
-use crate::oauth::{self, AuthorizeError, AuthorizeRequest, Params, uri};
-use crate::state::AppState;
+use crate::oauth::{self, AuthorizeError, AuthorizeRequest, OAuth, Params, uri};
 use crate::web::auth::Browser;
 use crate::web::pages::{self, Consent, ErrorPage, redirect};
 
@@ -23,16 +22,16 @@ enum Decision {
     Denied,
 }
 
-pub async fn authorize(State(state): State<AppState>, browser: Browser, uri: Uri) -> Response {
+pub async fn authorize(State(oauth): State<OAuth>, browser: Browser, uri: Uri) -> Response {
     let params = uri.query().map(uri::decode_query).unwrap_or_default();
-    handle(&state, browser, params, Decision::Ask).await
+    handle(&oauth, browser, params, Decision::Ask).await
 }
 
 /// The consent page's answer. Its hidden fields repeat the original request, which is checked
 /// again from scratch: nothing in the form is trusted. The CSRF check means only thalia's own
 /// page can send it.
 pub async fn consent(
-    State(state): State<AppState>,
+    State(oauth): State<OAuth>,
     browser: Browser,
     uri: Uri,
     headers: HeaderMap,
@@ -49,17 +48,12 @@ pub async fn consent(
     };
     params.remove("decision");
     params.remove("_csrf_token");
-    handle(&state, browser, params, decision).await
+    handle(&oauth, browser, params, decision).await
 }
 
-async fn handle(
-    state: &AppState,
-    browser: Browser,
-    params: Params,
-    decision: Decision,
-) -> Response {
-    match oauth::check_authorize_request(state.db(), &params).await {
-        Ok(request) => continue_with(state, browser, request, params, decision).await,
+async fn handle(oauth: &OAuth, browser: Browser, params: Params, decision: Decision) -> Response {
+    match oauth.check_authorize_request(&params).await {
+        Ok(request) => continue_with(oauth, browser, request, params, decision).await,
         Err(AuthorizeError::Page(description)) => {
             let mut browser = browser;
             let page = ErrorPage::new(&mut browser, "Can't sign in", description);
@@ -75,14 +69,14 @@ async fn handle(
                 ("error_description", Some(error.description)),
                 ("state", client_state),
             ];
-            let res = back_to_client(state, &redirect_uri, &mut answer);
+            let res = back_to_client(oauth, &redirect_uri, &mut answer);
             browser.respond(res)
         }
     }
 }
 
 async fn continue_with(
-    state: &AppState,
+    oauth: &OAuth,
     mut browser: Browser,
     request: AuthorizeRequest,
     mut params: Params,
@@ -107,14 +101,14 @@ async fn continue_with(
         return to_login(browser, &params);
     }
     if login_needed && prompt == Some("none") {
-        return error_to_client(state, browser, &request, "login_required", "Not signed in");
+        return error_to_client(oauth, browser, &request, "login_required", "Not signed in");
     }
     let Some(user) = user.filter(|_| !login_needed) else {
         return to_login(browser, &params);
     };
     if ask && prompt == Some("none") {
         return error_to_client(
-            state,
+            oauth,
             browser,
             &request,
             "consent_required",
@@ -137,7 +131,7 @@ async fn continue_with(
     }
     if decision == Decision::Denied {
         return error_to_client(
-            state,
+            oauth,
             browser,
             &request,
             "access_denied",
@@ -147,18 +141,18 @@ async fn continue_with(
     if browser.session.oauth_login_after.is_some() {
         browser.session_mut().oauth_login_after = None;
     }
-    match oauth::issue_code(state.db(), &request, &user, authenticated_at).await {
+    match oauth.issue_code(&request, &user, authenticated_at).await {
         Ok(code) => {
             let mut answer = vec![("code", Some(code)), ("state", request.state.clone())];
-            let res = back_to_client(state, &request.redirect_uri, &mut answer);
+            let res = back_to_client(oauth, &request.redirect_uri, &mut answer);
             browser.respond(res)
         }
-        Err(e) => error_to_client(state, browser, &request, &e.error, &e.description),
+        Err(e) => error_to_client(oauth, browser, &request, &e.error, &e.description),
     }
 }
 
 fn error_to_client(
-    state: &AppState,
+    oauth: &OAuth,
     browser: Browser,
     request: &AuthorizeRequest,
     error: &str,
@@ -169,7 +163,7 @@ fn error_to_client(
         ("error_description", Some(description.to_string())),
         ("state", request.state.clone()),
     ];
-    let res = back_to_client(state, &request.redirect_uri, &mut answer);
+    let res = back_to_client(oauth, &request.redirect_uri, &mut answer);
     browser.respond(res)
 }
 
@@ -198,7 +192,7 @@ fn to_login(mut browser: Browser, params: &Params) -> Response {
 /// Adds the answer to the redirect URI's own query (it may have one), plus `iss` (RFC 9207) so
 /// the app can tell which server answered.
 fn back_to_client(
-    state: &AppState,
+    oauth: &OAuth,
     redirect_uri: &str,
     answer: &mut Vec<(&str, Option<String>)>,
 ) -> Response {
@@ -216,7 +210,7 @@ fn back_to_client(
             merged.insert(k.to_string(), v);
         }
     }
-    merged.insert("iss".into(), oauth::issuer(state));
+    merged.insert("iss".into(), oauth.issuer());
     let mut location = format!("{base}?{}", uri::encode_query(&merged));
     if let Some(f) = fragment {
         location.push('#');

@@ -5,7 +5,7 @@
 //! until they expire, while a newer one signs. There's always one key signing: the newest active
 //! one; the first time a token is signed and there is none, one is made.
 //!
-//! [`rotate`]: a new key, published at once and signing `PUBLISH_AHEAD_SECONDS` later, so
+//! [`Keys::rotate`]: a new key, published at once and signing `PUBLISH_AHEAD_SECONDS` later, so
 //! verifiers have fetched it by the time tokens carry its `kid`; the old ones retire once the
 //! last token they sign has expired. Immediately (for a key that got out), the new key signs at
 //! once and the old ones stop verifying, so every token they signed stops working: apps refresh
@@ -31,106 +31,118 @@ use crate::security::seconds_from_now;
 
 const PUBLISH_AHEAD_SECONDS: i64 = 600;
 
-/// The key to sign with now: its `kid` and the private key.
-pub async fn signing_key(db: &Pool) -> anyhow::Result<(String, EncodingKey)> {
-    let now = Ts::now();
-    let key = sqlx::query_as::<_, SigningKey>(
-        "SELECT * FROM signing_keys WHERE use = 'access_token' AND activates_at <= ? \
-         AND (retired_at IS NULL OR retired_at > ?) ORDER BY activates_at DESC LIMIT 1",
-    )
-    .bind(now)
-    .bind(now)
-    .fetch_optional(db)
-    .await?;
-    let key = match key {
-        Some(k) => k,
-        None => create_key(db).await?,
-    };
-    Ok((key.kid.clone(), encoding_key(&key.private_jwk)?))
+/// The signing keys (a repository over `signing_keys`).
+#[derive(Clone)]
+pub struct Keys {
+    db: Pool,
 }
 
-/// The public key for `kid`, unless it's unknown or retired.
-pub async fn public_key(db: &Pool, kid: &str) -> anyhow::Result<Option<DecodingKey>> {
-    let key = sqlx::query_as::<_, SigningKey>("SELECT * FROM signing_keys WHERE kid = ?")
-        .bind(kid)
-        .fetch_optional(db)
-        .await?;
-    match key {
-        Some(k) if !retired(&k, Ts::now()) => {
-            let (n, e) = public_parts(&k.private_jwk)?;
-            Ok(Some(DecodingKey::from_rsa_components(&n, &e)?))
-        }
-        _ => Ok(None),
+impl Keys {
+    pub fn new(db: Pool) -> Self {
+        Keys { db }
     }
-}
 
-/// Every key that isn't retired, as a JWK Set (RFC 7517) for `/oauth/jwks`.
-pub async fn jwks(db: &Pool) -> anyhow::Result<Value> {
-    let keys = sqlx::query_as::<_, SigningKey>(
-        "SELECT * FROM signing_keys WHERE retired_at IS NULL OR retired_at > ? ORDER BY inserted_at",
-    )
-    .bind(Ts::now())
-    .fetch_all(db)
-    .await?;
-    let mut out = vec![];
-    for key in keys {
-        let (n, e) = public_parts(&key.private_jwk)?;
-        out.push(
-            json!({"kty": "RSA", "n": n, "e": e, "kid": key.kid, "use": "sig", "alg": key.alg}),
-        );
-    }
-    Ok(json!({ "keys": out }))
-}
-
-/// Every key, newest first: signing, pending and retiring ones (retired ones are deleted).
-pub async fn list(db: &Pool) -> sqlx::Result<Vec<SigningKey>> {
-    sqlx::query_as::<_, SigningKey>(
-        "SELECT * FROM signing_keys ORDER BY inserted_at DESC, activates_at DESC",
-    )
-    .fetch_all(db)
-    .await
-}
-
-/// A new key, and the old ones retired: when the last token they sign has expired, or with
-/// `immediate` at once. Returns the new key's `kid`.
-pub async fn rotate(db: &Pool, immediate: bool) -> anyhow::Result<String> {
-    let now = Ts::now();
-    let activates_at = if immediate {
-        now
-    } else {
-        seconds_from_now(PUBLISH_AHEAD_SECONDS)
-    };
-    let retire_at = if immediate {
-        now
-    } else {
-        Ts::from(activates_at.0 + chrono::Duration::seconds(crate::oauth::ACCESS_TOKEN_TTL))
-    };
-    // Made before the transaction: generating a key takes a moment.
-    let jwk = generate_jwk()?;
-    let mut tx = db.begin().await?;
-    // The old keys sign until the new one does, then verify what they signed until it expires.
-    sqlx::query(
-        "UPDATE signing_keys SET retired_at = ? WHERE retired_at IS NULL OR retired_at > ?",
-    )
-    .bind(retire_at)
-    .bind(retire_at)
-    .execute(&mut *tx)
-    .await?;
-    // Keys done verifying before now; those retired just now stay listed until the next.
-    sqlx::query("DELETE FROM signing_keys WHERE retired_at < ?")
+    /// The key to sign with now: its `kid` and the private key.
+    pub async fn signing_key(&self) -> anyhow::Result<(String, EncodingKey)> {
+        let now = Ts::now();
+        let key = sqlx::query_as::<_, SigningKey>(
+            "SELECT * FROM signing_keys WHERE use = 'access_token' AND activates_at <= ? \
+             AND (retired_at IS NULL OR retired_at > ?) ORDER BY activates_at DESC LIMIT 1",
+        )
         .bind(now)
+        .bind(now)
+        .fetch_optional(&self.db)
+        .await?;
+        let key = match key {
+            Some(k) => k,
+            None => self.create_key().await?,
+        };
+        Ok((key.kid.clone(), encoding_key(&key.private_jwk)?))
+    }
+
+    /// The public key for `kid`, unless it's unknown or retired.
+    pub async fn public_key(&self, kid: &str) -> anyhow::Result<Option<DecodingKey>> {
+        let key = sqlx::query_as::<_, SigningKey>("SELECT * FROM signing_keys WHERE kid = ?")
+            .bind(kid)
+            .fetch_optional(&self.db)
+            .await?;
+        match key {
+            Some(k) if !retired(&k, Ts::now()) => {
+                let (n, e) = public_parts(&k.private_jwk)?;
+                Ok(Some(DecodingKey::from_rsa_components(&n, &e)?))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Every key that isn't retired, as a JWK Set (RFC 7517) for `/oauth/jwks`.
+    pub async fn jwks(&self) -> anyhow::Result<Value> {
+        let keys = sqlx::query_as::<_, SigningKey>(
+            "SELECT * FROM signing_keys WHERE retired_at IS NULL OR retired_at > ? ORDER BY inserted_at",
+        )
+        .bind(Ts::now())
+        .fetch_all(&self.db)
+        .await?;
+        let mut out = vec![];
+        for key in keys {
+            let (n, e) = public_parts(&key.private_jwk)?;
+            out.push(
+                json!({"kty": "RSA", "n": n, "e": e, "kid": key.kid, "use": "sig", "alg": key.alg}),
+            );
+        }
+        Ok(json!({ "keys": out }))
+    }
+
+    /// Every key, newest first: signing, pending and retiring ones (retired ones are deleted).
+    pub async fn list(&self) -> sqlx::Result<Vec<SigningKey>> {
+        sqlx::query_as::<_, SigningKey>(
+            "SELECT * FROM signing_keys ORDER BY inserted_at DESC, activates_at DESC",
+        )
+        .fetch_all(&self.db)
+        .await
+    }
+
+    /// A new key, and the old ones retired: when the last token they sign has expired, or with
+    /// `immediate` at once. Returns the new key's `kid`.
+    pub async fn rotate(&self, immediate: bool) -> anyhow::Result<String> {
+        let now = Ts::now();
+        let activates_at = if immediate {
+            now
+        } else {
+            seconds_from_now(PUBLISH_AHEAD_SECONDS)
+        };
+        let retire_at = if immediate {
+            now
+        } else {
+            Ts::from(activates_at.0 + chrono::Duration::seconds(crate::oauth::ACCESS_TOKEN_TTL))
+        };
+        // Made before the transaction: generating a key takes a moment.
+        let jwk = generate_jwk()?;
+        let mut tx = self.db.begin().await?;
+        // The old keys sign until the new one does, then verify what they signed until it expires.
+        sqlx::query(
+            "UPDATE signing_keys SET retired_at = ? WHERE retired_at IS NULL OR retired_at > ?",
+        )
+        .bind(retire_at)
+        .bind(retire_at)
         .execute(&mut *tx)
         .await?;
-    let key = insert_key(&mut tx, jwk, activates_at).await?;
-    tx.commit().await?;
-    Ok(key.kid)
-}
+        // Keys done verifying before now; those retired just now stay listed until the next.
+        sqlx::query("DELETE FROM signing_keys WHERE retired_at < ?")
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        let key = insert_key(&mut tx, jwk, activates_at).await?;
+        tx.commit().await?;
+        Ok(key.kid)
+    }
 
-/// Makes a new 2048-bit RSA key that signs from now.
-pub async fn create_key(db: &Pool) -> anyhow::Result<SigningKey> {
-    let jwk = generate_jwk()?;
-    let mut conn = db.acquire().await?;
-    insert_key(&mut conn, jwk, Ts::now()).await
+    /// Makes a new 2048-bit RSA key that signs from now.
+    pub async fn create_key(&self) -> anyhow::Result<SigningKey> {
+        let jwk = generate_jwk()?;
+        let mut conn = self.db.acquire().await?;
+        insert_key(&mut conn, jwk, Ts::now()).await
+    }
 }
 
 async fn insert_key(
@@ -238,8 +250,8 @@ pub fn encoding_key(jwk: &str) -> anyhow::Result<EncodingKey> {
 mod tests {
     use super::*;
 
-    async fn db() -> Pool {
-        crate::db::connect_memory().await.unwrap()
+    async fn keys() -> Keys {
+        Keys::new(crate::db::connect_memory().await.unwrap())
     }
 
     fn kids(jwks: &Value) -> Vec<String> {
@@ -270,18 +282,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_rotation_publishes_the_new_key_first() {
-        let db = db().await;
-        let (old, _) = signing_key(&db).await.unwrap();
-        let new = rotate(&db, false).await.unwrap();
+        let keys = keys().await;
+        let (old, _) = keys.signing_key().await.unwrap();
+        let new = keys.rotate(false).await.unwrap();
 
         // Published ahead, the old key still signing and verifying.
-        assert_eq!(signing_key(&db).await.unwrap().0, old);
+        assert_eq!(keys.signing_key().await.unwrap().0, old);
         let mut both = vec![old.clone(), new.clone()];
         both.sort();
-        assert_eq!(kids(&jwks(&db).await.unwrap()), both);
-        assert!(public_key(&db, &old).await.unwrap().is_some());
+        assert_eq!(kids(&keys.jwks().await.unwrap()), both);
+        assert!(keys.public_key(&old).await.unwrap().is_some());
 
-        let listed = list(&db).await.unwrap();
+        let listed = keys.list().await.unwrap();
         assert_eq!(listed.len(), 2);
         // Same second: newest first by activates_at.
         assert_eq!(listed[0].kid, new);
@@ -292,14 +304,14 @@ mod tests {
 
     #[tokio::test]
     async fn an_immediate_rotation_stops_the_old_keys() {
-        let db = db().await;
-        let (old, _) = signing_key(&db).await.unwrap();
-        let pending = rotate(&db, false).await.unwrap();
-        let leaked = rotate(&db, true).await.unwrap();
+        let keys = keys().await;
+        let (old, _) = keys.signing_key().await.unwrap();
+        let pending = keys.rotate(false).await.unwrap();
+        let leaked = keys.rotate(true).await.unwrap();
 
-        assert_eq!(signing_key(&db).await.unwrap().0, leaked);
-        assert!(public_key(&db, &old).await.unwrap().is_none());
-        assert!(public_key(&db, &pending).await.unwrap().is_none());
-        assert_eq!(kids(&jwks(&db).await.unwrap()), [leaked]);
+        assert_eq!(keys.signing_key().await.unwrap().0, leaked);
+        assert!(keys.public_key(&old).await.unwrap().is_none());
+        assert!(keys.public_key(&pending).await.unwrap().is_none());
+        assert_eq!(kids(&keys.jwks().await.unwrap()), [leaked]);
     }
 }

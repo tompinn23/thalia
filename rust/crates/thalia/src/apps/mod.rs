@@ -5,9 +5,9 @@
 //!
 //! ## Built-in clients
 //!
-//! calliope's iOS and TV apps are made by [`ensure_built_in_clients`] (run as the server
+//! calliope's iOS and TV apps are made by [`Apps::ensure_built_in_clients`] (run as the server
 //! starts) with fixed UUIDs, so they're the same on every server. Released builds of those apps
-//! send the old readable ids ("calliope-ios", "calliope-tv"); [`get_client`] accepts those as
+//! send the old readable ids ("calliope-ios", "calliope-tv"); [`Apps::get_client`] accepts those as
 //! aliases, so they keep working until the apps are updated to the UUIDs.
 
 use sqlx::SqliteConnection;
@@ -20,7 +20,6 @@ use crate::error::ApiError;
 use crate::oauth::uri::Uri;
 use crate::scope::{ALL_SCOPES, Scope};
 use crate::security::{self, Record};
-use crate::state::AppState;
 use crate::validation::FieldErrors;
 
 /// A registered app. Renders as the API's `OAuthClient`.
@@ -95,32 +94,6 @@ fn hyphenated_uuid(s: &str) -> Option<String> {
         .map(|u| u.hyphenated().to_string())
 }
 
-/// A client by its id (or a built-in client's old readable alias), or None. Anything that
-/// isn't a UUID is simply not found.
-pub async fn get_client(db: &Pool, client_id: Option<&str>) -> sqlx::Result<Option<Client>> {
-    let Some(client_id) = client_id else {
-        return Ok(None);
-    };
-    let id = BUILT_IN
-        .iter()
-        .find(|b| b.alias == client_id)
-        .map_or(client_id, |b| b.client_id);
-    let Some(uuid) = hyphenated_uuid(id) else {
-        return Ok(None);
-    };
-    sqlx::query_as::<_, Client>("SELECT * FROM oauth_clients WHERE client_id = ?")
-        .bind(uuid)
-        .fetch_optional(db)
-        .await
-}
-
-/// Every client, built-in ones first.
-pub async fn list_clients(db: &Pool) -> sqlx::Result<Vec<Client>> {
-    sqlx::query_as::<_, Client>("SELECT * FROM oauth_clients ORDER BY built_in DESC, name ASC")
-        .fetch_all(db)
-        .await
-}
-
 /// https anywhere, http only to this machine (RFC 8252 §7.3), or an app's own scheme like
 /// `org.yonside.calliope:` (§7.1). No fragments.
 pub fn valid_redirect_uri(uri: &str) -> bool {
@@ -187,8 +160,9 @@ impl NewClient {
     }
 }
 
-/// Registers a public client with a newly generated UUID `client_id`, recording who did.
-pub async fn create_client(
+/// Registers a public client with a newly generated UUID `client_id`, recording who did, on
+/// `db` (a transaction, or see [`Apps::create_client`]).
+pub async fn insert_client(
     db: &mut SqliteConnection,
     scope: &Scope,
     new: &NewClient,
@@ -231,50 +205,95 @@ async fn record(
     .await
 }
 
-/// Removes a client, signing out everyone using it (its codes and tokens go with it).
-/// Built-in clients refuse.
-pub async fn delete_client(db: &Pool, scope: &Scope, client_id: &str) -> Result<(), AppsError> {
-    let client = get_client(db, Some(client_id))
-        .await?
-        .ok_or(AppsError::NotFound)?;
-    if client.built_in {
-        return Err(AppsError::BuiltIn);
-    }
-    let mut conn = db.acquire().await?;
-    sqlx::query("DELETE FROM oauth_clients WHERE client_id = ?")
-        .bind(&client.client_id)
-        .execute(&mut *conn)
-        .await?;
-    record(&mut conn, "client_deleted", scope, &client).await?;
-    Ok(())
+/// The registered OAuth clients.
+#[derive(Clone)]
+pub struct Apps {
+    db: Pool,
 }
 
-/// Creates (or updates) calliope's built-in clients. Safe to run again.
-pub async fn ensure_built_in_clients(state: &AppState) -> anyhow::Result<()> {
-    let now = Ts::now();
-    for app in BUILT_IN {
-        let redirect_uris: Vec<&str> = app.redirect_uris.to_vec();
-        let grant_types: Vec<&str> = app.grant_types.to_vec();
-        sqlx::query(
-            "INSERT INTO oauth_clients (client_id, name, redirect_uris, scopes, grant_types, built_in, inserted_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6) \
-             ON CONFLICT (client_id) DO UPDATE SET name = excluded.name, \
-               redirect_uris = excluded.redirect_uris, scopes = excluded.scopes, \
-               grant_types = excluded.grant_types, built_in = 1, updated_at = excluded.updated_at \
-             WHERE name IS NOT excluded.name OR redirect_uris IS NOT excluded.redirect_uris \
-               OR scopes IS NOT excluded.scopes OR grant_types IS NOT excluded.grant_types \
-               OR built_in IS NOT 1",
-        )
-        .bind(app.client_id)
-        .bind(app.name)
-        .bind(Json(&redirect_uris))
-        .bind(Json(APP_SCOPES))
-        .bind(Json(&grant_types))
-        .bind(now)
-        .execute(state.db())
-        .await?;
+impl Apps {
+    pub fn new(db: Pool) -> Self {
+        Apps { db }
     }
-    Ok(())
+
+    /// A client by its id (or a built-in client's old readable alias), or None. Anything that
+    /// isn't a UUID is simply not found.
+    pub async fn get_client(&self, client_id: Option<&str>) -> sqlx::Result<Option<Client>> {
+        let Some(client_id) = client_id else {
+            return Ok(None);
+        };
+        let id = BUILT_IN
+            .iter()
+            .find(|b| b.alias == client_id)
+            .map_or(client_id, |b| b.client_id);
+        let Some(uuid) = hyphenated_uuid(id) else {
+            return Ok(None);
+        };
+        sqlx::query_as::<_, Client>("SELECT * FROM oauth_clients WHERE client_id = ?")
+            .bind(uuid)
+            .fetch_optional(&self.db)
+            .await
+    }
+
+    /// Every client, built-in ones first.
+    pub async fn list_clients(&self) -> sqlx::Result<Vec<Client>> {
+        sqlx::query_as::<_, Client>("SELECT * FROM oauth_clients ORDER BY built_in DESC, name ASC")
+            .fetch_all(&self.db)
+            .await
+    }
+
+    /// Registers a public client with a newly generated UUID `client_id`, recording who did.
+    pub async fn create_client(&self, scope: &Scope, new: &NewClient) -> Result<Client, AppsError> {
+        let mut conn = self.db.acquire().await?;
+        insert_client(&mut conn, scope, new).await
+    }
+
+    /// Removes a client, signing out everyone using it (its codes and tokens go with it).
+    /// Built-in clients refuse.
+    pub async fn delete_client(&self, scope: &Scope, client_id: &str) -> Result<(), AppsError> {
+        let client = self
+            .get_client(Some(client_id))
+            .await?
+            .ok_or(AppsError::NotFound)?;
+        if client.built_in {
+            return Err(AppsError::BuiltIn);
+        }
+        let mut conn = self.db.acquire().await?;
+        sqlx::query("DELETE FROM oauth_clients WHERE client_id = ?")
+            .bind(&client.client_id)
+            .execute(&mut *conn)
+            .await?;
+        record(&mut conn, "client_deleted", scope, &client).await?;
+        Ok(())
+    }
+
+    /// Creates (or updates) calliope's built-in clients. Safe to run again.
+    pub async fn ensure_built_in_clients(&self) -> anyhow::Result<()> {
+        let now = Ts::now();
+        for app in BUILT_IN {
+            let redirect_uris: Vec<&str> = app.redirect_uris.to_vec();
+            let grant_types: Vec<&str> = app.grant_types.to_vec();
+            sqlx::query(
+                "INSERT INTO oauth_clients (client_id, name, redirect_uris, scopes, grant_types, built_in, inserted_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6) \
+                 ON CONFLICT (client_id) DO UPDATE SET name = excluded.name, \
+                   redirect_uris = excluded.redirect_uris, scopes = excluded.scopes, \
+                   grant_types = excluded.grant_types, built_in = 1, updated_at = excluded.updated_at \
+                 WHERE name IS NOT excluded.name OR redirect_uris IS NOT excluded.redirect_uris \
+                   OR scopes IS NOT excluded.scopes OR grant_types IS NOT excluded.grant_types \
+                   OR built_in IS NOT 1",
+            )
+            .bind(app.client_id)
+            .bind(app.name)
+            .bind(Json(&redirect_uris))
+            .bind(Json(APP_SCOPES))
+            .bind(Json(&grant_types))
+            .bind(now)
+            .execute(&self.db)
+            .await?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -334,10 +353,15 @@ mod tests {
     #[tokio::test]
     async fn clients() {
         let t = crate::testing::app().await;
-        ensure_built_in_clients(&t.state).await.unwrap();
-        ensure_built_in_clients(&t.state).await.unwrap();
         let db = t.state.db();
-        let ios = get_client(db, Some("calliope-ios")).await.unwrap().unwrap();
+        let apps = Apps::new(db.clone());
+        apps.ensure_built_in_clients().await.unwrap();
+        apps.ensure_built_in_clients().await.unwrap();
+        let ios = apps
+            .get_client(Some("calliope-ios"))
+            .await
+            .unwrap()
+            .unwrap();
         assert!(ios.built_in);
         assert_eq!(ios.scopes.0, APP_SCOPES);
 
@@ -349,23 +373,23 @@ mod tests {
             grant_types: vec!["authorization_code".into()],
             scopes: vec!["openid".into()],
         };
-        let mut conn = db.acquire().await.unwrap();
-        let client = create_client(&mut conn, &scope, &new).await.unwrap();
+        let client = apps.create_client(&scope, &new).await.unwrap();
         let invalid = NewClient::default();
+        let mut conn = db.acquire().await.unwrap();
         assert!(matches!(
-            create_client(&mut conn, &scope, &invalid).await,
+            insert_client(&mut conn, &scope, &invalid).await,
             Err(AppsError::Invalid(_))
         ));
         drop(conn);
 
-        assert_eq!(list_clients(db).await.unwrap().len(), 3);
+        assert_eq!(apps.list_clients().await.unwrap().len(), 3);
         assert!(matches!(
-            delete_client(db, &scope, &ios.client_id).await,
+            apps.delete_client(&scope, &ios.client_id).await,
             Err(AppsError::BuiltIn)
         ));
-        delete_client(db, &scope, &client.client_id).await.unwrap();
+        apps.delete_client(&scope, &client.client_id).await.unwrap();
         assert!(matches!(
-            delete_client(db, &scope, &client.client_id).await,
+            apps.delete_client(&scope, &client.client_id).await,
             Err(AppsError::NotFound)
         ));
     }

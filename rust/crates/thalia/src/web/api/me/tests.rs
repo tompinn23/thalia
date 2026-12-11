@@ -160,9 +160,7 @@ async fn an_admin_manages_accounts() {
 #[tokio::test]
 async fn an_admin_manages_apps() {
     let t = testing::app().await;
-    crate::apps::ensure_built_in_clients(&t.state)
-        .await
-        .unwrap();
+    t.state.apps.ensure_built_in_clients().await.unwrap();
     let admin = user_fixture(&t.state, "admin", "admin").await;
     let mut b = Browser::new(&t.state, &admin).await;
     let body = json!({"name": "kodi", "redirectUris": ["https://kodi.example/cb"]});
@@ -290,7 +288,10 @@ async fn what_admins_and_sign_ins_do_is_in_the_audit_log() {
 #[tokio::test]
 async fn keys_are_listed_and_rotated() {
     let t = testing::app().await;
-    crate::oauth::keys::signing_key(t.state.db()).await.unwrap();
+    crate::oauth::keys::Keys::new(t.state.db().clone())
+        .signing_key()
+        .await
+        .unwrap();
     let admin = user_fixture(&t.state, "admin", "admin").await;
     let mut b = Browser::new(&t.state, &admin).await;
     let res = b.post("/api/v1/keys/rotate", json!({})).await;
@@ -337,7 +338,7 @@ async fn post_setup(state: &AppState, body: Value) -> TestResponse {
 #[tokio::test]
 async fn the_setup_token_makes_the_first_admin_once() {
     let t = testing::app().await;
-    t.state.services.setup.set_token_for_test("the-token");
+    t.state.setup.set_token_for_test("the-token");
     let open = Client::new().get(&t.state, "/api/v1/setup").await;
     assert_eq!(open.json(), json!({"open": true}));
     assert_eq!(open.headers["cache-control"], "no-store");
@@ -389,7 +390,7 @@ async fn the_setup_token_makes_the_first_admin_once() {
 #[tokio::test]
 async fn too_many_wrong_setup_tokens_close_setup_for_a_while() {
     let t = testing::app().await;
-    t.state.services.setup.set_token_for_test("the-token");
+    t.state.setup.set_token_for_test("the-token");
     for _ in 0..10 {
         assert_eq!(
             post_setup(&t.state, json!({"token": "guess"})).await.status,
@@ -421,10 +422,7 @@ async fn me_shows_the_account_and_an_image_token() {
     assert!(me["imageTokenExpiresAt"].is_string());
     // It opens artwork (GET/HEAD of image paths only).
     let grant = crate::media_tokens::Grant::Images;
-    assert_eq!(
-        crate::media_tokens::verify(&t.state.config.secret_key_base, token, &grant).unwrap(),
-        user.id
-    );
+    assert_eq!(t.state.media_tokens.verify(token, &grant).unwrap(), user.id);
 }
 
 #[tokio::test]

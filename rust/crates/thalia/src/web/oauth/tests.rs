@@ -22,9 +22,7 @@ const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 /// A test app with the built-in clients, as the server makes them as it starts.
 async fn app() -> testing::TestApp {
     let t = testing::app().await;
-    crate::apps::ensure_built_in_clients(&t.state)
-        .await
-        .unwrap();
+    t.state.apps.ensure_built_in_clients().await.unwrap();
     t
 }
 
@@ -287,10 +285,7 @@ async fn registered_app(t: &testing::TestApp) -> Vec<(String, String)> {
         grant_types: vec!["authorization_code".into(), "refresh_token".into()],
         scopes: crate::apps::scopes(),
     };
-    let mut conn = t.state.db().acquire().await.unwrap();
-    let client = crate::apps::create_client(&mut conn, &scope, &new)
-        .await
-        .unwrap();
+    let client = t.state.apps.create_client(&scope, &new).await.unwrap();
     authorize_params(&[
         ("client_id", &client.client_id),
         ("redirect_uri", "https://app.example/cb"),
@@ -652,7 +647,9 @@ async fn device_flow_denied_and_expired() {
     let scope = crate::scope::Scope::for_user(user);
     let device = start_device(&t.state).await;
     let code = device["user_code"].as_str().unwrap();
-    crate::device_auth::decide(t.state.db(), &scope, None, code, false)
+    t.state
+        .device_auth
+        .decide(&scope, None, code, false)
         .await
         .unwrap();
     assert_eq!(
@@ -660,7 +657,9 @@ async fn device_flow_denied_and_expired() {
         "access_denied"
     );
     assert!(
-        crate::device_auth::lookup(t.state.db(), &scope.user, code)
+        t.state
+            .device_auth
+            .lookup(&scope.user, code)
             .await
             .unwrap()
             .is_none()

@@ -53,16 +53,17 @@ pub fn verify(token: &str, typ: &str, key: &DecodingKey) -> Option<Map<String, V
 mod tests {
     use super::*;
     use crate::accounts::secret::b64url;
-    use crate::oauth::keys;
+    use crate::oauth::keys::Keys;
 
     #[tokio::test]
     async fn refuses_tampered_tokens_and_other_kinds_of_token() {
-        let db = crate::db::connect_memory().await.unwrap();
-        let (kid, key) = keys::signing_key(&db).await.unwrap();
+        let keys = Keys::new(crate::db::connect_memory().await.unwrap());
+        let (kid, key) = keys.signing_key().await.unwrap();
         let mut claims = Map::new();
         claims.insert("sub".into(), "1".into());
         let token = sign(&claims, "at+jwt", &kid, &key).unwrap();
-        let public = keys::public_key(&db, &peek_kid(&token).unwrap())
+        let public = keys
+            .public_key(&peek_kid(&token).unwrap())
             .await
             .unwrap()
             .unwrap();

@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{ApiError, ApiResult, OrNotFound};
 use crate::media::{self, MediaFile};
-use crate::media_tokens::{self, Grant};
+use crate::media_tokens::Grant;
 use crate::state::AppState;
 use crate::trickplay::{self, LayoutError};
 use crate::web::auth::Auth;
@@ -67,11 +67,9 @@ async fn show(
             LayoutError::NotFound => ApiError::not_found(),
         })?;
     let suffix = if query.media_tokens.as_deref() == Some("true") {
-        let token = media_tokens::issue(
-            &state.config.secret_key_base,
-            &Grant::Trickplay(file.id),
-            auth.user.id,
-        );
+        let token = state
+            .media_tokens
+            .issue(&Grant::Trickplay(file.id), auth.user.id);
         format!("?t={token}")
     } else {
         String::new()

@@ -198,7 +198,7 @@ async fn connect_with_an_unknown_code_says_so() {
 #[tokio::test]
 async fn setup_makes_the_first_admin_once() {
     let t = testing::app().await;
-    t.state.services.setup.set_token_for_test("the-token");
+    t.state.setup.set_token_for_test("the-token");
     let mut c = Client::new();
     assert!(
         c.get(&t.state, "/setup")

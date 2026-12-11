@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::ApiResult;
-use crate::setup;
+use crate::setup::Setup;
 use crate::state::AppState;
 use crate::users::NewAccount;
 use crate::web::api::clients::{CreateClient, client_json};
@@ -25,14 +25,14 @@ pub fn public_routes() -> Router<AppState> {
     Router::new().route("/v1/setup", get(show).post(create))
 }
 
-async fn show(State(state): State<AppState>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({ "open": setup::open(&state).await? })))
+async fn show(State(setup): State<Setup>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({ "open": setup.open().await? })))
 }
 
 /// A missing token or account field is blank rather than a bad request, so it counts as a
 /// wrong token (and towards the limit) before anything else is looked at.
 #[derive(Deserialize)]
-struct Setup {
+struct SetupRequest {
     #[serde(default)]
     token: String,
     #[serde(flatten)]
@@ -41,20 +41,15 @@ struct Setup {
 }
 
 async fn create(
-    State(state): State<AppState>,
+    State(setup): State<Setup>,
     connect: Option<Extension<ConnectInfo<SocketAddr>>>,
-    extract::Json(req): extract::Json<Setup>,
+    extract::Json(req): extract::Json<SetupRequest>,
 ) -> ApiResult<Response> {
     let client = req.client.map(CreateClient::into_new_client).transpose()?;
     let ip = connect.map(|Extension(ConnectInfo(addr))| addr.ip().to_string());
-    let created = setup::create_admin(
-        &state,
-        &req.token,
-        &req.account,
-        client.as_ref(),
-        ip.as_deref(),
-    )
-    .await?;
+    let created = setup
+        .create_admin(&req.token, &req.account, client.as_ref(), ip.as_deref())
+        .await?;
     let mut body = user_json(&created.admin);
     if let (Some(client), Value::Object(map)) = (&created.client, &mut body) {
         map.insert("client".into(), client_json(client));

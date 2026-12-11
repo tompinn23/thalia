@@ -13,25 +13,91 @@ use crate::db::{Pool, Ts};
 pub const SESSION_VALIDITY_DAYS: i64 = 14;
 const SESSION_TOKEN_BYTES: usize = 32;
 
-pub async fn get_user(db: &Pool, id: i64) -> sqlx::Result<Option<User>> {
-    sqlx::query_as::<_, User>("SELECT * FROM users WHERE id = ?")
-        .bind(id)
-        .fetch_optional(db)
-        .await
+/// Accounts and their browser sessions.
+#[derive(Clone)]
+pub struct Accounts {
+    db: Pool,
 }
 
-/// A user by username (the column ignores case) and password; None for a wrong password or an
-/// unknown user, which takes as long as a wrong password.
-pub async fn get_user_by_username_and_password(
-    db: &Pool,
-    username: &str,
-    password: &str,
-) -> sqlx::Result<Option<User>> {
-    let user = sqlx::query_as::<_, User>("SELECT * FROM users WHERE username = ?")
-        .bind(username)
-        .fetch_optional(db)
+impl Accounts {
+    pub fn new(db: Pool) -> Self {
+        Accounts { db }
+    }
+
+    pub async fn get_user(&self, id: i64) -> sqlx::Result<Option<User>> {
+        sqlx::query_as::<_, User>("SELECT * FROM users WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.db)
+            .await
+    }
+
+    /// A user by username (the column ignores case) and password; None for a wrong password or
+    /// an unknown user, which takes as long as a wrong password.
+    pub async fn get_user_by_username_and_password(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> sqlx::Result<Option<User>> {
+        let user = sqlx::query_as::<_, User>("SELECT * FROM users WHERE username = ?")
+            .bind(username)
+            .fetch_optional(&self.db)
+            .await?;
+        Ok(user.filter(|u| valid_password(Some(u), password)))
+    }
+
+    /// Generates a session token (32 random bytes, stored as they are: the cookie holding them
+    /// is signed). `authenticated_at` is when the password was typed, now when None.
+    pub async fn generate_user_session_token(
+        &self,
+        user_id: i64,
+        authenticated_at: Option<Ts>,
+    ) -> sqlx::Result<Vec<u8>> {
+        let token = secret::random_bytes(SESSION_TOKEN_BYTES);
+        let now = Ts::now();
+        sqlx::query(
+            "INSERT INTO users_tokens (user_id, token, context, authenticated_at, inserted_at) \
+             VALUES (?, ?, 'session', ?, ?)",
+        )
+        .bind(user_id)
+        .bind(&token)
+        .bind(authenticated_at.unwrap_or(now))
+        .bind(now)
+        .execute(&self.db)
         .await?;
-    Ok(user.filter(|u| valid_password(Some(u), password)))
+        Ok(token)
+    }
+
+    /// The user with this session token, while it's younger than 14 days.
+    pub async fn get_user_by_session_token(
+        &self,
+        token: &[u8],
+    ) -> sqlx::Result<Option<SessionUser>> {
+        let cutoff = Ts::from(Utc::now() - Duration::days(SESSION_VALIDITY_DAYS));
+        let row: Option<(i64, Option<Ts>, Ts)> = sqlx::query_as(
+            "SELECT user_id, authenticated_at, inserted_at FROM users_tokens \
+             WHERE token = ? AND context = 'session' AND inserted_at > ?",
+        )
+        .bind(token)
+        .bind(cutoff)
+        .fetch_optional(&self.db)
+        .await?;
+        let Some((user_id, authenticated_at, token_inserted_at)) = row else {
+            return Ok(None);
+        };
+        Ok(self.get_user(user_id).await?.map(|user| SessionUser {
+            user,
+            authenticated_at,
+            token_inserted_at,
+        }))
+    }
+
+    pub async fn delete_user_session_token(&self, token: &[u8]) -> sqlx::Result<()> {
+        sqlx::query("DELETE FROM users_tokens WHERE token = ? AND context = 'session'")
+            .bind(token)
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
 }
 
 /// Whether `password` is the user's. With no user or no password a hash is still computed, so
@@ -54,89 +120,40 @@ pub struct SessionUser {
     pub token_inserted_at: Ts,
 }
 
-/// Generates a session token (32 random bytes, stored as they are: the cookie holding them is
-/// signed). `authenticated_at` is when the password was typed, now when None.
-pub async fn generate_user_session_token(
-    db: &Pool,
-    user_id: i64,
-    authenticated_at: Option<Ts>,
-) -> sqlx::Result<Vec<u8>> {
-    let token = secret::random_bytes(SESSION_TOKEN_BYTES);
-    let now = Ts::now();
-    sqlx::query(
-        "INSERT INTO users_tokens (user_id, token, context, authenticated_at, inserted_at) \
-         VALUES (?, ?, 'session', ?, ?)",
-    )
-    .bind(user_id)
-    .bind(&token)
-    .bind(authenticated_at.unwrap_or(now))
-    .bind(now)
-    .execute(db)
-    .await?;
-    Ok(token)
-}
-
-/// The user with this session token, while it's younger than 14 days.
-pub async fn get_user_by_session_token(
-    db: &Pool,
-    token: &[u8],
-) -> sqlx::Result<Option<SessionUser>> {
-    let cutoff = Ts::from(Utc::now() - Duration::days(SESSION_VALIDITY_DAYS));
-    let row: Option<(i64, Option<Ts>, Ts)> = sqlx::query_as(
-        "SELECT user_id, authenticated_at, inserted_at FROM users_tokens \
-         WHERE token = ? AND context = 'session' AND inserted_at > ?",
-    )
-    .bind(token)
-    .bind(cutoff)
-    .fetch_optional(db)
-    .await?;
-    let Some((user_id, authenticated_at, token_inserted_at)) = row else {
-        return Ok(None);
-    };
-    Ok(get_user(db, user_id).await?.map(|user| SessionUser {
-        user,
-        authenticated_at,
-        token_inserted_at,
-    }))
-}
-
-pub async fn delete_user_session_token(db: &Pool, token: &[u8]) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM users_tokens WHERE token = ? AND context = 'session'")
-        .bind(token)
-        .execute(db)
-        .await?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing;
 
-    async fn session_user(db: &Pool, token: &[u8]) -> Option<SessionUser> {
-        get_user_by_session_token(db, token).await.unwrap()
+    async fn session_user(accounts: &Accounts, token: &[u8]) -> Option<SessionUser> {
+        accounts.get_user_by_session_token(token).await.unwrap()
     }
 
     #[tokio::test]
     async fn finds_users_by_username_and_password() {
         let t = testing::app().await;
-        let db = t.state.db();
+        let accounts = Accounts::new(t.state.db().clone());
         let user = testing::user_with_password(&t.state, "alice", "user").await;
         for (name, password) in [
             ("unknown", testing::PASSWORD),
             ("alice", "invalid"),
             ("alice", ""),
         ] {
-            let found = get_user_by_username_and_password(db, name, password)
+            let found = accounts
+                .get_user_by_username_and_password(name, password)
                 .await
                 .unwrap();
             assert!(found.is_none(), "{name}/{password}");
         }
-        let found = get_user_by_username_and_password(db, "ALICE", testing::PASSWORD).await;
+        let found = accounts
+            .get_user_by_username_and_password("ALICE", testing::PASSWORD)
+            .await;
         assert_eq!(found.unwrap().unwrap().id, user.id);
         // An account without a password can't sign in with one.
         testing::user(&t.state, "nopass", "user").await;
-        let found = get_user_by_username_and_password(db, "nopass", "anything").await;
+        let found = accounts
+            .get_user_by_username_and_password("nopass", "anything")
+            .await;
         assert!(found.unwrap().is_none());
     }
 
@@ -144,13 +161,15 @@ mod tests {
     async fn session_tokens() {
         let t = testing::app().await;
         let db = t.state.db();
+        let accounts = Accounts::new(db.clone());
         let user = testing::user(&t.state, "erin", "user").await;
         let at = Ts::from(Utc::now() - Duration::hours(1));
-        let token = generate_user_session_token(db, user.id, Some(at))
+        let token = accounts
+            .generate_user_session_token(user.id, Some(at))
             .await
             .unwrap();
         assert_eq!(token.len(), 32);
-        let found = session_user(db, &token).await.unwrap();
+        let found = session_user(&accounts, &token).await.unwrap();
         assert_eq!(found.user.id, user.id);
         assert_eq!(found.authenticated_at, Some(at));
         assert!(found.token_inserted_at > at);
@@ -167,18 +186,19 @@ mod tests {
         .await;
         assert!(dup.is_err());
 
-        assert!(session_user(db, b"oops").await.is_none());
+        assert!(session_user(&accounts, b"oops").await.is_none());
 
         sqlx::query("UPDATE users_tokens SET inserted_at = '2020-01-01T00:00:00Z'")
             .execute(db)
             .await
             .unwrap();
-        assert!(session_user(db, &token).await.is_none());
+        assert!(session_user(&accounts, &token).await.is_none());
 
-        let token = generate_user_session_token(db, user.id, None)
+        let token = accounts
+            .generate_user_session_token(user.id, None)
             .await
             .unwrap();
-        delete_user_session_token(db, &token).await.unwrap();
-        assert!(session_user(db, &token).await.is_none());
+        accounts.delete_user_session_token(&token).await.unwrap();
+        assert!(session_user(&accounts, &token).await.is_none());
     }
 }

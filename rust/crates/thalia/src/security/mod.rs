@@ -1,6 +1,7 @@
 //! Port of lib/thalia/security.ex: signing keys and the audit log (admin).
 //!
-//! The domain modules record what happens where it happens ([`record`]): sign-ins, account and
+//! The domain modules record what happens where it happens ([`record`], or
+//! [`Security::record_or_log`]): sign-ins, account and
 //! device changes, apps, key rotations, settings, reused refresh tokens and replayed codes.
 //! Events are kept for 90 days; older ones are deleted as new ones come.
 //!
@@ -16,7 +17,7 @@ use sqlx::SqliteConnection;
 
 use crate::db::models::{AuditEvent, SigningKey, User};
 use crate::db::{Pool, Ts};
-use crate::oauth::keys;
+use crate::oauth::keys::Keys;
 use crate::scope::Scope;
 use crate::web::params::Page;
 
@@ -80,17 +81,6 @@ pub async fn record(
     Ok(())
 }
 
-/// [`record`], logging instead of failing: for places where the event is a side note.
-pub async fn record_or_log(db: &Pool, event_type: &str, opts: Record<'_>) {
-    let result = match db.acquire().await {
-        Ok(mut conn) => record(&mut conn, event_type, opts).await,
-        Err(e) => Err(e),
-    };
-    if let Err(e) = result {
-        tracing::error!(error = %e, event_type, "recording an audit event failed");
-    }
-}
-
 /// A page of audit events, newest first (the API's `AuditPage`).
 #[derive(Clone, Debug)]
 pub struct AuditPage {
@@ -98,25 +88,6 @@ pub struct AuditPage {
     pub total: i64,
     pub limit: i64,
     pub offset: i64,
-}
-
-pub async fn list_audit_events(db: &Pool, page: Page) -> sqlx::Result<AuditPage> {
-    let items = sqlx::query_as::<_, AuditEvent>(
-        "SELECT * FROM audit_events ORDER BY inserted_at DESC, id DESC LIMIT ? OFFSET ?",
-    )
-    .bind(page.limit)
-    .bind(page.offset)
-    .fetch_all(db)
-    .await?;
-    let (total,): (i64,) = sqlx::query_as("SELECT count(*) FROM audit_events")
-        .fetch_one(db)
-        .await?;
-    Ok(AuditPage {
-        items,
-        total,
-        limit: page.limit,
-        offset: page.offset,
-    })
 }
 
 /// A signing key, the API's `KeyInfo`. Published at `created_at`, signs from `activates_at`,
@@ -143,33 +114,76 @@ impl From<SigningKey> for Key {
     }
 }
 
-/// The signing keys, newest first: signing, pending and retiring ones.
-pub async fn list_keys(db: &Pool) -> sqlx::Result<Vec<Key>> {
-    Ok(keys::list(db).await?.into_iter().map(Key::from).collect())
+/// The audit log and the signing keys, for admins.
+#[derive(Clone)]
+pub struct Security {
+    db: Pool,
+    keys: Keys,
 }
 
-/// Makes a new signing key, published at once and signing ten minutes later; the old keys
-/// verify what they signed until it expires. With `immediate` (for a key that got out) they
-/// stop at once. Returns the new key's id.
-pub async fn rotate_keys(db: &Pool, scope: &Scope, immediate: bool) -> anyhow::Result<String> {
-    let kid = keys::rotate(db, immediate).await?;
-    let detail = if immediate {
-        format!("{kid}, old keys revoked at once")
-    } else {
-        kid.clone()
-    };
-    record(
-        &mut *db.acquire().await?,
-        "keys_rotated",
-        Record {
-            user: Some(&scope.user),
-            by: Some(scope),
-            detail: Some(detail),
-            ..Default::default()
-        },
-    )
-    .await?;
-    Ok(kid)
+impl Security {
+    pub fn new(db: Pool, keys: Keys) -> Self {
+        Security { db, keys }
+    }
+
+    /// [`record`], logging instead of failing: for places where the event is a side note.
+    pub async fn record_or_log(&self, event_type: &str, opts: Record<'_>) {
+        let result = match self.db.acquire().await {
+            Ok(mut conn) => record(&mut conn, event_type, opts).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            tracing::error!(error = %e, event_type, "recording an audit event failed");
+        }
+    }
+
+    pub async fn list_audit_events(&self, page: Page) -> sqlx::Result<AuditPage> {
+        let items = sqlx::query_as::<_, AuditEvent>(
+            "SELECT * FROM audit_events ORDER BY inserted_at DESC, id DESC LIMIT ? OFFSET ?",
+        )
+        .bind(page.limit)
+        .bind(page.offset)
+        .fetch_all(&self.db)
+        .await?;
+        let (total,): (i64,) = sqlx::query_as("SELECT count(*) FROM audit_events")
+            .fetch_one(&self.db)
+            .await?;
+        Ok(AuditPage {
+            items,
+            total,
+            limit: page.limit,
+            offset: page.offset,
+        })
+    }
+
+    /// The signing keys, newest first: signing, pending and retiring ones.
+    pub async fn list_keys(&self) -> sqlx::Result<Vec<Key>> {
+        Ok(self.keys.list().await?.into_iter().map(Key::from).collect())
+    }
+
+    /// Makes a new signing key, published at once and signing ten minutes later; the old keys
+    /// verify what they signed until it expires. With `immediate` (for a key that got out) they
+    /// stop at once. Returns the new key's id.
+    pub async fn rotate_keys(&self, scope: &Scope, immediate: bool) -> anyhow::Result<String> {
+        let kid = self.keys.rotate(immediate).await?;
+        let detail = if immediate {
+            format!("{kid}, old keys revoked at once")
+        } else {
+            kid.clone()
+        };
+        record(
+            &mut *self.db.acquire().await?,
+            "keys_rotated",
+            Record {
+                user: Some(&scope.user),
+                by: Some(scope),
+                detail: Some(detail),
+                ..Default::default()
+            },
+        )
+        .await?;
+        Ok(kid)
+    }
 }
 
 /// The time `n` seconds from now, as stored.
@@ -223,15 +237,14 @@ mod tests {
         )
         .await
         .unwrap();
-        let page = list_audit_events(
-            db,
-            Page {
+        let security = Security::new(db.clone(), Keys::new(db.clone()));
+        let page = security
+            .list_audit_events(Page {
                 limit: 10,
                 offset: 0,
-            },
-        )
-        .await
-        .unwrap();
+            })
+            .await
+            .unwrap();
         assert_eq!(page.total, 3);
         let [rotated, failed, created] = page.items.as_slice() else {
             panic!()

@@ -21,7 +21,7 @@ use super::trickplay::send_file;
 use crate::chapter_images;
 use crate::error::{ApiResult, OrNotFound};
 use crate::media::{self, MediaFile};
-use crate::media_tokens::{self, Grant};
+use crate::media_tokens::Grant;
 use crate::state::AppState;
 use crate::web::auth::Auth;
 use crate::web::params;
@@ -66,11 +66,9 @@ async fn index(
     state.services.chapter_images.ensure(&state, &file);
     let ready = chapter_images::ready(&state, &file);
     let suffix = if ready && query.media_tokens.as_deref() == Some("true") {
-        let token = media_tokens::issue(
-            &state.config.secret_key_base,
-            &Grant::Chapters(file.id),
-            auth.user.id,
-        );
+        let token = state
+            .media_tokens
+            .issue(&Grant::Chapters(file.id), auth.user.id);
         format!("?t={token}")
     } else {
         String::new()

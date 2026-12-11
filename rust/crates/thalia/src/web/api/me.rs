@@ -10,11 +10,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::ApiResult;
-use crate::media_tokens;
+use crate::media_tokens::MediaTokens;
 use crate::preferences::{self, Playback, PlaybackChanges};
 use crate::scope::role_scopes;
 use crate::state::AppState;
-use crate::users;
+use crate::users::{self, Users};
 use crate::validation::FieldErrors;
 use crate::web::api::users::devices_json;
 use crate::web::auth::Auth;
@@ -36,7 +36,7 @@ pub fn routes() -> Router<AppState> {
 /// The API's `Me`. `scopes` are what the token grants; a browser session may do whatever the
 /// role allows, so it gets the role's. The image token (for every item's artwork) only comes
 /// with `library:read`.
-async fn show(State(state): State<AppState>, Auth(scope): Auth) -> Json<Value> {
+async fn show(State(media_tokens): State<MediaTokens>, Auth(scope): Auth) -> Json<Value> {
     let scopes: Vec<String> = match &scope.scopes {
         Some(s) => s.clone(),
         None => role_scopes(&scope.user)
@@ -45,7 +45,7 @@ async fn show(State(state): State<AppState>, Auth(scope): Auth) -> Json<Value> {
             .collect(),
     };
     let (token, expires_at) = if scopes.iter().any(|s| s == "library:read") {
-        let (t, at) = media_tokens::issue_images(&state.config.secret_key_base, scope.user.id);
+        let (t, at) = media_tokens.issue_images(scope.user.id);
         (Some(t), Some(at))
     } else {
         (None, None)
@@ -127,18 +127,16 @@ async fn history(
 
 // ---- devices, password, sign-out ----
 
-async fn devices(State(state): State<AppState>, Auth(scope): Auth) -> ApiResult<Json<Value>> {
-    Ok(devices_json(
-        &users::list_devices(state.db(), scope.user_id()).await?,
-    ))
+async fn devices(State(users): State<Users>, Auth(scope): Auth) -> ApiResult<Json<Value>> {
+    Ok(devices_json(&users.list_devices(scope.user_id()).await?))
 }
 
 async fn revoke_device(
-    State(state): State<AppState>,
+    State(users): State<Users>,
     Auth(scope): Auth,
     Path(device_id): Path<String>,
 ) -> ApiResult<Response> {
-    users::sign_out_device(state.db(), &scope, &device_id).await?;
+    users.sign_out_device(&scope, &device_id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -159,23 +157,19 @@ impl ChangePassword {
 
 /// Needs the current password (403 when wrong), and signs out everywhere.
 async fn password(
-    State(state): State<AppState>,
+    State(users): State<Users>,
     Auth(scope): Auth,
     extract::Json(req): extract::Json<ChangePassword>,
 ) -> ApiResult<Response> {
     req.validate()?;
-    users::change_own_password(
-        state.db(),
-        &scope,
-        req.current_password.as_deref(),
-        &req.new_password,
-    )
-    .await?;
+    users
+        .change_own_password(&scope, req.current_password.as_deref(), &req.new_password)
+        .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-async fn sign_out(State(state): State<AppState>, Auth(scope): Auth) -> ApiResult<Response> {
-    users::sign_out_everywhere(state.db(), &scope, scope.user_id()).await?;
+async fn sign_out(State(users): State<Users>, Auth(scope): Auth) -> ApiResult<Response> {
+    users.sign_out_everywhere(&scope, scope.user_id()).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

@@ -11,7 +11,7 @@
 //! can't both make an admin. 10 wrong tokens within 15 minutes close setup until the oldest of
 //! them is 15 minutes old.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::accounts::secret::{random_token, secure_compare};
@@ -21,16 +21,17 @@ use crate::db::models::User;
 use crate::error::ApiError;
 use crate::scope::Scope;
 use crate::security::{self, Record};
-use crate::state::AppState;
 use crate::users::{self, NewAccount, Role, UsersError};
 use crate::validation::FieldErrors;
 
 const ATTEMPTS: usize = 10;
 const ATTEMPTS_WINDOW: Duration = Duration::from_secs(15 * 60);
 
-/// Handle kept in `AppState::services`: the setup token, while there is one.
+/// First-run setup: the setup token, while there is one, and making the first admin.
+#[derive(Clone)]
 pub struct Setup {
-    inner: Mutex<Inner>,
+    db: Pool,
+    inner: Arc<Mutex<Inner>>,
 }
 
 // token: the setup token, None once used or when there were accounts at start. claimed: a
@@ -43,9 +44,10 @@ struct Inner {
 }
 
 impl Setup {
-    pub fn new() -> Self {
+    pub fn new(db: Pool) -> Self {
         Setup {
-            inner: Mutex::new(Inner::default()),
+            db,
+            inner: Arc::new(Mutex::new(Inner::default())),
         }
     }
 
@@ -92,12 +94,6 @@ impl Setup {
     }
 }
 
-impl Default for Setup {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// Releases the claimed token however making the admin ends (an error or a panic too), so the
 /// token never stays claimed.
 struct Claim<'a> {
@@ -111,20 +107,22 @@ impl Drop for Claim<'_> {
     }
 }
 
-/// Makes the setup token when there are no accounts, and prints it to the log.
-pub async fn start(state: &AppState) -> anyhow::Result<()> {
-    if !any_users(state.db()).await? {
-        let token = random_token(32);
-        tracing::info!(
-            "\n\n============================================================================\n \
-             No accounts yet. Create the first admin with this one-time setup token:\n   \
-             {token}\n \
-             at /setup in a browser, or POST /api/v1/setup {{\"token\", \"username\", \"password\"}}\n\
-             ============================================================================"
-        );
-        state.services.setup.inner.lock().unwrap().token = Some(token);
+impl Setup {
+    /// Makes the setup token when there are no accounts, and prints it to the log.
+    pub async fn start(&self) -> anyhow::Result<()> {
+        if !any_users(&self.db).await? {
+            let token = random_token(32);
+            tracing::info!(
+                "\n\n============================================================================\n \
+                 No accounts yet. Create the first admin with this one-time setup token:\n   \
+                 {token}\n \
+                 at /setup in a browser, or POST /api/v1/setup {{\"token\", \"username\", \"password\"}}\n\
+                 ============================================================================"
+            );
+            self.inner.lock().unwrap().token = Some(token);
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 async fn any_users(db: &Pool) -> sqlx::Result<bool> {
@@ -134,9 +132,11 @@ async fn any_users(db: &Pool) -> sqlx::Result<bool> {
         .is_some())
 }
 
-/// Whether the server still needs its first admin: no accounts, and the token unused.
-pub async fn open(state: &AppState) -> sqlx::Result<bool> {
-    Ok(!any_users(state.db()).await? && state.services.setup.has_token())
+impl Setup {
+    /// Whether the server still needs its first admin: no accounts, and the token unused.
+    pub async fn open(&self) -> sqlx::Result<bool> {
+        Ok(!any_users(&self.db).await? && self.has_token())
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -195,26 +195,29 @@ pub struct Created {
     pub client: Option<Client>,
 }
 
-/// Creates the first admin if `token` is the setup token, and `client`, an app to register
-/// along with it, both or neither. After an invalid admin or client the token still works.
-/// `ip` is the client's address, for the audit log.
-pub async fn create_admin(
-    state: &AppState,
-    token: &str,
-    account: &NewAccount,
-    client: Option<&NewClient>,
-    ip: Option<&str>,
-) -> Result<Created, SetupError> {
-    let db = state.db();
-    if any_users(db).await? {
-        return Err(SetupError::AlreadySetUp);
+impl Setup {
+    /// Creates the first admin if `token` is the setup token, and `client`, an app to register
+    /// along with it, both or neither. After an invalid admin or client the token still works.
+    /// `ip` is the client's address, for the audit log.
+    pub async fn create_admin(
+        &self,
+        token: &str,
+        account: &NewAccount,
+        client: Option<&NewClient>,
+        ip: Option<&str>,
+    ) -> Result<Created, SetupError> {
+        if any_users(&self.db).await? {
+            return Err(SetupError::AlreadySetUp);
+        }
+        self.claim(token)?;
+        let mut claim = Claim {
+            setup: self,
+            done: false,
+        };
+        let created = make(&self.db, account, client, ip).await?;
+        claim.done = true;
+        Ok(created)
     }
-    let setup = &state.services.setup;
-    setup.claim(token)?;
-    let mut claim = Claim { setup, done: false };
-    let created = make(db, account, client, ip).await?;
-    claim.done = true;
-    Ok(created)
 }
 
 async fn make(
@@ -234,7 +237,7 @@ async fn make(
     let admin = users::insert_user(&mut tx, account, Role::Admin).await?;
     let scope = Scope::for_user(admin.clone()).with_ip(ip.map(String::from));
     let client = match client {
-        Some(new) => Some(apps::create_client(&mut tx, &scope, new).await?),
+        Some(new) => Some(apps::insert_client(&mut tx, &scope, new).await?),
         None => None,
     };
     security::record(
@@ -264,61 +267,52 @@ mod tests {
 
     #[tokio::test]
     async fn the_setup_token_makes_the_first_admin_once() {
-        let t = crate::testing::app().await;
-        start(&t.state).await.unwrap();
-        assert!(open(&t.state).await.unwrap());
-        t.state.services.setup.set_token_for_test("tok");
+        let setup = Setup::new(crate::db::connect_memory().await.unwrap());
+        setup.start().await.unwrap();
+        assert!(setup.open().await.unwrap());
+        setup.set_token_for_test("tok");
 
         let good = account("zoe", "a long password");
         assert!(matches!(
-            create_admin(&t.state, "guess", &good, None, None).await,
+            setup.create_admin("guess", &good, None, None).await,
             Err(SetupError::WrongToken)
         ));
         let bad_client = NewClient::default();
-        let Err(SetupError::Invalid(e)) = create_admin(
-            &t.state,
-            "tok",
-            &account("zoe", "short"),
-            Some(&bad_client),
-            None,
-        )
-        .await
+        let Err(SetupError::Invalid(e)) = setup
+            .create_admin("tok", &account("zoe", "short"), Some(&bad_client), None)
+            .await
         else {
             panic!()
         };
         assert!(e.has("password") && e.has("name"));
-        let created = create_admin(&t.state, "tok", &good, None, Some("1.2.3.4"))
+        let created = setup
+            .create_admin("tok", &good, None, Some("1.2.3.4"))
             .await
             .unwrap();
         assert_eq!(created.admin.role, "admin");
-        assert!(!open(&t.state).await.unwrap());
+        assert!(!setup.open().await.unwrap());
         assert!(matches!(
-            create_admin(
-                &t.state,
-                "tok",
-                &account("mal", "a long password"),
-                None,
-                None
-            )
-            .await,
+            setup
+                .create_admin("tok", &account("mal", "a long password"), None, None)
+                .await,
             Err(SetupError::AlreadySetUp)
         ));
     }
 
     #[tokio::test]
     async fn too_many_wrong_tokens_close_setup_for_a_while() {
-        let t = crate::testing::app().await;
-        t.state.services.setup.set_token_for_test("tok");
+        let setup = Setup::new(crate::db::connect_memory().await.unwrap());
+        setup.set_token_for_test("tok");
         let blank = NewAccount::default();
         for _ in 0..10 {
             assert!(matches!(
-                create_admin(&t.state, "guess", &blank, None, None).await,
+                setup.create_admin("guess", &blank, None, None).await,
                 Err(SetupError::WrongToken)
             ));
         }
         let good = account("zoe", "a long password");
         assert!(matches!(
-            create_admin(&t.state, "tok", &good, None, None).await,
+            setup.create_admin("tok", &good, None, None).await,
             Err(SetupError::TooManyAttempts)
         ));
     }

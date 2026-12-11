@@ -12,7 +12,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::media::{
     self, MediaFile, MediaStream, Playback, PlaybackRequest, SubtitlePolicy, SubtitleTrack,
 };
-use crate::media_tokens::{self, Grant};
+use crate::media_tokens::Grant;
 use crate::probe::{self, FailKind, ProbeError};
 use crate::scope::Scope;
 use crate::state::AppState;
@@ -105,8 +105,7 @@ async fn decide_and_deliver(
         .ok_or_else(ApiError::not_found)?;
     let files = media::with_sidecars(state.db(), info.files).await?;
     let decision = decide(&files)?;
-    let (files, decision) =
-        with_complexity(state, files, decision, request, &decide).await?;
+    let (files, decision) = with_complexity(state, files, decision, request, &decide).await?;
     let files = with_canvas(state, files, &decision).await?;
     let burn_text = burn_text(state, &decision).await?;
     let file = files
@@ -123,12 +122,12 @@ async fn decide_and_deliver(
     );
 
     // The query each URL gets: a media token for what it opens, when the client wants them.
-    let secret = state.config.secret_key_base.clone();
+    let tokens = state.media_tokens.clone();
     let user_id = scope.user_id();
     let media_tokens = request.media_tokens;
     let query = move |grant: Grant| -> String {
         if media_tokens {
-            format!("?t={}", media_tokens::issue(&secret, &grant, user_id))
+            format!("?t={}", tokens.issue(&grant, user_id))
         } else {
             String::new()
         }
@@ -302,10 +301,7 @@ async fn with_canvas(
 }
 
 // The files libass paints a burned-in text subtitle from; None for a picture subtitle or none.
-async fn burn_text(
-    state: &AppState,
-    decision: &Decision,
-) -> ApiResult<Option<BurnText>> {
+async fn burn_text(state: &AppState, decision: &Decision) -> ApiResult<Option<BurnText>> {
     let Some(sub) = decision
         .subtitle
         .as_ref()

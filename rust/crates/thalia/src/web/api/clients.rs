@@ -10,7 +10,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::apps::{self, Client, NewClient};
+use crate::apps::{self, Apps, Client, NewClient};
 use crate::error::ApiResult;
 use crate::state::AppState;
 use crate::validation::FieldErrors;
@@ -72,23 +72,22 @@ impl CreateClient {
     }
 }
 
-async fn index(State(state): State<AppState>, Auth(scope): Auth) -> ApiResult<Json<Value>> {
+async fn index(State(apps): State<Apps>, Auth(scope): Auth) -> ApiResult<Json<Value>> {
     scope.require_admin()?;
-    let clients = apps::list_clients(state.db()).await?;
+    let clients = apps.list_clients().await?;
     Ok(Json(Value::Array(
         clients.iter().map(client_json).collect(),
     )))
 }
 
 async fn create(
-    State(state): State<AppState>,
+    State(apps): State<Apps>,
     Auth(scope): Auth,
     extract::Json(req): extract::Json<CreateClient>,
 ) -> ApiResult<Response> {
     scope.require_admin()?;
     let new = req.into_new_client()?;
-    let mut conn = state.db().acquire().await?;
-    let client = apps::create_client(&mut conn, &scope, &new).await?;
+    let client = apps.create_client(&scope, &new).await?;
     Ok((
         StatusCode::CREATED,
         Json(json!({"client": client_json(&client), "clientSecret": null})),
@@ -97,11 +96,11 @@ async fn create(
 }
 
 async fn delete_client(
-    State(state): State<AppState>,
+    State(apps): State<Apps>,
     Auth(scope): Auth,
     Path(client_id): Path<String>,
 ) -> ApiResult<Response> {
     scope.require_admin()?;
-    apps::delete_client(state.db(), &scope, &client_id).await?;
+    apps.delete_client(&scope, &client_id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }

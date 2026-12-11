@@ -14,7 +14,8 @@
 //! ## Tokens
 //!
 //! * **access token**: an RS256 JWT (RFC 9068, `typ: at+jwt`) for the API, valid for an hour.
-//!   Checked without the database apart from its key and its user: see [`verify_access_token`].
+//!   Checked without the database apart from its key and its user: see
+//!   [`OAuth::verify_access_token`].
 //! * **refresh token**: random and opaque; only its hash is stored. Replaced on every use.
 //!   Seeing a replaced one again means it was copied, so the whole family (that device's
 //!   sign-in) is revoked.
@@ -26,19 +27,21 @@ pub mod keys;
 pub mod uri;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::types::Json;
 
+use crate::accounts::Accounts;
 use crate::accounts::secret::{b64url, random_bytes, random_token, secure_compare, sha256};
-use crate::apps::{self, Client, DEVICE_GRANT};
+use crate::apps::{self, Apps, Client, DEVICE_GRANT};
 use crate::db::models::{OAuthAuthorizationCode, OAuthDeviceCode, OAuthRefreshToken, User};
 use crate::db::{Pool, Ts};
 use crate::scope::role_scopes;
-use crate::security::{self, Record};
-use crate::state::AppState;
+use crate::security::{Record, Security};
+use keys::Keys;
 use uri::Uri;
 
 // Protocol rules, not settings, so they live here rather than in config.
@@ -109,9 +112,46 @@ fn db_error(e: impl std::fmt::Display) -> OAuthError {
     OAuthError::new("server_error", "Something went wrong on the server")
 }
 
-/// The issuer: this server's public URL, as it goes in `iss`.
-pub fn issuer(state: &AppState) -> String {
-    state.config.issuer()
+/// The OAuth server: clients, codes, tokens and the device flow.
+#[derive(Clone)]
+pub struct OAuth {
+    db: Pool,
+    issuer: Arc<str>,
+    keys: Keys,
+    apps: Apps,
+    accounts: Accounts,
+    security: Security,
+}
+
+impl OAuth {
+    /// `issuer` is this server's public URL (`Config::issuer`).
+    pub fn new(
+        db: Pool,
+        issuer: String,
+        keys: Keys,
+        apps: Apps,
+        accounts: Accounts,
+        security: Security,
+    ) -> Self {
+        OAuth {
+            db,
+            issuer: issuer.into(),
+            keys,
+            apps,
+            accounts,
+            security,
+        }
+    }
+
+    /// The issuer: this server's public URL, as it goes in `iss`.
+    pub fn issuer(&self) -> String {
+        self.issuer.to_string()
+    }
+
+    /// Every key that isn't retired, as a JWK Set for `/oauth/jwks`.
+    pub async fn jwks(&self) -> anyhow::Result<Value> {
+        self.keys.jwks().await
+    }
 }
 
 // ---- /oauth/authorize ----
@@ -143,34 +183,38 @@ pub enum AuthorizeError {
     },
 }
 
-/// Checks the query of an `/oauth/authorize` request.
-pub async fn check_authorize_request(
-    db: &Pool,
-    params: &Params,
-) -> Result<AuthorizeRequest, AuthorizeError> {
-    let client = apps::get_client(db, params.get("client_id").map(String::as_str))
-        .await
-        .map_err(|e| AuthorizeError::Page(db_error(e).description))?
-        .ok_or_else(|| {
-            AuthorizeError::Page("This app isn't registered with this server.".into())
-        })?;
-    let redirect_uri = pick_redirect_uri(&client, params.get("redirect_uri"))?;
-    match check_authorize_params(&client, params) {
-        Ok(scopes) => Ok(AuthorizeRequest {
-            client,
-            redirect_uri,
-            scopes,
-            state: params.get("state").cloned(),
-            nonce: params.get("nonce").cloned(),
-            code_challenge: params.get("code_challenge").cloned().unwrap_or_default(),
-            prompt: params.get("prompt").cloned(),
-            max_age: params.get("max_age").and_then(|s| parse_max_age(s)),
-        }),
-        Err(error) => Err(AuthorizeError::Redirect {
-            redirect_uri,
-            error,
-            state: params.get("state").cloned(),
-        }),
+impl OAuth {
+    /// Checks the query of an `/oauth/authorize` request.
+    pub async fn check_authorize_request(
+        &self,
+        params: &Params,
+    ) -> Result<AuthorizeRequest, AuthorizeError> {
+        let client = self
+            .apps
+            .get_client(params.get("client_id").map(String::as_str))
+            .await
+            .map_err(|e| AuthorizeError::Page(db_error(e).description))?
+            .ok_or_else(|| {
+                AuthorizeError::Page("This app isn't registered with this server.".into())
+            })?;
+        let redirect_uri = pick_redirect_uri(&client, params.get("redirect_uri"))?;
+        match check_authorize_params(&client, params) {
+            Ok(scopes) => Ok(AuthorizeRequest {
+                client,
+                redirect_uri,
+                scopes,
+                state: params.get("state").cloned(),
+                nonce: params.get("nonce").cloned(),
+                code_challenge: params.get("code_challenge").cloned().unwrap_or_default(),
+                prompt: params.get("prompt").cloned(),
+                max_age: params.get("max_age").and_then(|s| parse_max_age(s)),
+            }),
+            Err(error) => Err(AuthorizeError::Redirect {
+                redirect_uri,
+                error,
+                state: params.get("state").cloned(),
+            }),
+        }
     }
 }
 
@@ -313,55 +357,57 @@ pub fn describe_scopes(scopes: &[String], user: &User) -> Vec<&'static str> {
         .collect()
 }
 
-/// Issues a code for a checked request and the signed-in user. The user gets the scopes asked
-/// for that both the client and their role allow. `authenticated_at` is when they typed their
-/// password.
-pub async fn issue_code(
-    db: &Pool,
-    request: &AuthorizeRequest,
-    user: &User,
-    authenticated_at: Option<Ts>,
-) -> OResult<String> {
-    let allowed = role_scopes(user);
-    let scopes: Vec<String> = request
-        .scopes
-        .iter()
-        .filter(|s| allowed.contains(&s.as_str()))
-        .cloned()
-        .collect();
-    if user.disabled {
-        return Err(OAuthError::new(
-            "access_denied",
-            "This account is switched off",
-        ));
+impl OAuth {
+    /// Issues a code for a checked request and the signed-in user. The user gets the scopes asked
+    /// for that both the client and their role allow. `authenticated_at` is when they typed their
+    /// password.
+    pub async fn issue_code(
+        &self,
+        request: &AuthorizeRequest,
+        user: &User,
+        authenticated_at: Option<Ts>,
+    ) -> OResult<String> {
+        let allowed = role_scopes(user);
+        let scopes: Vec<String> = request
+            .scopes
+            .iter()
+            .filter(|s| allowed.contains(&s.as_str()))
+            .cloned()
+            .collect();
+        if user.disabled {
+            return Err(OAuthError::new(
+                "access_denied",
+                "This account is switched off",
+            ));
+        }
+        if scopes.is_empty() {
+            return Err(OAuthError::new(
+                "access_denied",
+                "This account may not have any of the scopes asked for",
+            ));
+        }
+        let (code, hash) = new_secret();
+        let now = Ts::now();
+        sqlx::query(
+            "INSERT INTO oauth_authorization_codes (code_hash, client_id, user_id, redirect_uri, \
+             code_challenge, scopes, nonce, auth_time, expires_at, inserted_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(hash)
+        .bind(&request.client.client_id)
+        .bind(user.id)
+        .bind(&request.redirect_uri)
+        .bind(&request.code_challenge)
+        .bind(Json(&scopes))
+        .bind(&request.nonce)
+        .bind(auth_time(authenticated_at))
+        .bind(Ts::from(now.0 + Duration::seconds(CODE_TTL)))
+        .bind(now)
+        .execute(&self.db)
+        .await
+        .map_err(db_error)?;
+        Ok(code)
     }
-    if scopes.is_empty() {
-        return Err(OAuthError::new(
-            "access_denied",
-            "This account may not have any of the scopes asked for",
-        ));
-    }
-    let (code, hash) = new_secret();
-    let now = Ts::now();
-    sqlx::query(
-        "INSERT INTO oauth_authorization_codes (code_hash, client_id, user_id, redirect_uri, \
-         code_challenge, scopes, nonce, auth_time, expires_at, inserted_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(hash)
-    .bind(&request.client.client_id)
-    .bind(user.id)
-    .bind(&request.redirect_uri)
-    .bind(&request.code_challenge)
-    .bind(Json(&scopes))
-    .bind(&request.nonce)
-    .bind(auth_time(authenticated_at))
-    .bind(Ts::from(now.0 + Duration::seconds(CODE_TTL)))
-    .bind(now)
-    .execute(db)
-    .await
-    .map_err(db_error)?;
-    Ok(code)
 }
 
 // ---- /oauth/token ----
@@ -379,50 +425,54 @@ pub struct Tokens {
     pub id_token: Option<String>,
 }
 
-/// Answers a `/oauth/token` request with tokens or an error. `user_agent` is
-/// remembered with refresh tokens, for the Devices pages; `ip`, the client's address, goes in
-/// the audit log with a replayed code or a reused refresh token.
-pub async fn token(
-    state: &AppState,
-    req: &TokenRequest,
-    user_agent: Option<&str>,
-    ip: Option<&str>,
-) -> OResult<Tokens> {
-    let db = state.db();
-    let grant_type = req.grant_type.as_deref();
-    let client = token_client(db, req.client_id.as_deref()).await?;
-    check_grant(&client, grant_type)?;
-    let ctx = Ctx {
-        state,
-        client: &client,
-        req,
-        user_agent,
-        ip,
-    };
-    match grant_type {
-        Some("authorization_code") => grant_code(ctx).await,
-        Some("refresh_token") => grant_refresh(ctx).await,
-        Some(DEVICE_GRANT) => grant_device(ctx).await,
-        _ => Err(OAuthError::new(
-            "unsupported_grant_type",
-            "Unknown grant_type",
-        )),
+impl OAuth {
+    /// Answers a `/oauth/token` request with tokens or an error. `user_agent` is
+    /// remembered with refresh tokens, for the Devices pages; `ip`, the client's address, goes in
+    /// the audit log with a replayed code or a reused refresh token.
+    pub async fn token(
+        &self,
+        req: &TokenRequest,
+        user_agent: Option<&str>,
+        ip: Option<&str>,
+    ) -> OResult<Tokens> {
+        let grant_type = req.grant_type.as_deref();
+        let client = self.token_client(req.client_id.as_deref()).await?;
+        check_grant(&client, grant_type)?;
+        let ctx = Ctx {
+            oauth: self,
+            client: &client,
+            req,
+            user_agent,
+            ip,
+        };
+        match grant_type {
+            Some("authorization_code") => grant_code(ctx).await,
+            Some("refresh_token") => grant_refresh(ctx).await,
+            Some(DEVICE_GRANT) => grant_device(ctx).await,
+            _ => Err(OAuthError::new(
+                "unsupported_grant_type",
+                "Unknown grant_type",
+            )),
+        }
     }
 }
 
 struct Ctx<'a> {
-    state: &'a AppState,
+    oauth: &'a OAuth,
     client: &'a Client,
     req: &'a TokenRequest,
     user_agent: Option<&'a str>,
     ip: Option<&'a str>,
 }
 
-async fn token_client(db: &Pool, client_id: Option<&str>) -> OResult<Client> {
-    apps::get_client(db, client_id)
-        .await
-        .map_err(db_error)?
-        .ok_or_else(|| OAuthError::new("invalid_client", "Unknown client_id"))
+impl OAuth {
+    async fn token_client(&self, client_id: Option<&str>) -> OResult<Client> {
+        self.apps
+            .get_client(client_id)
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| OAuthError::new("invalid_client", "Unknown client_id"))
+    }
 }
 
 fn check_grant(client: &Client, grant_type: Option<&str>) -> OResult<()> {
@@ -446,7 +496,7 @@ fn check_grant(client: &Client, grant_type: Option<&str>) -> OResult<()> {
 // used_at IS NULL, so two requests racing with the same code can't both win. The loser, or
 // anyone using it later, is a replay: RFC 6749 §4.1.2 says to revoke what the code gave out.
 async fn grant_code(ctx: Ctx<'_>) -> OResult<Tokens> {
-    let db = ctx.state.db();
+    let db = &ctx.oauth.db;
     let family_id = new_id();
     let code: OAuthAuthorizationCode = find_by_hash(
         db,
@@ -459,7 +509,7 @@ async fn grant_code(ctx: Ctx<'_>) -> OResult<Tokens> {
     not_expired(code.expires_at, "invalid_grant", "The code has expired")?;
     check_redirect_uri(&code, ctx.client, ctx.req.redirect_uri.as_deref())?;
     check_pkce(ctx.req.code_verifier.as_deref(), &code.code_challenge)?;
-    let user = active_user(db, Some(code.user_id), None).await?;
+    let user = ctx.oauth.active_user(Some(code.user_id), None).await?;
     issue_tokens(
         &ctx,
         &user,
@@ -475,7 +525,7 @@ async fn grant_code(ctx: Ctx<'_>) -> OResult<Tokens> {
 }
 
 async fn claim_code(ctx: &Ctx<'_>, code: &OAuthAuthorizationCode, family_id: &str) -> OResult<()> {
-    let db = ctx.state.db();
+    let db = &ctx.oauth.db;
     let claimed = sqlx::query(
         "UPDATE oauth_authorization_codes SET used_at = ?, family_id = ? \
          WHERE id = ? AND used_at IS NULL",
@@ -494,20 +544,24 @@ async fn claim_code(ctx: &Ctx<'_>, code: &OAuthAuthorizationCode, family_id: &st
     if let Some(family) = &code.family_id {
         revoke_family(db, family).await.map_err(db_error)?;
     }
-    let user = crate::accounts::get_user(db, code.user_id)
+    let user = ctx
+        .oauth
+        .accounts
+        .get_user(code.user_id)
         .await
         .map_err(db_error)?;
-    security::record_or_log(
-        db,
-        "code_replayed",
-        Record {
-            user: user.as_ref(),
-            ip: ctx.ip,
-            detail: Some(format!("client {}", code.client_id)),
-            ..Default::default()
-        },
-    )
-    .await;
+    ctx.oauth
+        .security
+        .record_or_log(
+            "code_replayed",
+            Record {
+                user: user.as_ref(),
+                ip: ctx.ip,
+                detail: Some(format!("client {}", code.client_id)),
+                ..Default::default()
+            },
+        )
+        .await;
     Err(OAuthError::new(
         "invalid_grant",
         "The code has been used already",
@@ -557,7 +611,7 @@ pub fn check_pkce(verifier: Option<&str>, challenge: &str) -> OResult<()> {
 }
 
 async fn grant_refresh(ctx: Ctx<'_>) -> OResult<Tokens> {
-    let db = ctx.state.db();
+    let db = &ctx.oauth.db;
     let token: OAuthRefreshToken = find_by_hash(
         db,
         "SELECT * FROM oauth_refresh_tokens WHERE token_hash = ?",
@@ -566,7 +620,10 @@ async fn grant_refresh(ctx: Ctx<'_>) -> OResult<Tokens> {
     .await?;
     same_client(&token.client_id, ctx.client)?;
     usable_refresh_token(&ctx, &token).await?;
-    let user = active_user(db, Some(token.user_id), Some(&token.family_id)).await?;
+    let user = ctx
+        .oauth
+        .active_user(Some(token.user_id), Some(&token.family_id))
+        .await?;
     let scopes = narrow_scopes(&token.scopes.0, ctx.req.scope.as_deref())?;
     claim_refresh_token(&ctx, &token).await?;
     // Re-check against the role: an admin made a user since the sign-in loses admin scopes at
@@ -621,7 +678,7 @@ async fn claim_refresh_token(ctx: &Ctx<'_>, token: &OAuthRefreshToken) -> OResul
     )
     .bind(Ts::now())
     .bind(token.id)
-    .execute(ctx.state.db())
+    .execute(&ctx.oauth.db)
     .await
     .map_err(db_error)?
     .rows_affected();
@@ -635,25 +692,29 @@ async fn claim_refresh_token(ctx: &Ctx<'_>, token: &OAuthRefreshToken) -> OResul
 // A used refresh token sent again: a copy got out, or two refreshes raced. Its device is signed
 // out either way.
 async fn reused(ctx: &Ctx<'_>, token: &OAuthRefreshToken) -> OAuthError {
-    let db = ctx.state.db();
+    let db = &ctx.oauth.db;
     if let Err(e) = revoke_family(db, &token.family_id).await {
         return db_error(e);
     }
-    let user = crate::accounts::get_user(db, token.user_id)
+    let user = ctx
+        .oauth
+        .accounts
+        .get_user(token.user_id)
         .await
         .ok()
         .flatten();
-    security::record_or_log(
-        db,
-        "refresh_token_reused",
-        Record {
-            user: user.as_ref(),
-            ip: ctx.ip,
-            detail: Some(format!("client {}, device signed out", token.client_id)),
-            ..Default::default()
-        },
-    )
-    .await;
+    ctx.oauth
+        .security
+        .record_or_log(
+            "refresh_token_reused",
+            Record {
+                user: user.as_ref(),
+                ip: ctx.ip,
+                detail: Some(format!("client {}, device signed out", token.client_id)),
+                ..Default::default()
+            },
+        )
+        .await;
     OAuthError::new("invalid_grant", "The refresh token has been used already")
 }
 
@@ -674,7 +735,7 @@ fn narrow_scopes(granted: &[String], scope: Option<&str>) -> OResult<Vec<String>
 }
 
 async fn grant_device(ctx: Ctx<'_>) -> OResult<Tokens> {
-    let db = ctx.state.db();
+    let db = &ctx.oauth.db;
     let device: OAuthDeviceCode = find_by_hash(
         db,
         "SELECT * FROM oauth_device_codes WHERE device_code_hash = ?",
@@ -708,7 +769,7 @@ async fn grant_device(ctx: Ctx<'_>) -> OResult<Tokens> {
     if claimed != 1 {
         return Err(OAuthError::new("invalid_grant", "Already used"));
     }
-    let user = active_user(db, device.user_id, None).await?;
+    let user = ctx.oauth.active_user(device.user_id, None).await?;
     issue_tokens(
         &ctx,
         &user,
@@ -760,23 +821,26 @@ fn same_client(row_client_id: &str, client: &Client) -> OResult<()> {
     }
 }
 
-// A user switched off since signing in gets nothing more; with a family, that device's sign-in
-// is revoked too.
-async fn active_user(db: &Pool, user_id: Option<i64>, family_id: Option<&str>) -> OResult<User> {
-    let user = match user_id {
-        Some(id) => crate::accounts::get_user(db, id).await.map_err(db_error)?,
-        None => None,
-    };
-    match user {
-        Some(u) if !u.disabled => Ok(u),
-        _ => {
-            if let Some(family) = family_id {
-                revoke_family(db, family).await.map_err(db_error)?;
+impl OAuth {
+    // A user switched off since signing in gets nothing more; with a family, that device's sign-in
+    // is revoked too.
+    async fn active_user(&self, user_id: Option<i64>, family_id: Option<&str>) -> OResult<User> {
+        let db = &self.db;
+        let user = match user_id {
+            Some(id) => self.accounts.get_user(id).await.map_err(db_error)?,
+            None => None,
+        };
+        match user {
+            Some(u) if !u.disabled => Ok(u),
+            _ => {
+                if let Some(family) = family_id {
+                    revoke_family(db, family).await.map_err(db_error)?;
+                }
+                Err(OAuthError::new(
+                    "invalid_grant",
+                    "This account is switched off",
+                ))
             }
-            Err(OAuthError::new(
-                "invalid_grant",
-                "This account is switched off",
-            ))
         }
     }
 }
@@ -794,12 +858,12 @@ async fn issue_tokens(
     scopes: &[String],
     opts: Issue,
 ) -> OResult<Tokens> {
-    let state = ctx.state;
-    let db = state.db();
+    let oauth = ctx.oauth;
+    let db = &oauth.db;
     let client = ctx.client;
     let now = Utc::now().timestamp();
-    let iss = issuer(state);
-    let (kid, key) = keys::signing_key(db).await.map_err(db_error)?;
+    let iss = oauth.issuer();
+    let (kid, key) = oauth.keys.signing_key().await.map_err(db_error)?;
     let scope = scopes.join(" ");
 
     let access_claims = object(json!({
@@ -897,38 +961,43 @@ pub struct DeviceStart {
     pub interval: i64,
 }
 
-/// Starts the device flow for a client (RFC 8628 §3.1). Returns what the device shows: the
-/// device code (to poll with), the user code (to type) and how long it lasts.
-///
-/// The page to type the code at is on the address the device asked at (`host`, the request's),
-/// when that's one of the server's endpoints: a phone beside it can likely reach it too.
-/// Otherwise, or when the Host header names somewhere else, it's on the issuer.
-pub async fn start_device(
-    state: &AppState,
-    req: &DeviceRequest,
-    host: Option<&str>,
-) -> OResult<DeviceStart> {
-    let db = state.db();
-    let client = token_client(db, req.client_id.as_deref()).await?;
-    check_grant(&client, Some(DEVICE_GRANT))?;
-    let scopes = requested_scopes(&client, req.scope.as_deref())?;
-    let (device_code, hash) = new_secret();
-    let user_code = insert_device_code(db, &client, &scopes, &hash).await?;
-    let base = crate::server::endpoints(state)
-        .into_iter()
-        .find(|e| host.is_some() && Uri::new(e).and_then(|u| u.host).as_deref() == host)
-        .unwrap_or_else(|| issuer(state));
-    let verification_uri = format!("{base}/oauth/device");
-    let mut q = BTreeMap::new();
-    q.insert("user_code".to_string(), user_code.clone());
-    Ok(DeviceStart {
-        device_code,
-        verification_uri_complete: format!("{verification_uri}?{}", uri::encode_query(&q)),
-        verification_uri,
-        user_code,
-        expires_in: DEVICE_CODE_TTL,
-        interval: DEVICE_INTERVAL,
-    })
+impl OAuth {
+    /// Starts the device flow for a client (RFC 8628 §3.1). Returns what the device shows: the
+    /// device code (to poll with), the user code (to type) and how long it lasts.
+    ///
+    /// The page to type the code at is on the address the device asked at (`host`, the request's),
+    /// when that's one of the server's `endpoints` (`server::endpoints`): a phone beside it can
+    /// likely reach it too. Otherwise, or when the Host header names somewhere else, it's on the
+    /// issuer.
+    pub async fn start_device(
+        &self,
+        req: &DeviceRequest,
+        host: Option<&str>,
+        endpoints: &[String],
+    ) -> OResult<DeviceStart> {
+        let db = &self.db;
+        let client = self.token_client(req.client_id.as_deref()).await?;
+        check_grant(&client, Some(DEVICE_GRANT))?;
+        let scopes = requested_scopes(&client, req.scope.as_deref())?;
+        let (device_code, hash) = new_secret();
+        let user_code = insert_device_code(db, &client, &scopes, &hash).await?;
+        let base = endpoints
+            .iter()
+            .find(|e| host.is_some() && Uri::new(e).and_then(|u| u.host).as_deref() == host)
+            .cloned()
+            .unwrap_or_else(|| self.issuer());
+        let verification_uri = format!("{base}/oauth/device");
+        let mut q = BTreeMap::new();
+        q.insert("user_code".to_string(), user_code.clone());
+        Ok(DeviceStart {
+            device_code,
+            verification_uri_complete: format!("{verification_uri}?{}", uri::encode_query(&q)),
+            verification_uri,
+            user_code,
+            expires_in: DEVICE_CODE_TTL,
+            interval: DEVICE_INTERVAL,
+        })
+    }
 }
 
 // User codes are short, so two could collide: try again with a new one.
@@ -968,30 +1037,33 @@ async fn insert_device_code(
     }
 }
 
-/// The pending, unexpired request for a typed code (any case, with or without the dash), with
-/// its client; or None.
-pub async fn get_pending_device(
-    db: &Pool,
-    user_code: &str,
-) -> sqlx::Result<Option<(OAuthDeviceCode, Client)>> {
-    let Some(code) = normalize_user_code(user_code) else {
-        return Ok(None);
-    };
-    let device = sqlx::query_as::<_, OAuthDeviceCode>(
-        "SELECT * FROM oauth_device_codes WHERE user_code = ? AND status = 'pending' AND expires_at > ?",
-    )
-    .bind(code)
-    .bind(Ts::now())
-    .fetch_optional(db)
-    .await?;
-    let Some(device) = device else {
-        return Ok(None);
-    };
-    let client = sqlx::query_as::<_, Client>("SELECT * FROM oauth_clients WHERE client_id = ?")
-        .bind(&device.client_id)
+impl OAuth {
+    /// The pending, unexpired request for a typed code (any case, with or without the dash), with
+    /// its client; or None.
+    pub async fn get_pending_device(
+        &self,
+        user_code: &str,
+    ) -> sqlx::Result<Option<(OAuthDeviceCode, Client)>> {
+        let db = &self.db;
+        let Some(code) = normalize_user_code(user_code) else {
+            return Ok(None);
+        };
+        let device = sqlx::query_as::<_, OAuthDeviceCode>(
+            "SELECT * FROM oauth_device_codes WHERE user_code = ? AND status = 'pending' AND expires_at > ?",
+        )
+        .bind(code)
+        .bind(Ts::now())
         .fetch_optional(db)
         .await?;
-    Ok(client.map(|c| (device, c)))
+        let Some(device) = device else {
+            return Ok(None);
+        };
+        let client = sqlx::query_as::<_, Client>("SELECT * FROM oauth_clients WHERE client_id = ?")
+            .bind(&device.client_id)
+            .fetch_optional(db)
+            .await?;
+        Ok(client.map(|c| (device, c)))
+    }
 }
 
 /// Why a device code couldn't be decided.
@@ -1008,53 +1080,57 @@ impl From<sqlx::Error> for DecideError {
     }
 }
 
-/// Approves or denies a pending device code for `user`. Approving grants the scopes asked for
-/// that the user's role allows.
-pub async fn decide_device(
-    db: &Pool,
-    user: &User,
-    authenticated_at: Option<Ts>,
-    user_code: &str,
-    approve: bool,
-) -> Result<(), DecideError> {
-    let (device, _client) = get_pending_device(db, user_code)
-        .await?
-        .ok_or(DecideError::NotFound)?;
-    if user.disabled {
-        return Err(DecideError::Disabled);
-    }
-    // WHERE status = pending: if two people approve at once, one wins.
-    let changed = if approve {
-        let allowed = role_scopes(user);
-        let scopes: Vec<&String> = device
-            .scopes
-            .0
-            .iter()
-            .filter(|s| allowed.contains(&s.as_str()))
-            .collect();
-        sqlx::query(
-            "UPDATE oauth_device_codes SET status = 'approved', user_id = ?, auth_time = ?, scopes = ? \
-             WHERE id = ? AND status = 'pending'",
-        )
-        .bind(user.id)
-        .bind(auth_time(authenticated_at))
-        .bind(Json(scopes))
-        .bind(device.id)
-        .execute(db)
-        .await?
-    } else {
-        sqlx::query(
-            "UPDATE oauth_device_codes SET status = 'denied', user_id = ? WHERE id = ? AND status = 'pending'",
-        )
-        .bind(user.id)
-        .bind(device.id)
-        .execute(db)
-        .await?
-    };
-    if changed.rows_affected() == 1 {
-        Ok(())
-    } else {
-        Err(DecideError::NotFound)
+impl OAuth {
+    /// Approves or denies a pending device code for `user`. Approving grants the scopes asked for
+    /// that the user's role allows.
+    pub async fn decide_device(
+        &self,
+        user: &User,
+        authenticated_at: Option<Ts>,
+        user_code: &str,
+        approve: bool,
+    ) -> Result<(), DecideError> {
+        let db = &self.db;
+        let (device, _client) = self
+            .get_pending_device(user_code)
+            .await?
+            .ok_or(DecideError::NotFound)?;
+        if user.disabled {
+            return Err(DecideError::Disabled);
+        }
+        // WHERE status = pending: if two people approve at once, one wins.
+        let changed = if approve {
+            let allowed = role_scopes(user);
+            let scopes: Vec<&String> = device
+                .scopes
+                .0
+                .iter()
+                .filter(|s| allowed.contains(&s.as_str()))
+                .collect();
+            sqlx::query(
+                "UPDATE oauth_device_codes SET status = 'approved', user_id = ?, auth_time = ?, scopes = ? \
+                 WHERE id = ? AND status = 'pending'",
+            )
+            .bind(user.id)
+            .bind(auth_time(authenticated_at))
+            .bind(Json(scopes))
+            .bind(device.id)
+            .execute(db)
+            .await?
+        } else {
+            sqlx::query(
+                "UPDATE oauth_device_codes SET status = 'denied', user_id = ? WHERE id = ? AND status = 'pending'",
+            )
+            .bind(user.id)
+            .bind(device.id)
+            .execute(db)
+            .await?
+        };
+        if changed.rows_affected() == 1 {
+            Ok(())
+        } else {
+            Err(DecideError::NotFound)
+        }
     }
 }
 
@@ -1091,25 +1167,28 @@ fn new_user_code() -> String {
 
 // ---- /oauth/revoke ----
 
-/// Revokes a refresh token and the rest of its family (RFC 7009). Unknown tokens are fine: the
-/// answer is the same, so it can't be used to test whether a token exists. Access tokens can't
-/// be recalled; they expire.
-pub async fn revoke(db: &Pool, req: &RevokeRequest) -> OResult<()> {
-    let client = token_client(db, req.client_id.as_deref()).await?;
-    let token: OResult<OAuthRefreshToken> = find_by_hash(
-        db,
-        "SELECT * FROM oauth_refresh_tokens WHERE token_hash = ?",
-        req.token.as_deref(),
-    )
-    .await;
-    if let Ok(token) = token
-        && token.client_id == client.client_id
-    {
-        revoke_family(db, &token.family_id)
-            .await
-            .map_err(db_error)?;
+impl OAuth {
+    /// Revokes a refresh token and the rest of its family (RFC 7009). Unknown tokens are fine: the
+    /// answer is the same, so it can't be used to test whether a token exists. Access tokens can't
+    /// be recalled; they expire.
+    pub async fn revoke(&self, req: &RevokeRequest) -> OResult<()> {
+        let db = &self.db;
+        let client = self.token_client(req.client_id.as_deref()).await?;
+        let token: OResult<OAuthRefreshToken> = find_by_hash(
+            db,
+            "SELECT * FROM oauth_refresh_tokens WHERE token_hash = ?",
+            req.token.as_deref(),
+        )
+        .await;
+        if let Ok(token) = token
+            && token.client_id == client.client_id
+        {
+            revoke_family(db, &token.family_id)
+                .await
+                .map_err(db_error)?;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Revokes every refresh token in a family: signs that device out.
@@ -1137,45 +1216,46 @@ pub struct AccessToken {
     pub client_id: Option<String>,
 }
 
-/// Checks a bearer access token: signature (by its `kid`), `typ` at+jwt (so an id_token can't
-/// be used as one), issuer, audience and expiry; then that its user exists and isn't switched
-/// off. Returns the user, the token's scopes and the client it was issued to.
-pub async fn verify_access_token(state: &AppState, token: &str) -> Option<AccessToken> {
-    let db = state.db();
-    let kid = jwt::peek_kid(token)?;
-    let key = keys::public_key(db, &kid).await.ok()??;
-    let claims = jwt::verify(token, "at+jwt", &key)?;
-    let iss = issuer(state);
-    if claims.get("iss").and_then(Value::as_str) != Some(iss.as_str())
-        || claims.get("aud").and_then(Value::as_str) != Some(iss.as_str())
-    {
-        return None;
+impl OAuth {
+    /// Checks a bearer access token: signature (by its `kid`), `typ` at+jwt (so an id_token can't
+    /// be used as one), issuer, audience and expiry; then that its user exists and isn't switched
+    /// off. Returns the user, the token's scopes and the client it was issued to.
+    pub async fn verify_access_token(&self, token: &str) -> Option<AccessToken> {
+        let kid = jwt::peek_kid(token)?;
+        let key = self.keys.public_key(&kid).await.ok()??;
+        let claims = jwt::verify(token, "at+jwt", &key)?;
+        let iss = self.issuer();
+        if claims.get("iss").and_then(Value::as_str) != Some(iss.as_str())
+            || claims.get("aud").and_then(Value::as_str) != Some(iss.as_str())
+        {
+            return None;
+        }
+        let exp = claims.get("exp")?.as_i64()?;
+        if exp <= Utc::now().timestamp() {
+            return None;
+        }
+        let user_id: i64 = claims.get("sub")?.as_str()?.parse().ok()?;
+        let user = self.accounts.get_user(user_id).await.ok()??;
+        if user.disabled {
+            return None;
+        }
+        let scopes = claims
+            .get("scope")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+        let client_id = claims
+            .get("client_id")
+            .and_then(Value::as_str)
+            .map(String::from);
+        Some(AccessToken {
+            user,
+            scopes,
+            client_id,
+        })
     }
-    let exp = claims.get("exp")?.as_i64()?;
-    if exp <= Utc::now().timestamp() {
-        return None;
-    }
-    let user_id: i64 = claims.get("sub")?.as_str()?.parse().ok()?;
-    let user = crate::accounts::get_user(db, user_id).await.ok()??;
-    if user.disabled {
-        return None;
-    }
-    let scopes = claims
-        .get("scope")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .split_whitespace()
-        .map(String::from)
-        .collect();
-    let client_id = claims
-        .get("client_id")
-        .and_then(Value::as_str)
-        .map(String::from);
-    Some(AccessToken {
-        user,
-        scopes,
-        client_id,
-    })
 }
 
 // ---- helpers ----

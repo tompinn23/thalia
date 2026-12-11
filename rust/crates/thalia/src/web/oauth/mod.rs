@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::oauth::{self, DeviceRequest, OAuthError, Params, RevokeRequest, TokenRequest, uri};
+use crate::oauth::{DeviceRequest, OAuth, OAuthError, Params, RevokeRequest, TokenRequest, uri};
 use crate::scope::Scope;
 use crate::state::AppState;
 use crate::web::{auth, no_store};
@@ -108,13 +108,13 @@ fn metadata_json(issuer: &str) -> Value {
     })
 }
 
-async fn metadata(State(state): State<AppState>) -> Json<Value> {
-    Json(metadata_json(&oauth::issuer(&state)))
+async fn metadata(State(oauth): State<OAuth>) -> Json<Value> {
+    Json(metadata_json(&oauth.issuer()))
 }
 
 // RFC 7517 names a media type for JWK Sets.
-async fn jwks(State(state): State<AppState>) -> Response {
-    match oauth::keys::jwks(state.db()).await {
+async fn jwks(State(oauth): State<OAuth>) -> Response {
+    match oauth.jwks().await {
         Ok(set) => (
             [(header::CONTENT_TYPE, "application/jwk-set+json")],
             serde_json::to_vec(&set).unwrap_or_default(),
@@ -143,7 +143,7 @@ fn peer_ip(connect: Option<Extension<ConnectInfo<std::net::SocketAddr>>>) -> Opt
 }
 
 async fn token(
-    State(state): State<AppState>,
+    State(oauth): State<OAuth>,
     connect: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
     uri: Uri,
     headers: HeaderMap,
@@ -154,7 +154,7 @@ async fn token(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
     let ip = peer_ip(connect);
-    match oauth::token(&state, &req, user_agent, ip.as_deref()).await {
+    match oauth.token(&req, user_agent, ip.as_deref()).await {
         Ok(tokens) => Json(tokens).into_response(),
         Err(e) => oauth_error(e),
     }
@@ -178,7 +178,9 @@ fn request_host(headers: &HeaderMap, uri: &Uri) -> Option<String> {
     Some(host.to_string())
 }
 
+// The state is for `server::endpoints`, which isn't a service yet.
 async fn device_authorization(
+    State(oauth): State<OAuth>,
     State(state): State<AppState>,
     uri: Uri,
     headers: HeaderMap,
@@ -186,21 +188,17 @@ async fn device_authorization(
 ) -> Response {
     let req: DeviceRequest = request_form(&uri, &headers, &body);
     let host = request_host(&headers, &uri);
-    match oauth::start_device(&state, &req, host.as_deref()).await {
+    let endpoints = crate::server::endpoints(&state);
+    match oauth.start_device(&req, host.as_deref(), &endpoints).await {
         Ok(device) => Json(device).into_response(),
         Err(e) => oauth_error(e),
     }
 }
 
 // RFC 7009 §2.2: 200 with an empty body, whether or not there was a token.
-async fn revoke(
-    State(state): State<AppState>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
+async fn revoke(State(oauth): State<OAuth>, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     let req: RevokeRequest = request_form(&uri, &headers, &body);
-    match oauth::revoke(state.db(), &req).await {
+    match oauth.revoke(&req).await {
         Ok(()) => StatusCode::OK.into_response(),
         Err(e) => oauth_error(e),
     }

@@ -16,7 +16,7 @@
 
 use std::net::SocketAddr;
 
-use axum::extract::{ConnectInfo, FromRequestParts, OriginalUri, Request, State};
+use axum::extract::{ConnectInfo, FromRef, FromRequestParts, OriginalUri, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
@@ -30,13 +30,52 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha512;
 
 use crate::accounts::secret::{b64url, b64url_decode, random_token, secure_compare};
-use crate::accounts::{self, SessionUser};
+use crate::accounts::{Accounts, SessionUser};
 use crate::db::Ts;
 use crate::db::models::User;
 use crate::error::ApiError;
+use crate::media_tokens::{self, Grant, MediaTokenError, MediaTokens};
+use crate::oauth::{self, OAuth};
 use crate::scope::Scope;
-use crate::state::AppState;
-use crate::{media_tokens, oauth};
+
+/// What the pipelines and [`Browser`] need: accounts (session tokens), OAuth (access tokens),
+/// media tokens, and the key cookies are signed with.
+#[derive(Clone)]
+pub struct AuthServices {
+    accounts: Accounts,
+    oauth: OAuth,
+    media_tokens: MediaTokens,
+    cookie_key: Key,
+}
+
+impl AuthServices {
+    pub fn new(
+        accounts: Accounts,
+        oauth: OAuth,
+        media_tokens: MediaTokens,
+        secret_key_base: &str,
+    ) -> Self {
+        AuthServices {
+            accounts,
+            oauth,
+            media_tokens,
+            cookie_key: cookie_key(secret_key_base),
+        }
+    }
+
+    /// The user a media token is valid for `grant` for, while their account still exists and
+    /// isn't disabled; else why not.
+    async fn media_token_user(&self, token: &str, grant: &Grant) -> Result<User, MediaTokenError> {
+        let user_id = self.media_tokens.verify(token, grant)?;
+        match self.accounts.get_user(user_id).await {
+            Ok(user) => media_tokens::check_user(user),
+            Err(e) => {
+                tracing::error!(error = %e, "media token: reading the user failed");
+                Err(MediaTokenError::NoAccount)
+            }
+        }
+    }
+}
 
 /// The caller of an `/api/v1` handler: always a signed-in, enabled user.
 #[derive(Clone, Debug)]
@@ -113,9 +152,9 @@ enum Bearer {
 
 /// The caller by an access token, or by a media token for GET and HEAD of the one session,
 /// file or artwork it was issued for (with its grant's scope).
-async fn fetch_bearer_scope(state: &AppState, parts: &Parts, ip: Option<String>) -> Bearer {
+async fn fetch_bearer_scope(auth: &AuthServices, parts: &Parts, ip: Option<String>) -> Bearer {
     if let Some(token) = bearer_token(&parts.headers) {
-        return match oauth::verify_access_token(state, &token).await {
+        return match auth.oauth.verify_access_token(&token).await {
             Some(t) => Bearer::Valid(
                 Box::new(Scope::for_token(t.user, t.scopes, t.client_id).with_ip(ip)),
                 None,
@@ -129,24 +168,13 @@ async fn fetch_bearer_scope(state: &AppState, parts: &Parts, ip: Option<String>)
     let grant = media_tokens::grant_for_path(&request_path(parts));
     let readable = parts.method == Method::GET || parts.method == Method::HEAD;
     match grant {
-        Some(grant) if readable => {
-            match media_tokens::authenticate(
-                state.db(),
-                &state.config.secret_key_base,
-                &token,
-                &grant,
-            )
-            .await
-            {
-                Ok(user) => Bearer::Valid(
-                    Box::new(
-                        Scope::for_token(user, vec![grant.scope().to_string()], None).with_ip(ip),
-                    ),
-                    Some(token),
-                ),
-                Err(_) => Bearer::Invalid,
-            }
-        }
+        Some(grant) if readable => match auth.media_token_user(&token, &grant).await {
+            Ok(user) => Bearer::Valid(
+                Box::new(Scope::for_token(user, vec![grant.scope().to_string()], None).with_ip(ip)),
+                Some(token),
+            ),
+            Err(_) => Bearer::Invalid,
+        },
         _ => Bearer::Invalid,
     }
 }
@@ -162,7 +190,7 @@ fn www_authenticate(bearer_error: bool) -> &'static str {
 
 /// The `/api/v1` pipeline: the cookie's user, then a bearer or media token over it; then 401
 /// without a user and 403 for a cookie request that may be cross-site.
-pub async fn api_pipeline(State(state): State<AppState>, req: Request, next: Next) -> Response {
+pub async fn api_pipeline(State(auth): State<AuthServices>, req: Request, next: Next) -> Response {
     #[cfg(test)]
     let req = {
         let mut req = req;
@@ -171,12 +199,7 @@ pub async fn api_pipeline(State(state): State<AppState>, req: Request, next: Nex
             .get(TEST_USER_HEADER)
             .and_then(|v| v.to_str().ok()?.parse::<i64>().ok());
         let user = match id {
-            Some(id) => sqlx::query_as::<_, User>("SELECT * FROM users WHERE id = ?")
-                .bind(id)
-                .fetch_optional(state.db())
-                .await
-                .ok()
-                .flatten(),
+            Some(id) => auth.accounts.get_user(id).await.ok().flatten(),
             None => None,
         };
         if let Some(user) = user {
@@ -188,11 +211,11 @@ pub async fn api_pipeline(State(state): State<AppState>, req: Request, next: Nex
 
     let (mut parts, body) = req.into_parts();
     let ip = client_ip(&parts);
-    let browser = Browser::load(&state, &parts).await;
+    let browser = Browser::load(&auth, &parts).await;
     let mut scope = browser.scope();
     let mut bearer_error = false;
     let mut media_token = None;
-    match fetch_bearer_scope(&state, &parts, ip).await {
+    match fetch_bearer_scope(&auth, &parts, ip).await {
         Bearer::None => {}
         Bearer::Valid(s, token) => {
             scope = Some(*s);
@@ -247,10 +270,14 @@ pub async fn api_pipeline(State(state): State<AppState>, req: Request, next: Nex
 
 /// The `/oauth/userinfo` pipeline: an access token, never the cookie. A 401 in the `OAuthError`
 /// shape without one.
-pub async fn bearer_pipeline(State(state): State<AppState>, req: Request, next: Next) -> Response {
+pub async fn bearer_pipeline(
+    State(auth): State<AuthServices>,
+    req: Request,
+    next: Next,
+) -> Response {
     let (mut parts, body) = req.into_parts();
     let ip = client_ip(&parts);
-    let (scope, bearer_error) = match fetch_bearer_scope(&state, &parts, ip).await {
+    let (scope, bearer_error) = match fetch_bearer_scope(&auth, &parts, ip).await {
         Bearer::Valid(s, _) => (Some(*s), false),
         Bearer::Invalid => (None, true),
         Bearer::None => (None, false),
@@ -326,7 +353,7 @@ pub fn cookie_key(secret_key_base: &str) -> Key {
 /// The browser's session and who it's signed in as. Take it as an extractor; answer with
 /// [`Browser::respond`] so the cookies get written.
 pub struct Browser {
-    state: AppState,
+    accounts: Accounts,
     jar: SignedCookieJar,
     pub session: Session,
     /// Who's signed in, and when they typed their password.
@@ -335,32 +362,30 @@ pub struct Browser {
     changed: bool,
 }
 
-impl FromRequestParts<AppState> for Browser {
+impl<S> FromRequestParts<S> for Browser
+where
+    S: Send + Sync,
+    AuthServices: FromRef<S>,
+{
     type Rejection = std::convert::Infallible;
 
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        Ok(Browser::load(state, parts).await)
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Browser::load(&AuthServices::from_ref(state), parts).await)
     }
 }
 
 impl Browser {
     /// Reads the cookies, and the user from the session token (or the remember-me cookie),
     /// reissuing the token when it's older than 7 days.
-    pub async fn load(state: &AppState, parts: &Parts) -> Browser {
-        let jar = SignedCookieJar::from_headers(
-            &parts.headers,
-            cookie_key(&state.config.secret_key_base),
-        );
+    pub async fn load(auth: &AuthServices, parts: &Parts) -> Browser {
+        let jar = SignedCookieJar::from_headers(&parts.headers, auth.cookie_key.clone());
         let session = jar
             .get(SESSION_COOKIE)
             .and_then(|c| URL_SAFE_NO_PAD.decode(c.value()).ok())
             .and_then(|json| serde_json::from_slice::<Session>(&json).ok())
             .unwrap_or_default();
         let mut browser = Browser {
-            state: state.clone(),
+            accounts: auth.accounts.clone(),
             jar,
             session,
             current: None,
@@ -389,7 +414,7 @@ impl Browser {
         let Some(raw) = token.as_deref().and_then(b64url_decode) else {
             return;
         };
-        let found = match accounts::get_user_by_session_token(self.state.db(), &raw).await {
+        let found = match self.accounts.get_user_by_session_token(&raw).await {
             Ok(found) => found,
             Err(e) => {
                 tracing::error!(error = %e, "reading the session failed");
@@ -479,9 +504,10 @@ impl Browser {
         authenticated_at: Option<Ts>,
         remember_me: bool,
     ) -> sqlx::Result<()> {
-        let token =
-            accounts::generate_user_session_token(self.state.db(), user.id, authenticated_at)
-                .await?;
+        let token = self
+            .accounts
+            .generate_user_session_token(user.id, authenticated_at)
+            .await?;
         let token = b64url(token);
         let remembered = self.session.user_remember_me;
         let same_user = self.user().is_some_and(|u| u.id == user.id);
@@ -521,7 +547,7 @@ impl Browser {
     /// Signs out: deletes the session token, clears the session and the remember-me cookie.
     pub async fn log_out(&mut self) -> sqlx::Result<()> {
         if let Some(raw) = self.session.user_token.as_deref().and_then(b64url_decode) {
-            accounts::delete_user_session_token(self.state.db(), &raw).await?;
+            self.accounts.delete_user_session_token(&raw).await?;
         }
         self.renew_session();
         self.current = None;

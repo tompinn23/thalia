@@ -14,11 +14,11 @@ use axum::{Router, middleware};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::accounts;
-use crate::device_auth::{self, Asked};
+use crate::accounts::Accounts;
+use crate::device_auth::{Asked, DeviceAuth};
 use crate::oauth::DecideError;
-use crate::security::{self, Record};
-use crate::setup;
+use crate::security::{Record, Security};
+use crate::setup::Setup;
 use crate::state::AppState;
 use crate::users::NewAccount;
 use crate::web::auth::Browser;
@@ -301,7 +301,8 @@ async fn login_page(mut browser: Browser) -> Response {
 }
 
 async fn log_in(
-    State(state): State<AppState>,
+    State(accounts): State<Accounts>,
+    State(security): State<Security>,
     mut browser: Browser,
     uri: Uri,
     headers: HeaderMap,
@@ -323,24 +324,26 @@ async fn log_in(
         "Welcome back!"
     };
     let ip = browser.ip.clone();
-    let user =
-        match accounts::get_user_by_username_and_password(state.db(), &username, &password).await {
-            Ok(user) => user,
-            Err(e) => return browser.respond(server_error(e)),
-        };
+    let user = match accounts
+        .get_user_by_username_and_password(&username, &password)
+        .await
+    {
+        Ok(user) => user,
+        Err(e) => return browser.respond(server_error(e)),
+    };
     match user {
         Some(user) => {
-            security::record_or_log(
-                state.db(),
-                "sign_in",
-                Record {
-                    user: Some(&user),
-                    ip: ip.as_deref(),
-                    detail: Some("web".into()),
-                    ..Default::default()
-                },
-            )
-            .await;
+            security
+                .record_or_log(
+                    "sign_in",
+                    Record {
+                        user: Some(&user),
+                        ip: ip.as_deref(),
+                        detail: Some("web".into()),
+                        ..Default::default()
+                    },
+                )
+                .await;
             browser.session_mut().flash.info = Some(info.into());
             match browser.log_in(&user, remember_me).await {
                 Ok(to) => browser.respond(redirect(&to)),
@@ -349,17 +352,17 @@ async fn log_in(
         }
         None => {
             let short: String = username.chars().take(64).collect();
-            security::record_or_log(
-                state.db(),
-                "sign_in_failed",
-                Record {
-                    username: Some(&short),
-                    ip: ip.as_deref(),
-                    detail: Some("web".into()),
-                    ..Default::default()
-                },
-            )
-            .await;
+            security
+                .record_or_log(
+                    "sign_in_failed",
+                    Record {
+                        username: Some(&short),
+                        ip: ip.as_deref(),
+                        detail: Some("web".into()),
+                        ..Default::default()
+                    },
+                )
+                .await;
             let flash = &mut browser.session_mut().flash;
             flash.error = Some("Invalid username or password".into());
             flash.username = Some(username.chars().take(30).collect());
@@ -415,7 +418,7 @@ async fn connect_page(mut browser: Browser, uri: Uri) -> Response {
 
 /// The code form (look it up and ask), or the answer (`approve` true or false).
 async fn connect(
-    State(state): State<AppState>,
+    State(device_auth): State<DeviceAuth>,
     mut browser: Browser,
     uri: Uri,
     headers: HeaderMap,
@@ -429,7 +432,7 @@ async fn connect(
     };
     let code = form.user_code.trim().to_string();
     match form.approve {
-        None => match device_auth::lookup(state.db(), &scope.user, &code).await {
+        None => match device_auth.lookup(&scope.user, &code).await {
             Ok(Some(asked)) => {
                 let mut page = connect_view(&mut browser, code);
                 page.asked = Some(asked);
@@ -446,7 +449,10 @@ async fn connect(
         Some(approve) => {
             let approve = approve == "true";
             let authenticated_at = browser.authenticated_at();
-            match device_auth::decide(state.db(), &scope, authenticated_at, &code, approve).await {
+            match device_auth
+                .decide(&scope, authenticated_at, &code, approve)
+                .await
+            {
                 Ok(()) => {
                     let mut page = connect_view(&mut browser, String::new());
                     page.outcome = Some(approve);
@@ -467,12 +473,12 @@ async fn connect(
 }
 
 async fn setup_view(
-    state: &AppState,
+    setup: &Setup,
     browser: &mut Browser,
     token: String,
     username: String,
 ) -> Result<SetupPage, sqlx::Error> {
-    let open = setup::open(state).await?;
+    let open = setup.open().await?;
     let (layout, _) = Layout::new(browser, "Set up");
     Ok(SetupPage {
         layout,
@@ -484,15 +490,15 @@ async fn setup_view(
 }
 
 /// `/setup`: the first admin, with the one-time token the server printed to its log.
-async fn setup_page(State(state): State<AppState>, mut browser: Browser) -> Response {
-    match setup_view(&state, &mut browser, String::new(), String::new()).await {
+async fn setup_page(State(setup): State<Setup>, mut browser: Browser) -> Response {
+    match setup_view(&setup, &mut browser, String::new(), String::new()).await {
         Ok(page) => browser.respond(page),
         Err(e) => browser.respond(server_error(e)),
     }
 }
 
 async fn create_admin(
-    State(state): State<AppState>,
+    State(setup): State<Setup>,
     mut browser: Browser,
     uri: Uri,
     headers: HeaderMap,
@@ -506,7 +512,10 @@ async fn create_admin(
         password: form.password,
     };
     let ip = browser.ip.clone();
-    match setup::create_admin(&state, &form.token, &account, None, ip.as_deref()).await {
+    match setup
+        .create_admin(&form.token, &account, None, ip.as_deref())
+        .await
+    {
         Ok(_) => {
             browser.session_mut().flash.info =
                 Some("Admin created. Sign in to add your first library.".into());
@@ -514,7 +523,7 @@ async fn create_admin(
         }
         Err(e) => {
             browser.session_mut().flash.error = Some(e.to_string());
-            match setup_view(&state, &mut browser, form.token, account.username).await {
+            match setup_view(&setup, &mut browser, form.token, account.username).await {
                 Ok(page) => browser.respond(page),
                 Err(e) => browser.respond(server_error(e)),
             }
