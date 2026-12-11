@@ -290,7 +290,15 @@ async fn an_admin_makes_and_changes_a_library() {
         .await;
     assert_eq!(res.status, StatusCode::CONFLICT);
 
-    // A scan is queued already (the folders changed): a second one is refused with its id.
+    // While a scan is running, a second one is refused with its id. (The rescans the folder
+    // changes queued run in the background and may be done by now, so make one.)
+    finish_scans(state).await;
+    sqlx::query("INSERT INTO scans (library_id, status, queued_at) VALUES (?, 'running', ?)")
+        .bind(id)
+        .bind(crate::db::TsUsec::now())
+        .execute(state.db())
+        .await
+        .unwrap();
     let res = t.post(&admin, &format!("{lib}/scans"), Value::Null).await;
     assert_eq!(res.status, StatusCode::CONFLICT);
     assert_schema(&res.json(), "Error");
