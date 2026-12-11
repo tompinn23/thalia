@@ -1,25 +1,24 @@
-//! MeController: /me, /me/preferences, /me/continue, /me/history, /me/devices, /me/password,
-//! /me/sign-out.
-//! (below, with `me/languages.rs`) are private copies of what the media core will own
-//! (Thalia.Media, Thalia.Preferences, Thalia.Scanner.Languages): dedupe once those land.
+//! `/me`: the caller's account, playback preferences, continue watching and history, devices,
+//! password, and signing out everywhere.
 
-use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use serde_json::{Map, Value, json};
+use serde::Deserialize;
+use serde_json::{Value, json};
 
-use crate::accounts::changeset::Errors;
-use crate::error::{ApiError, ApiResult};
+use crate::error::ApiResult;
 use crate::media_tokens;
 use crate::preferences::{self, Playback, PlaybackChanges};
 use crate::scope::role_scopes;
 use crate::state::AppState;
 use crate::users;
-use crate::web::api::users::device_json;
+use crate::validation::FieldErrors;
+use crate::web::api::users::devices_json;
 use crate::web::auth::Auth;
+use crate::web::extract;
 use crate::web::params::PageQuery;
 
 pub fn routes() -> Router<AppState> {
@@ -32,20 +31,6 @@ pub fn routes() -> Router<AppState> {
         .route("/me/devices/{deviceId}", delete(revoke_device))
         .route("/me/password", post(password))
         .route("/me/sign-out", post(sign_out))
-}
-
-/// A JSON request body as Phoenix's params: an object, or nothing (no body). Anything else is
-/// a 400, as Plug.Parsers answers malformed JSON.
-pub(crate) fn body_params(body: &[u8]) -> ApiResult<Map<String, Value>> {
-    if body.iter().all(u8::is_ascii_whitespace) {
-        return Ok(Map::new());
-    }
-    match serde_json::from_slice::<Value>(body) {
-        Ok(Value::Object(map)) => Ok(map),
-        // Plug.Parsers puts a non-object under "_json"; no handler here reads that.
-        Ok(_) => Ok(Map::new()),
-        Err(_) => Err(ApiError::bad_request("Malformed JSON body")),
-    }
 }
 
 /// The API's `Me`. `scopes` are what the token grants; a browser session may do whatever the
@@ -76,7 +61,7 @@ async fn show(State(state): State<AppState>, Auth(scope): Auth) -> Json<Value> {
     }))
 }
 
-// ---- playback preferences (Thalia.Preferences) ----
+// ---- playback preferences ----
 
 fn preferences_json(p: &Playback) -> Json<Value> {
     Json(json!({
@@ -92,70 +77,27 @@ async fn preferences(State(state): State<AppState>, Auth(scope): Auth) -> ApiRes
     ))
 }
 
-/// A list of strings, or "is invalid" for the field (Ecto's cast of `{:array, :string}`).
-fn strings(value: Value, field: &str, errors: &mut Errors) -> Vec<String> {
-    match value {
-        Value::Array(list) => match list
-            .into_iter()
-            .map(|v| v.as_str().map(str::to_string))
-            .collect()
-        {
-            Some(codes) => codes,
-            None => {
-                errors.add(field, "is invalid");
-                vec![]
-            }
-        },
-        _ => {
-            errors.add(field, "is invalid");
-            vec![]
-        }
-    }
+/// The API's `PlaybackPreferences`. The whole of them is saved: what's left out (or null) goes
+/// back to its default, no languages and subtitles off.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavePreferences {
+    audio_languages: Option<Vec<String>>,
+    subtitle_languages: Option<Vec<String>>,
+    subtitle_mode: Option<String>,
 }
 
-/// PUT /me/preferences: what's left out goes back to its default (no languages, subtitles
-/// off), as MeController does before Thalia.Preferences.save_playback checks the rest.
 async fn save_preferences(
     State(state): State<AppState>,
     Auth(scope): Auth,
-    body: Bytes,
+    extract::Json(req): extract::Json<SavePreferences>,
 ) -> ApiResult<Json<Value>> {
-    let params = body_params(&body)?;
-    let field = |name: &str| match params.get(name) {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(v.clone()),
+    let changes = PlaybackChanges {
+        audio_languages: Some(req.audio_languages.unwrap_or_default()),
+        subtitle_languages: Some(req.subtitle_languages.unwrap_or_default()),
+        subtitle_mode: Some(req.subtitle_mode.unwrap_or_else(|| "off".into())),
     };
-    let mut errors = Errors::default();
-    let audio = strings(
-        field("audioLanguages").unwrap_or(json!([])),
-        "audio_languages",
-        &mut errors,
-    );
-    let subtitles = strings(
-        field("subtitleLanguages").unwrap_or(json!([])),
-        "subtitle_languages",
-        &mut errors,
-    );
-    let mode = match field("subtitleMode").unwrap_or(json!("off")) {
-        Value::String(s) => s,
-        _ => {
-            errors.add("subtitle_mode", "is invalid");
-            String::new()
-        }
-    };
-    if !errors.is_empty() {
-        return Err(errors.into());
-    }
-    let saved = preferences::save_playback(
-        &state,
-        &scope,
-        PlaybackChanges {
-            audio_languages: Some(audio),
-            subtitle_languages: Some(subtitles),
-            subtitle_mode: Some(mode),
-        },
-    )
-    .await?;
+    let saved = preferences::save_playback(&state, &scope, changes).await?;
     Ok(preferences_json(&saved))
 }
 
@@ -183,13 +125,12 @@ async fn history(
     Ok(Json(crate::web::api::items::page_json(&page)))
 }
 
-// ---- devices, password, sign-out (Thalia.Users) ----
+// ---- devices, password, sign-out ----
 
 async fn devices(State(state): State<AppState>, Auth(scope): Auth) -> ApiResult<Json<Value>> {
-    let devices = users::list_devices(state.db(), &scope, None).await?;
-    Ok(Json(Value::Array(
-        devices.iter().map(device_json).collect(),
-    )))
+    Ok(devices_json(
+        &users::list_devices(state.db(), scope.user_id()).await?,
+    ))
 }
 
 async fn revoke_device(
@@ -201,23 +142,40 @@ async fn revoke_device(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangePassword {
+    current_password: Option<String>,
+    new_password: String,
+}
+
+impl ChangePassword {
+    fn validate(&self) -> Result<(), FieldErrors> {
+        let mut errors = FieldErrors::new();
+        users::check_password(&mut errors, "newPassword", &self.new_password);
+        errors.into_result()
+    }
+}
+
 /// Needs the current password (403 when wrong), and signs out everywhere.
 async fn password(
     State(state): State<AppState>,
     Auth(scope): Auth,
-    body: Bytes,
+    extract::Json(req): extract::Json<ChangePassword>,
 ) -> ApiResult<Response> {
-    let params = body_params(&body)?;
-    let Some(new) = params.get("newPassword").and_then(Value::as_str) else {
-        return Err(ApiError::bad_request("newPassword is required"));
-    };
-    let current = params.get("currentPassword").and_then(Value::as_str);
-    users::change_own_password(state.db(), &scope, current, new).await?;
+    req.validate()?;
+    users::change_own_password(
+        state.db(),
+        &scope,
+        req.current_password.as_deref(),
+        &req.new_password,
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn sign_out(State(state): State<AppState>, Auth(scope): Auth) -> ApiResult<Response> {
-    users::sign_out_everywhere(state.db(), &scope, None).await?;
+    users::sign_out_everywhere(state.db(), &scope, scope.user_id()).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

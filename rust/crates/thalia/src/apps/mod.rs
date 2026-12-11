@@ -1,8 +1,7 @@
-//! Port of lib/thalia/apps.ex, apps/client.ex (OAuth clients, built-in apps).
+//! Port of lib/thalia/apps.ex: the OAuth clients (apps) that may sign people in.
 //!
-//! The OAuth applications that may sign people in (the iOS app, a TV app ...). Only public
-//! clients exist (no secrets): an app proves itself with PKCE or the device flow instead.
-//! `client_id` is a UUID the server generates when the client is registered.
+//! Only public clients exist (no secrets): an app proves itself with PKCE or the device flow
+//! instead. `client_id` is a UUID the server generates when the client is registered.
 //!
 //! ## Built-in clients
 //!
@@ -10,12 +9,11 @@
 //! starts) with fixed UUIDs, so they're the same on every server. Released builds of those apps
 //! send the old readable ids ("calliope-ios", "calliope-tv"); [`get_client`] accepts those as
 //! aliases, so they keep working until the apps are updated to the UUIDs.
-//!
 
 use sqlx::SqliteConnection;
 use sqlx::types::Json;
+use uuid::Uuid;
 
-use crate::accounts::changeset::{Attrs, Cast, Errors, cast_string, cast_strings, length};
 use crate::db::models::OAuthClient;
 use crate::db::{Pool, Ts};
 use crate::error::ApiError;
@@ -23,27 +21,19 @@ use crate::oauth::uri::Uri;
 use crate::scope::{ALL_SCOPES, Scope};
 use crate::security::{self, Record};
 use crate::state::AppState;
+use crate::validation::FieldErrors;
 
 /// A registered app. Renders as the API's `OAuthClient`.
 pub type Client = OAuthClient;
 
 pub const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
-/// The grants there are, with what they mean for people.
-pub const GRANTS: &[(&str, &str)] = &[
-    ("authorization_code", "Sign-in page (authorization code)"),
-    ("refresh_token", "Stay signed in (refresh tokens)"),
-    (DEVICE_GRANT, "TV / device code"),
-];
+/// The grants there are.
+pub const GRANT_TYPES: &[&str] = &["authorization_code", "refresh_token", DEVICE_GRANT];
 
 /// Every scope there is.
 pub fn scopes() -> Vec<String> {
     ALL_SCOPES.iter().map(|s| s.to_string()).collect()
-}
-
-/// The OAuth names of every grant, for discovery.
-pub fn grant_types() -> Vec<&'static str> {
-    GRANTS.iter().map(|(g, _)| *g).collect()
 }
 
 const APP_SCOPES: &[&str] = &["openid", "profile", "library:read", "playback"];
@@ -73,26 +63,21 @@ const BUILT_IN: &[BuiltIn] = &[
     },
 ];
 
-/// What can go wrong with clients, as the FallbackController answers it.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum AppsError {
-    Forbidden,
+    #[error("no such client")]
     NotFound,
+    #[error("built-in clients can't be removed")]
     BuiltIn,
-    Invalid(Errors),
-    Db(sqlx::Error),
-}
-
-impl From<sqlx::Error> for AppsError {
-    fn from(e: sqlx::Error) -> Self {
-        AppsError::Db(e)
-    }
+    #[error("invalid: {0}")]
+    Invalid(#[from] FieldErrors),
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
 }
 
 impl From<AppsError> for ApiError {
     fn from(e: AppsError) -> Self {
         match e {
-            AppsError::Forbidden => ApiError::forbidden(),
             AppsError::NotFound => ApiError::not_found(),
             AppsError::BuiltIn => ApiError::built_in(),
             AppsError::Invalid(errors) => errors.into(),
@@ -101,22 +86,13 @@ impl From<AppsError> for ApiError {
     }
 }
 
-/// `Ecto.UUID.cast/1` of a hyphenated UUID: lower case, or None.
-pub fn cast_uuid(s: &str) -> Option<String> {
-    let b = s.as_bytes();
-    if b.len() != 36 {
-        return None;
-    }
-    for (i, c) in b.iter().enumerate() {
-        let ok = match i {
-            8 | 13 | 18 | 23 => *c == b'-',
-            _ => c.is_ascii_hexdigit(),
-        };
-        if !ok {
-            return None;
-        }
-    }
-    Some(s.to_ascii_lowercase())
+/// A hyphenated UUID in lower case, or None.
+fn hyphenated_uuid(s: &str) -> Option<String> {
+    // 36 characters is the hyphenated form; `try_parse` also takes others.
+    (s.len() == 36)
+        .then(|| Uuid::try_parse(s).ok())
+        .flatten()
+        .map(|u| u.hyphenated().to_string())
 }
 
 /// A client by its id (or a built-in client's old readable alias), or None. Anything that
@@ -129,7 +105,7 @@ pub async fn get_client(db: &Pool, client_id: Option<&str>) -> sqlx::Result<Opti
         .iter()
         .find(|b| b.alias == client_id)
         .map_or(client_id, |b| b.client_id);
-    let Some(uuid) = cast_uuid(id) else {
+    let Some(uuid) = hyphenated_uuid(id) else {
         return Ok(None);
     };
     sqlx::query_as::<_, Client>("SELECT * FROM oauth_clients WHERE client_id = ?")
@@ -138,11 +114,8 @@ pub async fn get_client(db: &Pool, client_id: Option<&str>) -> sqlx::Result<Opti
         .await
 }
 
-/// Every client, built-in ones first, for an admin; nothing for anyone else.
-pub async fn list_clients(db: &Pool, scope: &Scope) -> sqlx::Result<Vec<Client>> {
-    if !scope.is_admin() {
-        return Ok(vec![]);
-    }
+/// Every client, built-in ones first.
+pub async fn list_clients(db: &Pool) -> sqlx::Result<Vec<Client>> {
     sqlx::query_as::<_, Client>("SELECT * FROM oauth_clients ORDER BY built_in DESC, name ASC")
         .fetch_all(db)
         .await
@@ -166,92 +139,67 @@ pub fn valid_redirect_uri(uri: &str) -> bool {
     }
 }
 
-/// What Client.changeset/3 accepts: name, redirect_uris, scopes, grant_types.
-struct NewClient {
-    name: String,
-    redirect_uris: Vec<String>,
-    scopes: Vec<String>,
-    grant_types: Vec<String>,
+/// A client to register.
+#[derive(Clone, Debug, Default)]
+pub struct NewClient {
+    pub name: String,
+    pub redirect_uris: Vec<String>,
+    pub scopes: Vec<String>,
+    pub grant_types: Vec<String>,
 }
 
-/// Client.changeset/3 for a new client.
-fn client_changeset(attrs: &Attrs) -> Result<NewClient, Errors> {
-    let mut errors = Errors::default();
-    let name = match cast_string(attrs, "name") {
-        Cast::Value(n) => Some(n),
-        Cast::Invalid => {
-            errors.add("name", "is invalid");
-            None
+impl NewClient {
+    pub fn validate(&self) -> Result<(), FieldErrors> {
+        let mut errors = FieldErrors::new();
+        errors.check(!self.name.trim().is_empty(), "name", "can't be blank");
+        errors.check(
+            self.name.chars().count() <= 100,
+            "name",
+            "should be at most 100 characters",
+        );
+        errors.check(
+            self.grant_types
+                .iter()
+                .all(|g| GRANT_TYPES.contains(&g.as_str())),
+            "grant_types",
+            "has an invalid entry",
+        );
+        errors.check(
+            self.scopes.iter().all(|s| ALL_SCOPES.contains(&s.as_str())),
+            "scopes",
+            "has an invalid entry",
+        );
+        for uri in &self.redirect_uris {
+            errors.check(
+                valid_redirect_uri(uri),
+                "redirect_uris",
+                format!("{uri} isn't allowed"),
+            );
         }
-        _ => None,
-    };
-    let mut list = |field: &str| match cast_strings(attrs, field) {
-        Cast::Value(v) => v,
-        Cast::Invalid => {
-            errors.add(field, "is invalid");
-            vec![]
-        }
-        _ => vec![],
-    };
-    let redirect_uris = list("redirect_uris");
-    let scopes = list("scopes");
-    let grant_types = list("grant_types");
-
-    match &name {
-        None if !errors.has("name") => errors.add("name", "can't be blank"),
-        Some(n) if length(n) > 100 => errors.add("name", "should be at most 100 character(s)"),
-        _ => {}
-    }
-    let known_grants = grant_types_list();
-    if grant_types.iter().any(|g| !known_grants.contains(g)) {
-        errors.add("grant_types", "has an invalid entry");
-    }
-    if scopes.iter().any(|s| !ALL_SCOPES.contains(&s.as_str())) {
-        errors.add("scopes", "has an invalid entry");
-    }
-    // validate_length(:grant_types, min: 1) only sees a change, and [] is the default, so an
-    // empty list was never refused; kept that way.
-    for uri in &redirect_uris {
-        if !valid_redirect_uri(uri) {
-            errors.add("redirect_uris", format!("{uri} isn't allowed"));
-        }
-    }
-    // The authorization code flow ends at a redirect, so it needs one.
-    if grant_types.iter().any(|g| g == "authorization_code") && redirect_uris.is_empty() {
-        errors.add("redirect_uris", "is needed for the sign-in page grant");
-    }
-    match name {
-        Some(name) if errors.is_empty() => Ok(NewClient {
-            name,
-            redirect_uris,
-            scopes,
-            grant_types,
-        }),
-        _ => Err(errors),
+        // The authorization code flow ends at a redirect, so it needs one.
+        errors.check(
+            !(self.grant_types.iter().any(|g| g == "authorization_code")
+                && self.redirect_uris.is_empty()),
+            "redirect_uris",
+            "is needed for the sign-in page grant",
+        );
+        errors.into_result()
     }
 }
 
-fn grant_types_list() -> Vec<String> {
-    grant_types().into_iter().map(String::from).collect()
-}
-
-/// Registers a public client with a newly generated UUID `client_id`. `attrs` has "name",
-/// "redirect_uris", "grant_types" and "scopes". Admins only.
+/// Registers a public client with a newly generated UUID `client_id`, recording who did.
 pub async fn create_client(
     db: &mut SqliteConnection,
     scope: &Scope,
-    attrs: &Attrs,
+    new: &NewClient,
 ) -> Result<Client, AppsError> {
-    if !scope.is_admin() {
-        return Err(AppsError::Forbidden);
-    }
-    let new = client_changeset(attrs).map_err(AppsError::Invalid)?;
+    new.validate()?;
     let now = Ts::now();
     let client = sqlx::query_as::<_, Client>(
         "INSERT INTO oauth_clients (client_id, name, redirect_uris, scopes, grant_types, built_in, inserted_at, updated_at) \
          VALUES (?, ?, ?, ?, ?, 0, ?, ?) RETURNING *",
     )
-    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(Uuid::new_v4().to_string())
     .bind(&new.name)
     .bind(Json(&new.redirect_uris))
     .bind(Json(&new.scopes))
@@ -260,9 +208,19 @@ pub async fn create_client(
     .bind(now)
     .fetch_one(&mut *db)
     .await?;
+    record(db, "client_created", scope, &client).await?;
+    Ok(client)
+}
+
+async fn record(
+    conn: &mut SqliteConnection,
+    event_type: &str,
+    scope: &Scope,
+    client: &Client,
+) -> sqlx::Result<()> {
     security::record(
-        &mut *db,
-        "client_created",
+        conn,
+        event_type,
         Record {
             user: Some(&scope.user),
             by: Some(scope),
@@ -270,37 +228,24 @@ pub async fn create_client(
             ..Default::default()
         },
     )
-    .await?;
-    Ok(client)
+    .await
 }
 
 /// Removes a client, signing out everyone using it (its codes and tokens go with it).
 /// Built-in clients refuse.
 pub async fn delete_client(db: &Pool, scope: &Scope, client_id: &str) -> Result<(), AppsError> {
-    if !scope.is_admin() {
-        return Err(AppsError::Forbidden);
-    }
     let client = get_client(db, Some(client_id))
         .await?
         .ok_or(AppsError::NotFound)?;
     if client.built_in {
         return Err(AppsError::BuiltIn);
     }
+    let mut conn = db.acquire().await?;
     sqlx::query("DELETE FROM oauth_clients WHERE client_id = ?")
         .bind(&client.client_id)
-        .execute(db)
+        .execute(&mut *conn)
         .await?;
-    security::record(
-        &mut *db.acquire().await?,
-        "client_deleted",
-        Record {
-            user: Some(&scope.user),
-            by: Some(scope),
-            detail: Some(format!("{} ({})", client.name, client.client_id)),
-            ..Default::default()
-        },
-    )
-    .await?;
+    record(&mut conn, "client_deleted", scope, &client).await?;
     Ok(())
 }
 
@@ -335,7 +280,6 @@ pub async fn ensure_built_in_clients(state: &AppState) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn redirect_uris() {
@@ -353,11 +297,38 @@ mod tests {
     #[test]
     fn uuids() {
         assert_eq!(
-            cast_uuid("3B0E6A8E-4C1F-4E5A-9A3D-1F2B7C9D0E11").as_deref(),
+            hyphenated_uuid("3B0E6A8E-4C1F-4E5A-9A3D-1F2B7C9D0E11").as_deref(),
             Some("3b0e6a8e-4c1f-4e5a-9a3d-1f2b7c9d0e11")
         );
-        assert!(cast_uuid("calliope-ios").is_none());
-        assert!(cast_uuid("3b0e6a8e4c1f4e5a9a3d1f2b7c9d0e11").is_none());
+        assert!(hyphenated_uuid("calliope-ios").is_none());
+        assert!(hyphenated_uuid("3b0e6a8e4c1f4e5a9a3d1f2b7c9d0e11").is_none());
+        assert!(hyphenated_uuid("{3b0e6a8e-4c1f-4e5a-9a3d-1f2b7c9d0e1}").is_none());
+    }
+
+    #[test]
+    fn validates_new_clients() {
+        let bad = NewClient {
+            name: " ".into(),
+            grant_types: vec!["authorization_code".into(), "password".into()],
+            scopes: vec!["root".into()],
+            redirect_uris: vec![],
+        };
+        let e = bad.validate().unwrap_err();
+        for field in ["name", "grant_types", "scopes", "redirect_uris"] {
+            assert!(e.has(field), "{field}: {e}");
+        }
+        let bad_uri = NewClient {
+            name: "x".into(),
+            redirect_uris: vec!["http://app.example/cb".into()],
+            ..Default::default()
+        };
+        assert!(bad_uri.validate().unwrap_err().has("redirect_uris"));
+        // No grants at all is allowed.
+        let device = NewClient {
+            name: "x".into(),
+            ..Default::default()
+        };
+        assert!(device.validate().is_ok());
     }
 
     #[tokio::test]
@@ -371,44 +342,30 @@ mod tests {
         assert_eq!(ios.scopes.0, APP_SCOPES);
 
         let admin = crate::testing::user(&t.state, "admin", "admin").await;
-        let user = crate::testing::user(&t.state, "user", "user").await;
-        let admin_scope = Scope::for_user(admin);
-        let user_scope = Scope::for_user(user);
-        let attrs = json!({"name": "CLI", "redirect_uris": ["http://127.0.0.1/cb"],
-                           "grant_types": ["authorization_code"], "scopes": ["openid"]});
-        let attrs = attrs.as_object().unwrap();
-        let mut conn = db.acquire().await.unwrap();
-        assert!(matches!(
-            create_client(&mut conn, &user_scope, attrs).await,
-            Err(AppsError::Forbidden)
-        ));
-        let client = create_client(&mut conn, &admin_scope, attrs).await.unwrap();
-        let bad = json!({"name": "", "grant_types": ["authorization_code", "password"], "scopes": ["root"]});
-        let Err(AppsError::Invalid(e)) =
-            create_client(&mut conn, &admin_scope, bad.as_object().unwrap()).await
-        else {
-            panic!()
+        let scope = Scope::for_user(admin);
+        let new = NewClient {
+            name: "CLI".into(),
+            redirect_uris: vec!["http://127.0.0.1/cb".into()],
+            grant_types: vec!["authorization_code".into()],
+            scopes: vec!["openid".into()],
         };
-        drop(conn);
-        assert_eq!(e.get("name"), ["can't be blank"]);
-        assert_eq!(e.get("grant_types"), ["has an invalid entry"]);
-        assert_eq!(e.get("scopes"), ["has an invalid entry"]);
-        assert_eq!(
-            e.get("redirect_uris"),
-            ["is needed for the sign-in page grant"]
-        );
-
-        assert_eq!(list_clients(db, &admin_scope).await.unwrap().len(), 3);
-        assert!(list_clients(db, &user_scope).await.unwrap().is_empty());
+        let mut conn = db.acquire().await.unwrap();
+        let client = create_client(&mut conn, &scope, &new).await.unwrap();
+        let invalid = NewClient::default();
         assert!(matches!(
-            delete_client(db, &admin_scope, &ios.client_id).await,
+            create_client(&mut conn, &scope, &invalid).await,
+            Err(AppsError::Invalid(_))
+        ));
+        drop(conn);
+
+        assert_eq!(list_clients(db).await.unwrap().len(), 3);
+        assert!(matches!(
+            delete_client(db, &scope, &ios.client_id).await,
             Err(AppsError::BuiltIn)
         ));
-        delete_client(db, &admin_scope, &client.client_id)
-            .await
-            .unwrap();
+        delete_client(db, &scope, &client.client_id).await.unwrap();
         assert!(matches!(
-            delete_client(db, &admin_scope, &client.client_id).await,
+            delete_client(db, &scope, &client.client_id).await,
             Err(AppsError::NotFound)
         ));
     }

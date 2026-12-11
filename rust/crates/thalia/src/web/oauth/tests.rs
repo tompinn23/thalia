@@ -1,4 +1,4 @@
-//! The OAuth endpoints end to end, the way calliope's apps use them (oauth_flow_test.exs).
+//! The OAuth endpoints end to end, the way calliope's apps use them.
 
 use axum::http::Method;
 use serde_json::Value;
@@ -281,14 +281,14 @@ async fn prompt_login_asks_for_the_password_again_and_a_disabled_account_is_refu
 async fn registered_app(t: &testing::TestApp) -> Vec<(String, String)> {
     let admin = testing::user(&t.state, "admin", "admin").await;
     let scope = crate::scope::Scope::for_user(admin);
-    let attrs = serde_json::json!({
-        "name": "Some app",
-        "redirect_uris": ["https://app.example/cb"],
-        "grant_types": ["authorization_code", "refresh_token"],
-        "scopes": crate::apps::scopes(),
-    });
+    let new = crate::apps::NewClient {
+        name: "Some app".into(),
+        redirect_uris: vec!["https://app.example/cb".into()],
+        grant_types: vec!["authorization_code".into(), "refresh_token".into()],
+        scopes: crate::apps::scopes(),
+    };
     let mut conn = t.state.db().acquire().await.unwrap();
-    let client = crate::apps::create_client(&mut conn, &scope, attrs.as_object().unwrap())
+    let client = crate::apps::create_client(&mut conn, &scope, &new)
         .await
         .unwrap();
     authorize_params(&[
@@ -660,7 +660,7 @@ async fn device_flow_denied_and_expired() {
         "access_denied"
     );
     assert!(
-        crate::device_auth::lookup(t.state.db(), &scope, code)
+        crate::device_auth::lookup(t.state.db(), &scope.user, code)
             .await
             .unwrap()
             .is_none()

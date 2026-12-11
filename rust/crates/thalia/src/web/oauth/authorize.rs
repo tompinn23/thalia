@@ -1,5 +1,4 @@
-//! The browser half of OAuth (ThaliaWeb.OAuth.AuthorizeController): `/oauth/authorize` and
-//! `/oauth/device`.
+//! The browser half of OAuth: `/oauth/authorize` and `/oauth/device`.
 //!
 //! These read the session cookie but don't require signing in: `/oauth/authorize` decides
 //! itself what to do when nobody is signed in (`prompt=none` must go back to the app with

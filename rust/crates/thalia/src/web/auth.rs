@@ -1,5 +1,4 @@
-//! Authentication for `/api/v1` and `/oauth/userinfo` (ThaliaWeb.API.Auth), and the browser's
-//! session (ThaliaWeb.UserAuth).
+//! Authentication for `/api/v1` and `/oauth/userinfo`, and the browser's session.
 //!
 //! [`api_pipeline`] runs on every `/api/v1` request: it works out the caller from a bearer token,
 //! a media token (`?t=`) or the browser's session cookie, refuses requests with no user (401) or
@@ -71,7 +70,7 @@ pub struct MediaToken(pub String);
 #[cfg(test)]
 pub const TEST_USER_HEADER: &str = "x-test-user-id";
 
-/// The client's address (`conn.remote_ip`), as text, when the server was started with it.
+/// The client's address, as text, when the server was started with it.
 pub fn client_ip(parts: &Parts) -> Option<String> {
     parts
         .extensions
@@ -112,8 +111,8 @@ enum Bearer {
     Invalid,
 }
 
-/// ThaliaWeb.API.Auth.fetch_bearer_scope: an access token, or a media token for GET and HEAD of
-/// the one session, file or artwork it was issued for (with its grant's scope).
+/// The caller by an access token, or by a media token for GET and HEAD of the one session,
+/// file or artwork it was issued for (with its grant's scope).
 async fn fetch_bearer_scope(state: &AppState, parts: &Parts, ip: Option<String>) -> Bearer {
     if let Some(token) = bearer_token(&parts.headers) {
         return match oauth::verify_access_token(state, &token).await {
@@ -161,8 +160,8 @@ fn www_authenticate(bearer_error: bool) -> &'static str {
     }
 }
 
-/// The `/api/v1` pipeline: the cookie's user, then a bearer or media token over it, then
-/// `require_api_user` (401) and `require_same_origin_cookie` (403).
+/// The `/api/v1` pipeline: the cookie's user, then a bearer or media token over it; then 401
+/// without a user and 403 for a cookie request that may be cross-site.
 pub async fn api_pipeline(State(state): State<AppState>, req: Request, next: Next) -> Response {
     #[cfg(test)]
     let req = {
@@ -205,7 +204,7 @@ pub async fn api_pipeline(State(state): State<AppState>, req: Request, next: Nex
         }
     }
 
-    // require_api_user
+    // A signed-in, enabled user.
     let scope = match scope {
         Some(s) if !s.user.disabled => s,
         _ => {
@@ -216,7 +215,7 @@ pub async fn api_pipeline(State(state): State<AppState>, req: Request, next: Nex
         }
     };
 
-    // require_same_origin_cookie: calliope's CSRF defence for a browser signed in by its
+    // calliope's CSRF defence for a browser signed in by its
     // cookie, which goes along with requests other sites start. 403 when the browser says
     // another site started it, or when anything but GET/HEAD/OPTIONS lacks `X-CSRF: 1`, a
     // header only same-origin scripts can add. A token never rides along like that.
@@ -273,7 +272,7 @@ pub async fn bearer_pipeline(State(state): State<AppState>, req: Request, next: 
     }
 }
 
-// ---- the browser's session (ThaliaWeb.UserAuth) ----
+// ---- the browser's session ----
 
 /// The session cookie (Phoenix's name; our own signed format).
 pub const SESSION_COOKIE: &str = "_thalia_key";
@@ -324,9 +323,8 @@ pub fn cookie_key(secret_key_base: &str) -> Key {
     Key::from(&mac.finalize().into_bytes())
 }
 
-/// The browser's session and who it's signed in as (`fetch_session` and
-/// `fetch_current_scope_for_user`). Take it as an extractor; answer with [`Browser::respond`]
-/// so the cookies get written.
+/// The browser's session and who it's signed in as. Take it as an extractor; answer with
+/// [`Browser::respond`] so the cookies get written.
 pub struct Browser {
     state: AppState,
     jar: SignedCookieJar,
@@ -374,7 +372,7 @@ impl Browser {
     }
 
     async fn fetch_current_user(&mut self) {
-        // ensure_user_token: the session's, else the remember-me cookie's.
+        // The session's token, else the remember-me cookie's.
         let token = match &self.session.user_token {
             Some(t) => Some(t.clone()),
             None => match self.jar.get(REMEMBER_ME_COOKIE) {
@@ -566,23 +564,8 @@ pub mod test_support {
     use crate::state::AppState;
     use crate::testing::TestResponse;
 
-    pub const PASSWORD: &str = "hello world!";
-
-    /// A user with a password (PASSWORD), as `user_fixture` makes them.
-    pub async fn user_fixture(state: &AppState, username: &str, role: &str) -> User {
-        let mut attrs = serde_json::Map::new();
-        attrs.insert("username".into(), username.into());
-        attrs.insert("password".into(), PASSWORD.into());
-        let user = crate::accounts::register_user(state.db(), &attrs)
-            .await
-            .unwrap();
-        sqlx::query_as::<_, User>("UPDATE users SET role = ? WHERE id = ? RETURNING *")
-            .bind(role)
-            .bind(user.id)
-            .fetch_one(state.db())
-            .await
-            .unwrap()
-    }
+    pub use crate::testing::PASSWORD;
+    pub use crate::testing::user_with_password as user_fixture;
 
     /// A browser: keeps the cookies it's given, sends them back, comes from 127.0.0.1.
     #[derive(Clone, Default)]

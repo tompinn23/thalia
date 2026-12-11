@@ -1,5 +1,4 @@
-//! Signing in and out (user_session_controller_test.exs, user_auth_test.exs), /connect and
-//! /setup.
+//! Signing in and out, /connect and /setup.
 
 use axum::http::Method;
 
