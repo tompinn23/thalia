@@ -61,3 +61,6 @@ __pycache__/
 # Editor setup with machine paths
 /compile_flags.txt
 /.vscode/
+
+# Tools rust/build.rs downloads to build the web assets
+/native/tools/

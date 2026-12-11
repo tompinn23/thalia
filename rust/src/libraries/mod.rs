@@ -66,6 +66,16 @@ impl Libraries {
         Libraries { db, media }
     }
 
+    /// How many movies or shows a library has.
+    pub async fn count_titles(&self, library_id: i64) -> sqlx::Result<i64> {
+        let (count,): (i64,) =
+            sqlx::query_as("SELECT count(*) FROM items WHERE library_id = ? AND parent_id IS NULL")
+                .bind(library_id)
+                .fetch_one(&self.db)
+                .await?;
+        Ok(count)
+    }
+
     /// A library with its roots; `NotFound` when there's none.
     pub async fn fetch_library(&self, library_id: i64) -> Result<Library> {
         self.media

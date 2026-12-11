@@ -2,35 +2,35 @@
 {% block content %}
 {% match outcome %}
 {% when Some(true) %}
-<h1 id="connect-allowed">Device connected</h1>
-<p class="muted">Your device is signing in now. You can close this page.</p>
+<h1 id="connect-allowed" class="font-display text-2xl">Device connected</h1>
+<p class="mt-2 text-muted">Your device is signing in now. You can close this page.</p>
 {% when Some(false) %}
-<h1 id="connect-denied">Not allowed</h1>
-<p class="muted">The device was not signed in. You can close this page.</p>
+<h1 id="connect-denied" class="font-display text-2xl">Not allowed</h1>
+<p class="mt-2 text-muted">The device was not signed in. You can close this page.</p>
 {% when None %}
 {% if let Some(asked) = asked %}
-<h1 id="connect-asked">Allow {{ asked.client }}?</h1>
-<p class="muted">Code <b>{{ asked.user_code }}</b>, signed in as <b>{{ username }}</b>. Only allow it if this is the code on your own screen.</p>
-<p>It will be able to:</p>
-<ul>
+<h1 id="connect-asked" class="font-display text-2xl">Allow {{ asked.client }}?</h1>
+<p class="mt-2 text-muted">Code <b class="text-ink">{{ asked.user_code }}</b>, signed in as <b class="text-ink">{{ username }}</b>. Only allow it if this is the code on your own screen.</p>
+<p class="mt-4">It will be able to:</p>
+<ul class="mt-1 list-disc pl-5 text-sm">
 {% for grant in asked.grants %}  <li>{{ grant }}</li>
 {% endfor %}</ul>
 <form id="connect-decide-form" action="/connect" method="post">
   <input type="hidden" name="_csrf_token" value="{{ csrf }}">
   <input type="hidden" name="connect[user_code]" value="{{ asked.user_code }}">
-  <div class="row">
-    <button id="allow" class="primary" name="approve" value="true">Allow</button>
-    <button id="deny" class="ghost" name="approve" value="false">Deny</button>
+  <div class="mt-6 flex gap-2">
+    <button id="allow" class="inline-flex items-center justify-center gap-2 font-semibold cursor-pointer transition duration-150 active:scale-[0.98] px-4 py-2 text-sm bg-accent text-accent-ink hover:brightness-110" name="approve" value="true">Allow</button>
+    <button id="deny" class="inline-flex items-center justify-center gap-2 font-semibold cursor-pointer transition duration-150 active:scale-[0.98] px-4 py-2 text-sm border border-line text-ink hover:border-accent hover:text-accent" name="approve" value="false">Deny</button>
   </div>
 </form>
 {% else %}
-<h1>Connect a device</h1>
-<p class="muted">Enter the code shown on your TV.</p>
+<h1 class="font-display text-2xl">Connect a device</h1>
+<p class="mt-2 mb-6 text-muted">Enter the code shown on your TV.</p>
 <form id="connect-form" action="/connect" method="post">
   <input type="hidden" name="_csrf_token" value="{{ csrf }}">
-  <label for="connect_user_code">Code</label>
-  <input type="text" class="code" id="connect_user_code" name="connect[user_code]" value="{{ user_code }}" placeholder="BCDF-GHJK" autocomplete="off" autocapitalize="characters" spellcheck="false" required autofocus>
-  <button class="primary wide">Continue</button>
+  <label for="connect_user_code" class="mb-1 block text-xs font-semibold uppercase tracking-wide text-muted">Code</label>
+  <input type="text" class="mb-3 w-full border border-line bg-bg px-3 py-2 font-mono tracking-widest uppercase outline-none focus:border-accent" id="connect_user_code" name="connect[user_code]" value="{{ user_code }}" placeholder="BCDF-GHJK" autocomplete="off" autocapitalize="characters" spellcheck="false" required autofocus>
+  <button class="inline-flex items-center justify-center gap-2 font-semibold cursor-pointer transition duration-150 active:scale-[0.98] px-4 py-2 text-sm bg-accent text-accent-ink hover:brightness-110 w-full">Continue</button>
 </form>
 {% endif %}
 {% endmatch %}

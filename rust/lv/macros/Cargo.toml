@@ -1,0 +1,13 @@
+[package]
+name = "lv-macros"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+rstml = "0.13.1"
+syn = { version = "3.0.10", features = ["full"] }

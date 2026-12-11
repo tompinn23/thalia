@@ -114,6 +114,18 @@ impl From<SigningKey> for Key {
     }
 }
 
+/// Audit event types worth highlighting.
+pub fn alarming(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "sign_in_failed"
+            | "sign_in_throttled"
+            | "refresh_token_reused"
+            | "code_replayed"
+            | "device_denied"
+    )
+}
+
 /// The audit log and the signing keys, for admins.
 #[derive(Clone)]
 pub struct Security {

@@ -1,14 +1,27 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Sign in</h1>
-{% if reauth %}<p class="muted">You need to reauthenticate to perform sensitive actions on your account.</p>{% endif %}
+<header class="pb-4">
+  <h1 class="font-display text-2xl leading-9">Sign in</h1>
+  <p class="text-sm text-muted">
+{% if reauth %}    You need to reauthenticate to perform sensitive actions on your account.
+{% else %}    No account yet? <a href="/users/register" class="font-semibold text-accent hover:underline">Sign up</a>.
+{% endif %}  </p>
+</header>
 <form id="login_form_password" action="/users/log-in" method="post">
   <input type="hidden" name="_csrf_token" value="{{ csrf }}">
-  <label for="user_username">Username</label>
-  <input type="text" id="user_username" name="user[username]" value="{{ username }}" autocomplete="username" spellcheck="false" required autofocus{% if reauth %} readonly{% endif %}>
-  <label for="user_password">Password</label>
-  <input type="password" id="user_password" name="user[password]" autocomplete="current-password" spellcheck="false">
-  <button class="primary wide" name="user[remember_me]" value="true">Log in and stay logged in <span aria-hidden="true">→</span></button>
-  <button class="ghost wide">Log in only this time</button>
+  <div class="mb-3">
+    <label for="user_username">
+      <span class="mb-1 block text-xs font-semibold uppercase tracking-wide text-muted">Username</span>
+      <input id="user_username" name="user[username]" type="text" value="{{ username }}" autocomplete="username" spellcheck="false" required {% if reauth %}readonly{% else %}autofocus{% endif %} class="w-full border border-line bg-bg px-3 py-2 text-ink placeholder:text-muted/60 outline-none transition focus:border-accent">
+    </label>
+  </div>
+  <div class="mb-3">
+    <label for="user_password">
+      <span class="mb-1 block text-xs font-semibold uppercase tracking-wide text-muted">Password</span>
+      <input id="user_password" name="user[password]" type="password" autocomplete="current-password" spellcheck="false" class="w-full border border-line bg-bg px-3 py-2 text-ink placeholder:text-muted/60 outline-none transition focus:border-accent">
+    </label>
+  </div>
+  <button class="inline-flex items-center justify-center gap-2 font-semibold cursor-pointer transition duration-150 active:scale-[0.98] px-4 py-2 text-sm bg-accent text-accent-ink hover:brightness-110 w-full" name="user[remember_me]" value="true">Log in and stay logged in <span aria-hidden="true">→</span></button>
+  <button class="inline-flex items-center justify-center gap-2 font-semibold cursor-pointer transition duration-150 active:scale-[0.98] px-4 py-2 text-sm bg-surface-2 text-ink hover:bg-line mt-2 w-full">Log in only this time</button>
 </form>
 {% endblock %}

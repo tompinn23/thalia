@@ -275,6 +275,22 @@ impl Users {
         Ok(())
     }
 
+    /// Makes an ordinary account for someone signing up. A blank email is none.
+    pub async fn register(&self, account: &NewAccount, email: &str) -> UResult<User> {
+        let email = checked_email(email)?;
+        let mut tx = self.db.begin().await?;
+        let user = insert_user(&mut tx, account, Role::User).await?;
+        write_email(&mut tx, user.id, email.as_deref()).await?;
+        tx.commit().await?;
+        Ok(user)
+    }
+
+    /// Sets the notification email of an account; blank removes it.
+    pub async fn set_email(&self, user_id: i64, email: &str) -> UResult<()> {
+        let email = checked_email(email)?;
+        write_email(&mut *self.db.acquire().await?, user_id, email.as_deref()).await
+    }
+
     /// Where an account is signed in, latest first.
     pub async fn list_devices(&self, user_id: i64) -> sqlx::Result<Vec<Device>> {
         sqlx::query_as::<_, Device>(
@@ -350,6 +366,52 @@ impl Users {
         } else {
             Ok(())
         }
+    }
+}
+
+/// A notification address, or None for a blank one.
+fn checked_email(email: &str) -> Result<Option<String>, FieldErrors> {
+    let email = email.trim();
+    if email.is_empty() {
+        return Ok(None);
+    }
+    let mut errors = FieldErrors::new();
+    let plain = |part: &str| {
+        !part.is_empty() && !part.contains(|c: char| c.is_whitespace() || ",;@".contains(c))
+    };
+    errors.check(
+        email
+            .split_once('@')
+            .is_some_and(|(name, domain)| plain(name) && plain(domain)),
+        "email",
+        "must have the @ sign and no spaces",
+    );
+    errors.check(
+        email.chars().count() <= 160,
+        "email",
+        "should be at most 160 characters",
+    );
+    errors.into_result()?;
+    Ok(Some(email.to_string()))
+}
+
+async fn write_email(
+    conn: &mut SqliteConnection,
+    user_id: i64,
+    email: Option<&str>,
+) -> UResult<()> {
+    let written = sqlx::query("UPDATE users SET email = ?, updated_at = ? WHERE id = ?")
+        .bind(email)
+        .bind(Ts::now())
+        .bind(user_id)
+        .execute(conn)
+        .await;
+    match written {
+        Ok(_) => Ok(()),
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+            Err(FieldErrors::one("email", "has already been taken").into())
+        }
+        Err(e) => Err(e.into()),
     }
 }
 

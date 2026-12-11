@@ -5,6 +5,7 @@ pub mod password;
 pub mod secret;
 
 use chrono::{Duration, Utc};
+use sha2::{Digest, Sha256};
 
 use crate::db::models::User;
 use crate::db::{Pool, Ts};
@@ -91,6 +92,29 @@ impl Accounts {
         }))
     }
 
+    /// The signed-in user whose session token has this [`token_digest`]: what a LiveView
+    /// carries instead of the token.
+    pub async fn get_user_by_session_digest(
+        &self,
+        user_id: i64,
+        digest: &str,
+    ) -> sqlx::Result<Option<SessionUser>> {
+        let tokens: Vec<(Vec<u8>,)> = sqlx::query_as(
+            "SELECT token FROM users_tokens WHERE user_id = ? AND context = 'session'",
+        )
+        .bind(user_id)
+        .fetch_all(&self.db)
+        .await?;
+        let token = tokens
+            .into_iter()
+            .map(|(token,)| token)
+            .find(|token| token_digest(token) == digest);
+        match token {
+            Some(token) => self.get_user_by_session_token(&token).await,
+            None => Ok(None),
+        }
+    }
+
     pub async fn delete_user_session_token(&self, token: &[u8]) -> sqlx::Result<()> {
         sqlx::query("DELETE FROM users_tokens WHERE token = ? AND context = 'session'")
             .bind(token)
@@ -110,6 +134,11 @@ pub fn valid_password(user: Option<&User>, password: &str) -> bool {
 }
 
 // ---- session tokens ----
+
+/// The SHA-256 of a session token, in hex.
+pub fn token_digest(token: &[u8]) -> String {
+    hex::encode(Sha256::digest(token))
+}
 
 /// A user found by their session token: when they last typed their password, and when the
 /// token was made.

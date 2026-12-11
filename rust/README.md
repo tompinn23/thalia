@@ -1,9 +1,8 @@
 # Thalia (Rust)
 
 The Thalia media server, ported from the Elixir/Phoenix code in `lib/`. It serves the same
-JSON API (`priv/openapi.yaml`), the same OAuth/OpenID server and the same database. The LiveView
-web UI is not ported; a few plain HTML pages remain for signing in, OAuth consent, device
-codes (`/connect`) and first-run setup (`/setup`).
+JSON API (`priv/openapi.yaml`), the same OAuth/OpenID server and the same database, and a port
+of its web UI (see `src/web/ui/`).
 
 ## Build
 
@@ -15,6 +14,9 @@ cargo build --release
 The build links FFmpeg's libraries from the release `native/ffmpeg/fetch-libs.sh` pins
 (`libs-9.0.2-5`). If `native/ffmpeg/build/libs/<platform>` is missing, the build downloads
 them itself. Set `THALIA_FFMPEG_DIR` to use libraries somewhere else.
+
+The build also makes the web UI's stylesheet and scripts from `assets/`. The first build
+downloads the Tailwind and esbuild programs it needs, checksum-pinned, into `native/tools/`.
 
 Linux x86-64 and Windows (GNU) build and run. macOS is untested.
 
@@ -65,6 +67,8 @@ or `POST /api/v1/setup`.
   `state.rs` builds them all once at startup and hands them to handlers. See `PORTING.md`.
 - `build.rs`: finds (or fetches) the FFmpeg libraries and generates bindings with
   bindgen.
+- `src/web/ui/`: the LiveView pages, built on `lv/`, a LiveView server for axum that speaks to
+  Phoenix's own JavaScript client. `assets/` holds their stylesheet, hooks and player.
 - `src/probe/`: reading media files with FFmpeg. `sys.rs` holds the bindings and
   `native.rs` the only unsafe code (formerly the C NIF `c_src/thalia_probe.c`). Probes run
   in-process on tokio's blocking threads, at most one per core. A panic is caught and fails that
@@ -82,9 +86,8 @@ Some tests run the system ffmpeg; it needs libx264 and chromaprint. Fixtures com
 
 ## Known gaps
 
-- **Not ported:** the LiveView pages, including registration, account settings and the admin
-  pages. Metadata providers can be managed in code but have no API routes, because the Elixir
-  server managed them only in its admin UI.
+- **Not ported:** the downloads page and menu items. Metadata providers are managed in the
+  admin UI and have no API routes, as in the Elixir server.
 - **Untested here:** the hardware encoders (NVENC, Quick Sync, VA-API, AMF) and their
   tone-mapping paths are ported but have no GPU to run on. Only the software paths are tested.
 - **Differences in error responses** (status codes and the `{status, title, details}` shape are

@@ -1,4 +1,10 @@
-//! Finds the FFmpeg libraries of the release native/ffmpeg/fetch-libs.sh pins (downloading
+//! Two jobs: the FFmpeg bindings, and the web UI's assets.
+//!
+//! The assets (`assets/`) are built with the Tailwind and esbuild versions Phoenix used, which
+//! are downloaded into `native/tools/` when they aren't there. The output goes to `OUT_DIR` and
+//! is compiled into the server (`web::live::assets`).
+//!
+//! FFmpeg: finds the libraries of the release native/ffmpeg/fetch-libs.sh pins (downloading
 //! them when they aren't there) and generates bindings to their headers.
 //!
 //! Nothing is linked: the server loads the libraries from its data directory's `native/` when it
@@ -9,12 +15,25 @@ use std::env;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
 const ATTEMPTS: u32 = 3;
+const TAILWIND: &str = "4.3.3";
+const ESBUILD: &str = "0.25.4";
+
+/// The SHA-256 of each tool's download, in `SHA256SUMS` form.
+const TOOL_SUMS: &str = "\
+dc61b3ac6b8c9ca874c0cc4c57b2409791a64c5540404ca5f5367360babc313a  tailwindcss-linux-x64
+cdf646702987a743464dff4d9c60fd4480d1c1e73dd819a9a67f1078815dce9d  tailwindcss-macos-arm64
+e0e260ce048014e9268f6237ff18f8ccf02cef521cbd0ae04e82c2cdf7aa3955  tailwindcss-windows-x64.exe
+035b7afcf6e1815a51f78a595ecca3571413a4b364777ca936c1c93ccdfbb5f4  win32-x64-0.25.4.tgz
+387f77dd2ed4f66ab2b02150943554c6131431a7df36a62191112ec21453f009  linux-x64-0.25.4.tgz
+08e2df29ec7df9c08988beeb65428cadaa28c22a7dcdfcb11ac280b810308b5c  darwin-arm64-0.25.4.tgz
+";
 
 /// The functions the probe calls, by the library that has them.
 const FUNCTIONS: &[(&str, &[&str])] = &[
@@ -89,10 +108,214 @@ fn main() {
 
     let dir = libs_dir(platform);
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    web_assets(&out);
     bindings(&out, &dir.join("include"), &os, &target_env);
 
     // Where tests load the libraries from.
     println!("cargo:rustc-env=THALIA_FFMPEG_LIB_DIR={}", dir.display());
+}
+
+/// Builds `assets/` into `OUT_DIR/static`, and writes `OUT_DIR/assets.rs`: the table of those
+/// files by URL path.
+fn web_assets(out: &Path) {
+    println!("cargo:rerun-if-changed=assets");
+    // Tailwind reads the class names out of the sources.
+    println!("cargo:rerun-if-changed=src");
+
+    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let tools = root
+        .parent()
+        .expect("the crate is at <repo>/rust")
+        .join("native/tools");
+    let (tailwind, esbuild) = web_tools(&tools);
+
+    let assets = root.join("assets");
+    let built = out.join("static");
+    if built.exists() {
+        fs::remove_dir_all(&built)
+            .unwrap_or_else(|e| panic!("assets: removing {}: {e}", built.display()));
+    }
+    copy_tree(&assets.join("static"), &built);
+
+    run(Command::new(&tailwind)
+        .current_dir(&assets)
+        .arg("--input=css/app.css")
+        .arg(format!(
+            "--output={}",
+            built.join("assets/css/app.css").display()
+        ))
+        .arg("--minify"));
+
+    let packages = assets.join("vendor/packages");
+    run(Command::new(&esbuild)
+        .current_dir(&assets)
+        .env("NODE_PATH", &packages)
+        .args([
+            "js/app.js",
+            "--bundle",
+            "--minify",
+            "--target=es2022",
+            "--external:/fonts/*",
+            "--external:/images/*",
+            "--loader:.wasm=file",
+            "--loader:.woff2=file",
+            "--public-path=/assets/js",
+            "--log-override:empty-import-meta=silent",
+            "--log-level=warning",
+        ])
+        .arg(format!("--outdir={}", built.join("assets/js").display())));
+    // JASSUB's worker (libass in WebAssembly): a module worker, so ESM.
+    run(Command::new(&esbuild)
+        .current_dir(&assets)
+        .env("NODE_PATH", &packages)
+        .args([
+            "vendor/packages/jassub/dist/worker/worker.js",
+            "--bundle",
+            "--minify",
+            "--format=esm",
+            "--target=es2022",
+            "--log-level=warning",
+        ])
+        .arg(format!(
+            "--outfile={}",
+            built.join("assets/js/jassub-worker.js").display()
+        )));
+    // The scripts of libass's own threads: JASSUB is handed their URLs (subtitles.js).
+    let wasm_out = built.join("assets/js/wasm");
+    fs::create_dir_all(&wasm_out).unwrap_or_else(|e| panic!("assets: {}: {e}", wasm_out.display()));
+    for name in ["jassub-worker.js", "jassub-worker-modern.js"] {
+        let from = packages.join("jassub/dist/wasm").join(name);
+        fs::copy(&from, wasm_out.join(name))
+            .unwrap_or_else(|e| panic!("assets: copying {}: {e}", from.display()));
+    }
+
+    let mut table = String::from("pub static FILES: &[(&str, &[u8])] = &[\n");
+    for file in files_under(&built) {
+        let url = file
+            .strip_prefix(&built)
+            .expect("listed under built")
+            .to_string_lossy()
+            .replace('\\', "/");
+        table.push_str(&format!(
+            "    (\"/{url}\", include_bytes!({:?})),\n",
+            file.display().to_string()
+        ));
+    }
+    table.push_str("];\n");
+    fs::write(out.join("assets.rs"), table)
+        .unwrap_or_else(|e| panic!("assets: writing assets.rs: {e}"));
+}
+
+/// The Tailwind and esbuild programs for the machine doing the build, in `tools`.
+fn web_tools(tools: &Path) -> (PathBuf, PathBuf) {
+    let host = env::var("HOST").unwrap();
+    let (tailwind_name, esbuild_name, esbuild_member) = if host.contains("windows") {
+        (
+            "tailwindcss-windows-x64.exe",
+            "win32-x64",
+            "package/esbuild.exe",
+        )
+    } else if host.contains("apple") {
+        (
+            "tailwindcss-macos-arm64",
+            "darwin-arm64",
+            "package/bin/esbuild",
+        )
+    } else {
+        ("tailwindcss-linux-x64", "linux-x64", "package/bin/esbuild")
+    };
+    let tailwind = tools.join(format!("{TAILWIND}-{tailwind_name}"));
+    let esbuild = tools.join(format!("esbuild-{ESBUILD}{}", env::consts::EXE_SUFFIX));
+    if tailwind.is_file() && esbuild.is_file() {
+        return (tailwind, esbuild);
+    }
+    fs::create_dir_all(tools)
+        .unwrap_or_else(|e| panic!("assets: creating {}: {e}", tools.display()));
+    let client = http_client();
+
+    println!(
+        "cargo:warning=downloading Tailwind and esbuild into {}",
+        tools.display()
+    );
+    let bytes = download(
+        &client,
+        &format!(
+            "https://github.com/tailwindlabs/tailwindcss/releases/download/v{TAILWIND}/{tailwind_name}"
+        ),
+    );
+    verify(TOOL_SUMS, tailwind_name, &bytes);
+    write_program(&tailwind, &bytes);
+
+    let archive = format!("{esbuild_name}-{ESBUILD}.tgz");
+    let bytes = download(
+        &client,
+        &format!("https://registry.npmjs.org/@esbuild/{esbuild_name}/-/{archive}"),
+    );
+    verify(TOOL_SUMS, &archive, &bytes);
+    let unpacked = tools.join("unpacked");
+    untar(&bytes, &unpacked);
+    rename(&unpacked.join(esbuild_member), &esbuild);
+    fs::remove_dir_all(&unpacked)
+        .unwrap_or_else(|e| panic!("assets: removing {}: {e}", unpacked.display()));
+    (tailwind, esbuild)
+}
+
+/// Written aside and renamed, so an interrupted build leaves no half of a program.
+fn write_program(path: &Path, bytes: &[u8]) {
+    let partial = path.with_extension("partial");
+    fs::write(&partial, bytes)
+        .unwrap_or_else(|e| panic!("assets: writing {}: {e}", partial.display()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&partial, fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|e| panic!("assets: chmod {}: {e}", partial.display()));
+    }
+    rename(&partial, path);
+}
+
+fn run(command: &mut Command) {
+    let status = command
+        .status()
+        .unwrap_or_else(|e| panic!("assets: could not run {command:?}: {e}"));
+    if !status.success() {
+        panic!("assets: {command:?} failed ({status})");
+    }
+}
+
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let entries =
+        fs::read_dir(dir).unwrap_or_else(|e| panic!("assets: reading {}: {e}", dir.display()));
+    for entry in entries {
+        let path = entry
+            .unwrap_or_else(|e| panic!("assets: reading {}: {e}", dir.display()))
+            .path();
+        if path.is_dir() {
+            files.extend(files_under(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    for file in files_under(from) {
+        let dest = to.join(file.strip_prefix(from).expect("listed under from"));
+        let parent = dest.parent().expect("a file has a parent");
+        fs::create_dir_all(parent)
+            .and_then(|()| fs::copy(&file, &dest))
+            .unwrap_or_else(|e| panic!("assets: copying {}: {e}", file.display()));
+    }
+}
+
+fn http_client() -> reqwest::blocking::Client {
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .build()
+        .unwrap_or_else(|e| panic!("creating the HTTP client: {e}"))
 }
 
 /// `THALIA_FFMPEG_DIR`, or `<repo>/native/ffmpeg/build/libs/<platform>`, downloaded there
@@ -146,10 +369,7 @@ pub fn fetch(script: &Path, platform: &str, dir: &Path) {
         setting("REPO")
     );
 
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(300))
-        .build()
-        .unwrap_or_else(|e| panic!("FFmpeg: creating the HTTP client: {e}"));
+    let client = http_client();
     let sums = download(&client, &format!("{base}/SHA256SUMS"));
     let sums = String::from_utf8(sums)
         .unwrap_or_else(|e| panic!("FFmpeg: {base}/SHA256SUMS is not text: {e}"));
@@ -209,18 +429,13 @@ fn download(client: &reqwest::blocking::Client, url: &str) -> Vec<u8> {
         match get() {
             Ok(bytes) => return bytes,
             Err(e) => println!(
-                "cargo:warning=FFmpeg: downloading {url} failed (attempt {attempt} of \
+                "cargo:warning=downloading {url} failed (attempt {attempt} of \
                  {ATTEMPTS}): {e:?}"
             ),
         }
         thread::sleep(Duration::from_secs(2 * u64::from(attempt)));
     }
-    get().unwrap_or_else(|e| {
-        panic!(
-            "FFmpeg: downloading {url} failed: {e:?}. Set THALIA_FFMPEG_DIR to a directory \
-             with the libraries to build without network access"
-        )
-    })
+    get().unwrap_or_else(|e| panic!("downloading {url} failed: {e:?}"))
 }
 
 fn verify(sums: &str, archive: &str, bytes: &[u8]) {
@@ -230,10 +445,10 @@ fn verify(sums: &str, archive: &str, bytes: &[u8]) {
             let (sum, file) = line.split_once(char::is_whitespace)?;
             (file.trim().trim_start_matches('*') == archive).then_some(sum)
         })
-        .unwrap_or_else(|| panic!("FFmpeg: SHA256SUMS lists no {archive}"));
+        .unwrap_or_else(|| panic!("no SHA-256 listed for {archive}"));
     let actual = hex::encode(Sha256::digest(bytes));
     if actual != expected {
-        panic!("FFmpeg: {archive} has SHA-256 {actual}, but SHA256SUMS says {expected}");
+        panic!("{archive} has SHA-256 {actual}, expected {expected}");
     }
 }
 

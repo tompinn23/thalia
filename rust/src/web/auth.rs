@@ -452,6 +452,11 @@ impl Browser {
         self.current.as_ref().and_then(|c| c.authenticated_at)
     }
 
+    /// The session's `users_tokens` token.
+    pub fn session_token(&self) -> Option<Vec<u8>> {
+        self.session.user_token.as_deref().and_then(b64url_decode)
+    }
+
     /// Changes the session (it's written with the response).
     pub fn session_mut(&mut self) -> &mut Session {
         self.changed = true;

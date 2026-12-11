@@ -28,7 +28,7 @@ use crate::web::auth::Auth;
 use crate::web::extract::Query;
 use crate::web::params;
 
-const KINDS: [&str; 5] = ["backdrop", "banner", "logo", "poster", "thumb"];
+pub(crate) const KINDS: [&str; 5] = ["backdrop", "banner", "logo", "poster", "thumb"];
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -123,7 +123,7 @@ async fn person(
 }
 
 /// `what` names the image in errors, e.g. "The poster image of item 42".
-async fn send_source(
+pub(crate) async fn send_source(
     metadata: &Metadata,
     resizer: &ImageResizer,
     headers: &HeaderMap,

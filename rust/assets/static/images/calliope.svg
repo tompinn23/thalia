@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="220" height="220" viewBox="0 0 220 220">
+<title>Calliope</title>
+<defs>
+<clipPath id="crtScreen">
+<rect x="22" y="22" width="176" height="176" rx="28"/>
+</clipPath>
+<clipPath id="crtHead">
+<path d="M70 240 L70 192 C66 168 54 150 52 122 C48 78 78 40 120 40 C150 40 170 58 174 86 L176 100 L190 120 L178 126 C180 134 178 140 174 144 C178 150 176 156 170 160 C164 168 150 168 140 170 L138 240 Z" transform="translate(13.6 20) scale(0.85)"/>
+</clipPath>
+</defs>
+<rect width="220" height="220" fill="#BFB6A4"/>
+<rect x="22" y="22" width="176" height="176" rx="28" fill="#1C1D1A"/>
+<g clip-path="url(#crtScreen)">
+<g clip-path="url(#crtHead)" fill="#F2A33A">
+<rect x="0" y="24.5" width="220" height="3"/><rect x="0" y="34.5" width="220" height="3"/><rect x="0" y="44.5" width="220" height="3"/><rect x="0" y="54.5" width="220" height="3"/><rect x="0" y="64.5" width="220" height="3"/><rect x="0" y="74.5" width="220" height="3"/><rect x="0" y="84.5" width="220" height="3"/><rect x="0" y="94.5" width="220" height="3"/><rect x="0" y="104.5" width="220" height="3"/><rect x="0" y="114.5" width="220" height="3"/><rect x="0" y="124.5" width="220" height="3"/><rect x="0" y="134.5" width="220" height="3"/><rect x="0" y="144.5" width="220" height="3"/><rect x="0" y="154.5" width="220" height="3"/><rect x="0" y="164.5" width="220" height="3"/><rect x="0" y="174.5" width="220" height="3"/><rect x="0" y="184.5" width="220" height="3"/><rect x="0" y="194.5" width="220" height="3"/>
+</g>
+</g>
+</svg>

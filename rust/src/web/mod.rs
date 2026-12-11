@@ -11,6 +11,7 @@ pub mod json;
 pub mod oauth;
 pub mod pages;
 pub mod params;
+pub mod ui;
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::IntoResponse;
@@ -41,6 +42,7 @@ pub fn router(state: AppState) -> Router {
         .nest("/api/v1", api)
         .merge(oauth::routes(state.clone()))
         .merge(pages::routes(state.clone()))
+        .merge(ui::routes(state.clone()))
         .fallback(not_found)
         .layer(TraceLayer::new_for_http())
         .with_state(state)

@@ -1,18 +1,18 @@
 {% extends "base.html" %}
 {% block content %}
-<h1 id="oauth-consent">Allow {{ client }}?</h1>
-<p class="muted">Signed in as <b>{{ username }}</b>. It will return to <code>{{ returns_to }}</code>.</p>
-<p>It will be able to:</p>
-<ul id="oauth-consent-grants">
+<h1 id="oauth-consent" class="font-display text-2xl">Allow {{ client }}?</h1>
+<p class="mt-2 text-muted">Signed in as <b>{{ username }}</b>. It will return to <code>{{ returns_to }}</code>.</p>
+<p class="mt-4">It will be able to:</p>
+<ul id="oauth-consent-grants" class="mt-1 list-disc pl-5 text-sm">
 {% for grant in grants %}  <li>{{ grant }}</li>
 {% endfor %}</ul>
 <form id="oauth-consent-form" action="/oauth/authorize" method="post">
   <input type="hidden" name="_csrf_token" value="{{ csrf }}">
 {% for (name, value) in params %}  <input type="hidden" name="{{ name }}" value="{{ value }}">
-{% endfor %}  <div class="row">
-    <button id="consent-allow" class="primary" name="decision" value="allow">Allow</button>
-    <button id="consent-deny" class="ghost" name="decision" value="deny">Deny</button>
+{% endfor %}  <div class="mt-6 flex gap-2">
+    <button id="consent-allow" class="inline-flex items-center justify-center gap-2 font-semibold cursor-pointer transition duration-150 active:scale-[0.98] px-4 py-2 text-sm bg-accent text-accent-ink hover:brightness-110" name="decision" value="allow">Allow</button>
+    <button id="consent-deny" class="inline-flex items-center justify-center gap-2 font-semibold cursor-pointer transition duration-150 active:scale-[0.98] px-4 py-2 text-sm border border-line text-ink hover:border-accent hover:text-accent" name="decision" value="deny">Deny</button>
   </div>
 </form>
-<p class="muted"><small>Only allow apps you trust. You can sign it out later from your account's Devices page.</small></p>
+<p class="mt-4 text-xs text-muted"><small>Only allow apps you trust. You can sign it out later from your account's Devices page.</small></p>
 {% endblock %}

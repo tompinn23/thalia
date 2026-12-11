@@ -5,6 +5,9 @@ edition = "2024"
 # Finds (or fetches) the FFmpeg libraries and generates bindings to their headers.
 build = "build.rs"
 
+[workspace]
+members = ["lv", "lv/macros"]
+
 [dependencies]
 anyhow = "1.0.105"
 askama = "0.16.1"
@@ -25,6 +28,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
 libc = "0.2.191"
 libloading = "0.9.1"
+lv = { version = "0.1.0", path = "lv" }
 mdns-sd = "0.22.1"
 mime_guess = "2.0.5"
 pbkdf2 = "0.13.0"
@@ -61,3 +65,6 @@ http-body-util = "0.1.5"
 jsonschema = "0.65.0"
 serde_yaml = "0.9.34"
 tempfile = "3.27.0"
+
+[profile.dev.package."*"]
+opt-level = 3
