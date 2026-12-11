@@ -46,9 +46,10 @@ pub async fn get(
         let result = request.send().await;
 
         let retry = match &result {
-            Ok(response) if transient(response.status().as_u16()) => {
-                Some(format!("got response with status {}", response.status().as_u16()))
-            }
+            Ok(response) if transient(response.status().as_u16()) => Some(format!(
+                "got response with status {}",
+                response.status().as_u16()
+            )),
             Err(e) if e.is_connect() || e.is_timeout() || e.is_request() => {
                 Some(format!("got exception: {e}"))
             }

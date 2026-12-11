@@ -27,8 +27,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::db::models::Scan;
 use crate::db::TsUsec;
+use crate::db::models::Scan;
 use crate::libraries::broadcast_scan;
 use crate::state::AppState;
 
@@ -111,17 +111,18 @@ pub async fn start(state: &AppState) -> anyhow::Result<()> {
 pub fn enqueue(state: &AppState, scan_id: i64) {
     let state = state.clone();
     tokio::spawn(async move {
-        let library_id: Option<i64> = match sqlx::query_scalar("SELECT library_id FROM scans WHERE id = ?")
-            .bind(scan_id)
-            .fetch_optional(state.db())
-            .await
-        {
-            Ok(id) => id,
-            Err(e) => {
-                tracing::error!(error = %e, scan_id, "couldn't queue the scan");
-                return;
-            }
-        };
+        let library_id: Option<i64> =
+            match sqlx::query_scalar("SELECT library_id FROM scans WHERE id = ?")
+                .bind(scan_id)
+                .fetch_optional(state.db())
+                .await
+            {
+                Ok(id) => id,
+                Err(e) => {
+                    tracing::error!(error = %e, scan_id, "couldn't queue the scan");
+                    return;
+                }
+            };
         let Some(library_id) = library_id else { return };
         let scanner = &state.services.scanner;
         scanner.ensure_worker(&state);
@@ -258,24 +259,24 @@ async fn run_scan(state: &AppState, scan_id: i64, cancel: CancellationToken) {
 
 async fn finish(state: &AppState, scan: &Scan, outcome: Outcome) -> sqlx::Result<()> {
     let finished_at = TsUsec::now();
-    let saved: Option<Scan> = match outcome {
-        Outcome::Done(done) => {
-            sqlx::query_as(COUNTERS_SQL)
-                .bind(finished_at)
-                .bind(done.files_found)
-                .bind(done.files_added)
-                .bind(done.files_updated)
-                .bind(done.files_unchanged)
-                .bind(done.files_removed)
-                .bind(done.files_failed)
-                .bind(done.keyframes_total)
-                .bind(done.keyframes_done)
-                .bind(scan.id)
-                .fetch_optional(state.db())
-                .await?
-        }
-        Outcome::Ended(status, message) => {
-            sqlx::query_as(
+    let saved: Option<Scan> =
+        match outcome {
+            Outcome::Done(done) => {
+                sqlx::query_as(COUNTERS_SQL)
+                    .bind(finished_at)
+                    .bind(done.files_found)
+                    .bind(done.files_added)
+                    .bind(done.files_updated)
+                    .bind(done.files_unchanged)
+                    .bind(done.files_removed)
+                    .bind(done.files_failed)
+                    .bind(done.keyframes_total)
+                    .bind(done.keyframes_done)
+                    .bind(scan.id)
+                    .fetch_optional(state.db())
+                    .await?
+            }
+            Outcome::Ended(status, message) => sqlx::query_as(
                 "UPDATE scans SET status = ?, error = ?, finished_at = ? WHERE id = ? RETURNING *",
             )
             .bind(status)
@@ -283,9 +284,8 @@ async fn finish(state: &AppState, scan: &Scan, outcome: Outcome) -> sqlx::Result
             .bind(finished_at)
             .bind(scan.id)
             .fetch_optional(state.db())
-            .await?
-        }
-    };
+            .await?,
+        };
     // None: the library (and so the scan) was deleted meanwhile.
     if let Some(saved) = saved {
         broadcast_scan(state, &saved);

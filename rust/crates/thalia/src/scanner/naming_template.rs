@@ -326,7 +326,10 @@ mod tests {
             .match_name("Adventure Time (2010) - S03E05-E06 - Too Young and The Monster [WEBDL-720p][AAC 2.0][h264]")
             .unwrap();
         assert_eq!(m.episodes, Some(vec![5, 6]));
-        assert_eq!(m.episode_title.as_deref(), Some("Too Young and The Monster"));
+        assert_eq!(
+            m.episode_title.as_deref(),
+            Some("Too Young and The Monster")
+        );
     }
 
     #[test]
@@ -392,7 +395,10 @@ mod tests {
             Some("Blade Runner")
         );
         assert_eq!(
-            t.match_name("Blade Runner (1982)").unwrap().title.as_deref(),
+            t.match_name("Blade Runner (1982)")
+                .unwrap()
+                .title
+                .as_deref(),
             Some("Blade Runner")
         );
     }

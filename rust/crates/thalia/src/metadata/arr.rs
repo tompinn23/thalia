@@ -56,7 +56,10 @@ pub async fn get(config: &Config, path: &str, params: &[(&str, String)]) -> Resu
                     "GET {url} {shown}: HTTP {status}, check the API key: {}",
                     inspect_body(&text)
                 )),
-                _ => Err(format!("GET {url} {shown}: HTTP {status}: {}", inspect_body(&text))),
+                _ => Err(format!(
+                    "GET {url} {shown}: HTTP {status}: {}",
+                    inspect_body(&text)
+                )),
             }
         }
         Err(e) => Err(format!("GET {url} {shown}: {e}")),
@@ -104,7 +107,10 @@ pub fn find<'a, T>(index: &'a Index<T>, ours: &Ours) -> Option<&'a T> {
         .filter_map(|t| ours.ids.get(*t).map(|id| format!("{t}:{id}")))
         .collect();
     if let Some(dir) = ours.dir {
-        keys.push(format!("folder:{}", folder_name(dir).unwrap_or_default().to_lowercase()));
+        keys.push(format!(
+            "folder:{}",
+            folder_name(dir).unwrap_or_default().to_lowercase()
+        ));
     }
     if let Some(title) = normalize(ours.title) {
         keys.push(format!(
@@ -173,7 +179,9 @@ pub fn images(images: &Value) -> BTreeMap<String, String> {
             _ => continue,
         };
         if url.starts_with("http") {
-            found.entry(our_kind.to_string()).or_insert_with(|| url.to_string());
+            found
+                .entry(our_kind.to_string())
+                .or_insert_with(|| url.to_string());
         }
     }
     found
@@ -275,8 +283,11 @@ mod tests {
             Some("Firefly")
         );
         assert_eq!(
-            find(&index, &ours(&none, Some("E:/TV/ghosts (us) (2021)"), "nope", None))
-                .map(String::as_str),
+            find(
+                &index,
+                &ours(&none, Some("E:/TV/ghosts (us) (2021)"), "nope", None)
+            )
+            .map(String::as_str),
             Some("Ghosts (US)")
         );
         assert_eq!(
@@ -295,7 +306,10 @@ mod tests {
         let none = ids_of(&[]);
         let zero = ids_of(&[("tvdb", "0")]);
         assert_eq!(find(&index, &ours(&zero, None, "nope", None)), None);
-        assert_eq!(find(&index, &ours(&none, None, "Firefly", Some(2003))), None);
+        assert_eq!(
+            find(&index, &ours(&none, None, "Firefly", Some(2003))),
+            None
+        );
         assert_eq!(
             find(&index, &ours(&none, Some("E:/TV/Serenity"), "nope", None)),
             None

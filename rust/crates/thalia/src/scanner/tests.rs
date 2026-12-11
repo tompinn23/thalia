@@ -75,7 +75,12 @@ pub async fn wait_for_completed(events: &mut Receiver<Event>, library_id: i64) -
 }
 
 async fn scan(state: &AppState, library_id: i64, events: &mut Receiver<Event>) -> Value {
-    let admin = testing::user(state, &format!("scanner-{library_id}-{}", rand_suffix()), "admin").await;
+    let admin = testing::user(
+        state,
+        &format!("scanner-{library_id}-{}", rand_suffix()),
+        "admin",
+    )
+    .await;
     libraries::start_scan(state, &Scope::for_user(admin), library_id)
         .await
         .unwrap();
@@ -134,7 +139,11 @@ async fn a_scan_probes_the_videos_organizes_them_into_items_and_counts_what_it_d
     let good = dir.join("Serenity (2005)/Serenity (2005).mkv");
     std::fs::create_dir_all(good.parent().unwrap()).unwrap();
     std::fs::copy(sample(), &good).unwrap();
-    std::fs::copy(Path::new(MEDIA).join("not-media.mkv"), dir.join("broken.mkv")).unwrap();
+    std::fs::copy(
+        Path::new(MEDIA).join("not-media.mkv"),
+        dir.join("broken.mkv"),
+    )
+    .unwrap();
     std::fs::write(dir.join("notes.txt"), "not a video").unwrap();
 
     let mut events = t.state.events.subscribe();
@@ -142,7 +151,7 @@ async fn a_scan_probes_the_videos_organizes_them_into_items_and_counts_what_it_d
 
     let first = scan(&t.state, id, &mut events).await;
     assert_eq!(first["filesFound"], 2);
-    assert_eq!(first["filesAdded"], 2);
+    assert_eq!(first["filesAdded"], 1);
     assert_eq!(first["filesFailed"], 1);
     assert_eq!(first["filesRemoved"], 0);
     assert!(first["startedAt"].is_string());
@@ -153,18 +162,21 @@ async fn a_scan_probes_the_videos_organizes_them_into_items_and_counts_what_it_d
             .fetch_all(t.state.db())
             .await
             .unwrap();
-    assert_eq!(items, vec![("movie".to_string(), "Serenity".to_string(), Some(2005))]);
+    assert_eq!(
+        items,
+        vec![("movie".to_string(), "Serenity".to_string(), Some(2005))]
+    );
     let linked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM item_files")
         .fetch_one(t.state.db())
         .await
         .unwrap();
     assert_eq!(linked, 1);
 
-    // Nothing changed: the files are left alone. The unreadable one is tried again.
+    // Nothing changed: the files are left alone, the unreadable one too (its failure is saved).
     let second = scan(&t.state, id, &mut events).await;
-    assert_eq!(second["filesUnchanged"], 1);
+    assert_eq!(second["filesUnchanged"], 2);
     assert_eq!(second["filesAdded"], 0);
-    assert_eq!(second["filesFailed"], 1);
+    assert_eq!(second["filesFailed"], 0);
 
     // A file that is gone is removed, with its item.
     std::fs::remove_file(&good).unwrap();
@@ -192,7 +204,10 @@ async fn a_scan_of_a_missing_folder_fails_with_the_reason() {
     let scan = wait_for_status(&mut events, id, &["completed", "failed"]).await;
     assert_eq!(scan["status"], "failed");
     assert!(
-        scan["error"].as_str().unwrap().contains("no such file or directory"),
+        scan["error"]
+            .as_str()
+            .unwrap()
+            .contains("no such file or directory"),
         "{scan}"
     );
 }
@@ -209,10 +224,22 @@ async fn cancelling_a_queued_scan_drops_it() {
     let second = library(&t.state, &second_dir, "Second", "movies", None).await;
 
     // The second waits for the first: one scan at a time.
-    let first_scan = libraries::queue_scan(&t.state, first).await.unwrap().unwrap();
-    let second_scan = libraries::queue_scan(&t.state, second).await.unwrap().unwrap();
+    let first_scan = libraries::queue_scan(&t.state, first)
+        .await
+        .unwrap()
+        .unwrap();
+    let second_scan = libraries::queue_scan(&t.state, second)
+        .await
+        .unwrap()
+        .unwrap();
     for _ in 0..200 {
-        if t.state.services.scanner.live().iter().any(|(id, _)| *id == second_scan.id) {
+        if t.state
+            .services
+            .scanner
+            .live()
+            .iter()
+            .any(|(id, _)| *id == second_scan.id)
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;

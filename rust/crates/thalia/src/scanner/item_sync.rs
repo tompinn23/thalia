@@ -65,13 +65,10 @@ pub async fn sync(state: &AppState, library_id: i64, plan: &Plan) -> anyhow::Res
         .bind(library_id)
         .fetch_all(&mut *tx)
         .await?;
-    let existing: HashMap<String, Item> =
-        stored.into_iter().map(|i| (i.key.clone(), i)).collect();
+    let existing: HashMap<String, Item> = stored.into_iter().map(|i| (i.key.clone(), i)).collect();
 
     let mut nodes: Vec<&ItemNode> = plan.nodes.values().collect();
-    nodes.sort_by(|a, b| {
-        (depth(a.item_type), &a.key).cmp(&(depth(b.item_type), &b.key))
-    });
+    nodes.sort_by(|a, b| (depth(a.item_type), &a.key).cmp(&(depth(b.item_type), &b.key)));
 
     let mut counts = Counts::default();
     let mut ids: HashMap<String, i64> = HashMap::new();

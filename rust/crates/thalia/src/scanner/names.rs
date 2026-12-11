@@ -11,16 +11,12 @@ fn re(pattern: &str) -> Regex {
 }
 
 static BRACED_ID: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\{(imdb|tmdb|tvdb)-([^}]+)\}"));
-static BRACKETED_ID: LazyLock<Regex> =
-    LazyLock::new(|| re(r"(?i)\[(imdb|tmdb|tvdb)id-([^\]]+)\]"));
+static BRACKETED_ID: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\[(imdb|tmdb|tvdb)id-([^\]]+)\]"));
 
-static TRAILING_YEAR: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^(.*?)[\s_]*\(([0-9]{4})\)\s*$"));
+static TRAILING_YEAR: LazyLock<Regex> = LazyLock::new(|| re(r"^(.*?)[\s_]*\(([0-9]{4})\)\s*$"));
 
 static SEASON_FOLDER: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r"(?i)^(?:season|series|staffel|saison|temporada)[\s._-]*([0-9]{1,4})$|^s([0-9]{1,4})$",
-    )
+    re(r"(?i)^(?:season|series|staffel|saison|temporada)[\s._-]*([0-9]{1,4})$|^s([0-9]{1,4})$")
 });
 static SPECIALS_FOLDER: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^specials?$"));
 
@@ -30,19 +26,15 @@ static SXXEYY: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 static NXNN: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r"(?i)(?<![a-z0-9])s?([0-9]{1,2})x([0-9]{2,3})((?:[-_]x?[0-9]{2,3}(?![0-9p]))*)(?![0-9p])",
-    )
+    re(r"(?i)(?<![a-z0-9])s?([0-9]{1,2})x([0-9]{2,3})((?:[-_]x?[0-9]{2,3}(?![0-9p]))*)(?![0-9p])")
 });
-static EXTRA_NUMBER: LazyLock<Regex> =
-    LazyLock::new(|| re(r"(?i)(-)?\s*[._ ]*e?([0-9]{1,4})"));
+static EXTRA_NUMBER: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)(-)?\s*[._ ]*e?([0-9]{1,4})"));
 
 /// Where release info starts in a name: "[Bluray-1080p]", "-WEBRip-1080p", ".720p", ...
 /// Words that also occur in titles (WEB, DVD, UHD, PROPER) only count in upper case,
 /// so only the first group is case-insensitive.
 static QUALITY: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r"(?x)
+    re(r"(?x)
     \s*\[
     | [\s._-]+
       (?=
@@ -53,8 +45,7 @@ static QUALITY: LazyLock<Regex> = LazyLock::new(|| {
         )
         (?![A-Za-z])
       )
-  ",
-    )
+  ")
 });
 
 /// Scene-style year: the last year-like number, so Blade.Runner.2049.2017 is 2017.
@@ -222,9 +213,7 @@ pub fn episodes(first: i64, more: &str) -> Option<Vec<i64>> {
 }
 
 fn increasing(numbers: &[i64]) -> bool {
-    numbers
-        .windows(2)
-        .all(|w| w[1] > w[0] && w[1] - w[0] <= 50)
+    numbers.windows(2).all(|w| w[1] > w[0] && w[1] - w[0] <= 50)
 }
 
 /// Text after the episode marker up to the release info; may be nothing ("S01E01.720p...").
@@ -451,7 +440,12 @@ mod tests {
             Some("404 Not Found"),
             "Mr. Robot (2015) - S04E04-404 Not Found [Bluray-1080p]",
         );
-        assert_episode(1, &[3, 4], Some("Two Parter"), "Show - S01E03-04 - Two Parter");
+        assert_episode(
+            1,
+            &[3, 4],
+            Some("Two Parter"),
+            "Show - S01E03-04 - Two Parter",
+        );
     }
 
     /// Dots in a spaced name are part of the title; only whole scene names are de-dotted.

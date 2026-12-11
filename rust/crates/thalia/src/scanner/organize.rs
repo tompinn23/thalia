@@ -128,7 +128,9 @@ pub async fn organize(state: &AppState, library_id: i64) -> anyhow::Result<Count
     let compile = |source: &Option<String>| -> anyhow::Result<Option<NamingTemplate>> {
         match source {
             None => Ok(None),
-            Some(s) => Ok(Some(naming_template::compile(s).map_err(anyhow::Error::msg)?)),
+            Some(s) => Ok(Some(
+                naming_template::compile(s).map_err(anyhow::Error::msg)?,
+            )),
         }
     };
     let templates = Templates {
@@ -261,7 +263,8 @@ fn put_node(nodes: &mut HashMap<String, ItemNode>, node: ItemNode) {
             nodes.insert(node.key.clone(), node);
         }
         Some(existing)
-            if existing.item_type == ItemType::Episode && existing.title.starts_with("Episode ") =>
+            if existing.item_type == ItemType::Episode
+                && existing.title.starts_with("Episode ") =>
         {
             if !node.title.starts_with("Episode ") {
                 nodes.insert(node.key.clone(), node);
@@ -419,24 +422,21 @@ fn read_episode(
     base: &str,
     folder_season: Option<i64>,
 ) -> Result<Episode, String> {
-    if let Some(template) = template {
-        if let Some(m) = template.match_name(base) {
-            if let (Some(season), Some(episodes)) =
-                (m.season.or(folder_season), m.episodes.clone())
-            {
-                return Ok(Episode {
-                    season,
-                    episodes,
-                    title: m.episode_title,
-                    show: m.title.map(|name| Name {
-                        name,
-                        year: m.year,
-                        ids: m.ids,
-                    }),
-                    templated: true,
-                });
-            }
-        }
+    if let Some(template) = template
+        && let Some(m) = template.match_name(base)
+        && let (Some(season), Some(episodes)) = (m.season.or(folder_season), m.episodes.clone())
+    {
+        return Ok(Episode {
+            season,
+            episodes,
+            title: m.episode_title,
+            show: m.title.map(|name| Name {
+                name,
+                year: m.year,
+                ids: m.ids,
+            }),
+            templated: true,
+        });
     }
     match names::parse_episode(base) {
         None => Err("no episode number".into()),
@@ -537,7 +537,9 @@ mod tests {
     #[test]
     fn places_movies_by_folder_or_file_name_and_skips_extras_samples_and_strays() {
         let templates = Templates {
-            movie_folder: Some(compile("{Movie CleanTitle} ({Release Year}) {tmdb-{TmdbId}}")),
+            movie_folder: Some(compile(
+                "{Movie CleanTitle} ({Release Year}) {tmdb-{TmdbId}}",
+            )),
             ..Default::default()
         };
         let plan = plan(
@@ -559,7 +561,10 @@ mod tests {
             titles(&plan),
             BTreeMap::from([
                 ("movie:tmdb:348".to_string(), "Alien".to_string()),
-                ("movie:bladerunner:1982".to_string(), "Blade Runner".to_string()),
+                (
+                    "movie:bladerunner:1982".to_string(),
+                    "Blade Runner".to_string()
+                ),
                 ("movie:up:2009".to_string(), "Up".to_string()),
             ])
         );
@@ -573,7 +578,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            (plan.by_template, plan.by_fallback, plan.skipped, plan.unmatched),
+            (
+                plan.by_template,
+                plan.by_fallback,
+                plan.skipped,
+                plan.unmatched
+            ),
             (2, 2, 2, 2)
         );
         assert_eq!(plan.examples.len(), 2);
@@ -656,9 +666,18 @@ mod tests {
             BTreeMap::from([
                 ("show:firefly:".to_string(), "Firefly".to_string()),
                 ("show:firefly:/season:1".to_string(), "Season 1".to_string()),
-                ("show:firefly:/episode:1:1".to_string(), "Serenity Part 1".to_string()),
-                ("show:firefly:/episode:1:2".to_string(), "Episode 2".to_string()),
-                ("show:firefly:/episode:1:3".to_string(), "The Train Job".to_string()),
+                (
+                    "show:firefly:/episode:1:1".to_string(),
+                    "Serenity Part 1".to_string()
+                ),
+                (
+                    "show:firefly:/episode:1:2".to_string(),
+                    "Episode 2".to_string()
+                ),
+                (
+                    "show:firefly:/episode:1:3".to_string(),
+                    "The Train Job".to_string()
+                ),
             ])
         );
         assert_eq!(
@@ -678,7 +697,10 @@ mod tests {
     fn rejects_files_without_a_show_name_or_episode_number() {
         let plan = plan(
             &shows(),
-            &files(&["E:/TV/(2005)/Season 01/S01E01.mkv", "E:/TV/Firefly/Serenity.mkv"]),
+            &files(&[
+                "E:/TV/(2005)/Season 01/S01E01.mkv",
+                "E:/TV/Firefly/Serenity.mkv",
+            ]),
             &Templates::default(),
         );
         assert!(plan.nodes.is_empty());
@@ -714,12 +736,19 @@ mod tests {
         assert_eq!(
             key(
                 ItemType::Show,
-                &name("Doctor Who", Some(2005), &[("tvdb", "78804"), ("imdb", "TT0436992")])
+                &name(
+                    "Doctor Who",
+                    Some(2005),
+                    &[("tvdb", "78804"), ("imdb", "TT0436992")]
+                )
             ),
             "show:imdb:tt0436992"
         );
         assert_eq!(
-            key(ItemType::Movie, &name("The Amélie Show (US)", Some(2001), &[])),
+            key(
+                ItemType::Movie,
+                &name("The Amélie Show (US)", Some(2001), &[])
+            ),
             "movie:theamelieshowus:2001"
         );
         assert_eq!(

@@ -81,7 +81,11 @@ impl Refresher {
     /// Starts refreshing the library. `Err(AlreadyRefreshing)` when it is.
     pub fn start(&self, state: &AppState, library_id: i64) -> Result<(), AlreadyRefreshing> {
         let mut inner = self.inner.lock().unwrap();
-        if inner.running.iter().any(|e| e.info.library_id == library_id) {
+        if inner
+            .running
+            .iter()
+            .any(|e| e.info.library_id == library_id)
+        {
             return Err(AlreadyRefreshing);
         }
         inner.next_run += 1;
@@ -126,16 +130,22 @@ impl Refresher {
         });
         drop(inner);
 
-        state
-            .events
-            .publish(TOPIC, EVENT, json!({"library_id": library_id, "status": "running"}));
+        state.events.publish(
+            TOPIC,
+            EVENT,
+            json!({"library_id": library_id, "status": "running"}),
+        );
         Ok(())
     }
 
     /// Stops refreshing the library, if it is, without telling subscribers.
     pub fn cancel(&self, library_id: i64) {
         let mut inner = self.inner.lock().unwrap();
-        if let Some(at) = inner.running.iter().position(|e| e.info.library_id == library_id) {
+        if let Some(at) = inner
+            .running
+            .iter()
+            .position(|e| e.info.library_id == library_id)
+        {
             let entry = inner.running.remove(at);
             entry.abort.abort();
         }

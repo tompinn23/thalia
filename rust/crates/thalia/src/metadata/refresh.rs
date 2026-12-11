@@ -22,8 +22,8 @@ use chrono::{Duration, Utc};
 use serde::Serialize;
 use sqlx::types::Json;
 
-use crate::db::models::MetadataProvider;
 use crate::db::Ts;
+use crate::db::models::MetadataProvider;
 use crate::media;
 use crate::metadata::info::Info;
 use crate::metadata::provider::{self, Kind, Loaded, MovieRef, SeasonRef, ShowRef};
@@ -167,7 +167,10 @@ async fn run(
                 let results =
                     show_tree(&chain, row, &children, &files, &roots, &mut failures).await;
                 save(state, results, &asked).await?;
-                let seasons = children.get(&Some(row.id)).map(Vec::as_slice).unwrap_or(&[]);
+                let seasons = children
+                    .get(&Some(row.id))
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
                 result.shows += 1;
                 result.seasons += seasons.len();
                 result.episodes += seasons
@@ -236,9 +239,7 @@ async fn load_chain(providers: Vec<MetadataProvider>) -> (Vec<Link>, Failures) {
 fn is_stale(row: &Row, asked: &[String], stale_before: &Ts) -> bool {
     match &row.fetched_at {
         None => true,
-        Some(fetched) => {
-            row.asked.as_deref().unwrap_or(&[]) != asked || fetched < stale_before
-        }
+        Some(fetched) => row.asked.as_deref().unwrap_or(&[]) != asked || fetched < stale_before,
     }
 }
 
@@ -346,14 +347,19 @@ async fn season_tree(
     };
 
     let mut season_merged = Merged::new();
-    let mut episodes_merged: BTreeMap<i64, Merged> =
-        episodes.iter().map(|e| (number_of(e), Merged::new())).collect();
+    let mut episodes_merged: BTreeMap<i64, Merged> = episodes
+        .iter()
+        .map(|e| (number_of(e), Merged::new()))
+        .collect();
 
     for link in chain {
         match link.loaded.season(show, &season_ref).await {
             Ok(mut answer) => {
                 for (number, merged) in episodes_merged.iter_mut() {
-                    merged.add(&link.name, answer.episodes.remove(number).unwrap_or_default());
+                    merged.add(
+                        &link.name,
+                        answer.episodes.remove(number).unwrap_or_default(),
+                    );
                 }
                 season_merged.add(&link.name, answer.season);
             }

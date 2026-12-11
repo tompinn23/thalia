@@ -15,8 +15,11 @@ use crate::testing::{self, TestApp, TestResponse};
 const URL: &str = "https://artworks.example/posters/78874-1.jpg";
 
 fn images_dir() -> std::path::PathBuf {
-    std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../test/support/fixtures/images"))
-        .to_path_buf()
+    std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../test/support/fixtures/images"
+    ))
+    .to_path_buf()
 }
 
 struct Fixture {
@@ -121,10 +124,7 @@ async fn sends_the_kept_image_as_it_is_or_scaled() {
     assert_eq!(original.status, StatusCode::OK);
     assert_eq!(original.body.as_ref(), f.original.as_slice());
     assert_eq!(original.headers["content-type"], "image/jpeg");
-    assert_eq!(
-        original.headers["cache-control"],
-        "private, max-age=86400"
-    );
+    assert_eq!(original.headers["cache-control"], "private, max-age=86400");
 
     let scaled = get(
         &f.t.state,
@@ -163,7 +163,13 @@ async fn rejects_bounds_outside_one_to_4096() {
         let res = get(&f.t.state, Some(&f.user), &format!("{base}?{query}"), None).await;
         assert_eq!(res.status, StatusCode::BAD_REQUEST, "{query}");
     }
-    let res = get(&f.t.state, Some(&f.user), &format!("{base}?maxWidth=0"), None).await;
+    let res = get(
+        &f.t.state,
+        Some(&f.user),
+        &format!("{base}?maxWidth=0"),
+        None,
+    )
+    .await;
     assert_eq!(
         res.json()["title"],
         "maxWidth must be a whole number from 1 to 4096"
@@ -200,13 +206,25 @@ async fn sends_a_local_image_file_and_404s_once_its_gone() {
     let path = format!("/api/v1/items/{}/images/banner", f.item_id);
     let original = get(&f.t.state, Some(&f.user), &path, None).await;
     assert_eq!(original.status, StatusCode::OK);
-    assert_eq!(original.body.as_ref(), std::fs::read(&banner).unwrap().as_slice());
+    assert_eq!(
+        original.body.as_ref(),
+        std::fs::read(&banner).unwrap().as_slice()
+    );
     assert_eq!(original.headers["content-type"], "image/png");
 
-    let scaled = get(&f.t.state, Some(&f.user), &format!("{path}?maxWidth=40"), None).await;
+    let scaled = get(
+        &f.t.state,
+        Some(&f.user),
+        &format!("{path}?maxWidth=40"),
+        None,
+    )
+    .await;
     assert_eq!(scaled.status, StatusCode::OK);
     assert_eq!(scaled.headers["content-type"], "image/png");
-    assert_ne!(scaled.body.as_ref(), std::fs::read(&banner).unwrap().as_slice());
+    assert_ne!(
+        scaled.body.as_ref(),
+        std::fs::read(&banner).unwrap().as_slice()
+    );
 
     std::fs::remove_file(&banner).unwrap();
     let gone = get(&f.t.state, Some(&f.user), &path, None).await;
@@ -246,7 +264,11 @@ async fn a_people_headshot_comes_from_its_url() {
         .map(|b| format!("{b:02x}"))
         .collect();
     let dir = f.t.state.config.data_dir().join("metadata-images");
-    std::fs::copy(images_dir().join("800x400.jpg"), dir.join(format!("{hash}.jpg"))).unwrap();
+    std::fs::copy(
+        images_dir().join("800x400.jpg"),
+        dir.join(format!("{hash}.jpg")),
+    )
+    .unwrap();
 
     let ok = get(
         &f.t.state,

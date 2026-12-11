@@ -97,7 +97,9 @@ impl Loaded {
                         _ => Err(format!("GET {url}: HTTP 200: {}", slice(&text))),
                     },
                     404 => Ok(None),
-                    401 | 403 => Err(format!("GET {url}: HTTP {status}, check the API key: {text}")),
+                    401 | 403 => Err(format!(
+                        "GET {url}: HTTP {status}, check the API key: {text}"
+                    )),
                     _ => Err(format!("GET {url}: HTTP {status}: {}", slice(&text))),
                 }
             }
@@ -140,7 +142,10 @@ fn best(images: &Value) -> Option<String> {
         .filter(|i| i["url"].as_str().is_some_and(|u| u.starts_with("http")))
         .collect();
     usable.sort_by_key(|i| (language_rank(&i["lang"]), -likes(&i["likes"])));
-    usable.first().and_then(|i| i["url"].as_str()).map(str::to_string)
+    usable
+        .first()
+        .and_then(|i| i["url"].as_str())
+        .map(str::to_string)
 }
 
 /// "00" or blank: no text in the image

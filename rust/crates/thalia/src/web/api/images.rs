@@ -104,9 +104,7 @@ async fn person(
     let index = match index.parse::<i64>() {
         Ok(n) if n >= 0 && !index.starts_with('+') => n as usize,
         _ => {
-            return Err(ApiError::bad_request(
-                "index must be a whole number from 0",
-            ));
+            return Err(ApiError::bad_request("index must be a whole number from 0"));
         }
     };
     let bounds = query.bounds()?;

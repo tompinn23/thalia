@@ -179,7 +179,15 @@ pub async fn create_provider(
     let name = cast(&attrs.name).flatten();
     let mut url = cast(&attrs.url).flatten();
     let mut api_key = cast(&attrs.api_key).flatten();
-    validate(&mut errors, &kind, &name, &mut url, &mut api_key, true, true);
+    validate(
+        &mut errors,
+        &kind,
+        &name,
+        &mut url,
+        &mut api_key,
+        true,
+        true,
+    );
     if !errors.is_empty() {
         return Err(ProviderError::Invalid(errors));
     }
@@ -317,8 +325,11 @@ pub async fn reorder_providers(
 /// Asks the provider for everything it lists, as a refresh would first: an error when it can't be
 /// reached or rejects the key.
 pub async fn test_provider(config: &MetadataProvider) -> Result<(), String> {
-    let kind = Kind::parse(&config.kind).ok_or_else(|| format!("unknown kind {:?}", config.kind))?;
-    provider::load(kind, provider::Config::of(config)).await.map(|_| ())
+    let kind =
+        Kind::parse(&config.kind).ok_or_else(|| format!("unknown kind {:?}", config.kind))?;
+    provider::load(kind, provider::Config::of(config))
+        .await
+        .map(|_| ())
 }
 
 /// Starts refreshing every show and movie of the library in the background, however fresh (see
@@ -362,3 +373,6 @@ pub async fn people(state: &AppState, item_id: i64) -> sqlx::Result<Vec<Person>>
 pub async fn start(_state: &AppState) -> anyhow::Result<()> {
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

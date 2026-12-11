@@ -140,9 +140,10 @@ fn subs_folder_owner<'a>(
             _ => None,
         }
     } else if subs_dir(file_name(&parent)) {
-        by_dir
-            .get(&dirname(&parent))
-            .and_then(|vs| vs.iter().find(|v| v.base.to_lowercase() == dir_name.to_lowercase()))
+        by_dir.get(&dirname(&parent)).and_then(|vs| {
+            vs.iter()
+                .find(|v| v.base.to_lowercase() == dir_name.to_lowercase())
+        })
     } else {
         None
     };
@@ -220,7 +221,8 @@ fn read_token(token: &str, read: &mut Read) {
     } else if lower == "default" {
         read.default = true;
     // "hi" alone is Hindi; after a language, Bazarr's hearing impaired
-    } else if HEARING_IMPAIRED.contains(&lower.as_str()) && (read.language.is_some() || lower != "hi")
+    } else if HEARING_IMPAIRED.contains(&lower.as_str())
+        && (read.language.is_some() || lower != "hi")
     {
         read.hearing_impaired = true;
     } else if read.language.is_none() && languages::code(&lower).is_some() {
@@ -282,7 +284,9 @@ mod tests {
         assert!(s.default);
 
         assert_eq!(
-            only(&movie(), "Amélie (2001)/Amélie (2001).deu.srt").language.as_deref(),
+            only(&movie(), "Amélie (2001)/Amélie (2001).deu.srt")
+                .language
+                .as_deref(),
             Some("ger")
         );
 
@@ -293,7 +297,9 @@ mod tests {
         );
 
         assert_eq!(
-            only(&movie(), "Amélie (2001)/Amélie (2001).pt-BR.srt").language.as_deref(),
+            only(&movie(), "Amélie (2001)/Amélie (2001).pt-BR.srt")
+                .language
+                .as_deref(),
             Some("por")
         );
     }
@@ -301,11 +307,17 @@ mod tests {
     #[test]
     fn hearing_impaired_and_titles() {
         let s = only(&movie(), "Amélie (2001)/Amélie (2001).en.sdh.srt");
-        assert_eq!((s.language.as_deref(), s.title.as_deref()), (Some("eng"), Some("SDH")));
+        assert_eq!(
+            (s.language.as_deref(), s.title.as_deref()),
+            (Some("eng"), Some("SDH"))
+        );
 
         // Bazarr's: hi after a language
         let s = only(&movie(), "Amélie (2001)/Amélie (2001).en.hi.srt");
-        assert_eq!((s.language.as_deref(), s.title.as_deref()), (Some("eng"), Some("SDH")));
+        assert_eq!(
+            (s.language.as_deref(), s.title.as_deref()),
+            (Some("eng"), Some("SDH"))
+        );
 
         // Alone, hi is Hindi
         let s = only(&movie(), "Amélie (2001)/Amélie (2001).hi.srt");
@@ -324,7 +336,10 @@ mod tests {
             ("/lib/Show/Season 01/Show - S01E01.mkv".to_string(), 1),
             ("/lib/Show/Season 01/Show - S01E02.mkv".to_string(), 2),
         ]);
-        assert_eq!(only(&season, "Show/Season 01/Show - S01E02.en.srt").file_id, 2);
+        assert_eq!(
+            only(&season, "Show/Season 01/Show - S01E02.en.srt").file_id,
+            2
+        );
         assert!(match_videos(&season, &[found("/lib/Show/Season 01/English.srt")]).is_empty());
     }
 
@@ -341,7 +356,10 @@ mod tests {
     #[test]
     fn subs_folders_where_the_leading_number_is_only_an_ordinal() {
         let s = only(&movie(), "Amélie (2001)/Subs/2_English.srt");
-        assert_eq!((s.file_id, s.language.as_deref(), s.title), (7, Some("eng"), None));
+        assert_eq!(
+            (s.file_id, s.language.as_deref(), s.title),
+            (7, Some("eng"), None)
+        );
 
         let season = HashMap::from([
             ("/lib/S/Season 01/Show.S01E01.mkv".to_string(), 1),

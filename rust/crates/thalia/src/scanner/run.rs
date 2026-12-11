@@ -10,12 +10,12 @@ use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use sqlx::types::Json;
 
-use crate::db::models::Scan;
 use crate::db::Ts;
+use crate::db::models::Scan;
 use crate::libraries::broadcast_scan;
 use crate::probe::{self, FailKind, ProbeError, ProbeResult};
-use crate::scanner::sidecars::{self, Found};
 use crate::scanner::organize;
+use crate::scanner::sidecars::{self, Found};
 use crate::state::AppState;
 use crate::{keyframes, media, metadata};
 
@@ -147,21 +147,18 @@ fn walk(
     let mut videos = Vec::new();
     let mut subtitles = Vec::new();
     for root in roots {
-        walk_dir(
-            Path::new(root),
-            &mut |found, file| match found {
-                Entry::Video => {
-                    scan.files_found += 1;
-                    throttle.maybe(state, &scan);
-                    videos.push(file);
-                }
-                Entry::Subtitle => subtitles.push(Found {
-                    path: file.path,
-                    size: file.size,
-                    mtime: file.mtime,
-                }),
-            },
-        )?;
+        walk_dir(Path::new(root), &mut |found, file| match found {
+            Entry::Video => {
+                scan.files_found += 1;
+                throttle.maybe(state, &scan);
+                videos.push(file);
+            }
+            Entry::Subtitle => subtitles.push(Found {
+                path: file.path,
+                size: file.size,
+                mtime: file.mtime,
+            }),
+        })?;
     }
     Ok((videos, subtitles, scan))
 }
@@ -221,7 +218,10 @@ fn file_error(action: &str, path: &Path, e: &std::io::Error) -> anyhow::Error {
         std::io::ErrorKind::PermissionDenied => "permission denied".to_string(),
         _ => e.to_string().to_lowercase(),
     };
-    anyhow::anyhow!("could not {action} {:?}: {reason}", path.display().to_string())
+    anyhow::anyhow!(
+        "could not {action} {:?}: {reason}",
+        path.display().to_string()
+    )
 }
 
 fn video(name: &str) -> bool {
@@ -376,11 +376,7 @@ fn probe_error(error: &ProbeError) -> String {
 
 /// Pairs the subtitle files with the library's videos and brings subtitle_files in line. After
 /// the media files are saved, so new ones have ids to pair subtitles with.
-async fn sync_subtitles(
-    state: &AppState,
-    library_id: i64,
-    found: &[Found],
-) -> anyhow::Result<()> {
+async fn sync_subtitles(state: &AppState, library_id: i64, found: &[Found]) -> anyhow::Result<()> {
     let videos: Vec<(String, i64)> =
         sqlx::query_as("SELECT path, id FROM media_files WHERE library_id = ?")
             .bind(library_id)

@@ -50,7 +50,10 @@ const IMAGE_EXTENSIONS: [&str; 4] = [".jpg", ".jpeg", ".png", ".webp"];
 
 /// The names of each kind of artwork in a show's or movie's own folder, best first.
 const FOLDER_NAMES: [(&str, &[&str]); 5] = [
-    ("poster", &["poster", "folder", "cover", "show", "movie", "default"]),
+    (
+        "poster",
+        &["poster", "folder", "cover", "show", "movie", "default"],
+    ),
     ("backdrop", &["fanart", "backdrop", "background", "art"]),
     ("banner", &["banner"]),
     ("logo", &["logo", "clearlogo"]),
@@ -108,7 +111,11 @@ pub fn season(show: &ShowRef, season_ref: &SeasonRef) -> Result<SeasonInfo, Stri
 
 /// season01-poster.jpg and the like in the show's folder, then the season folder's own
 /// poster.jpg, fanart.jpg and banner.jpg.
-fn season_art(show_images: &Images, season_images: &Images, number: i64) -> BTreeMap<String, String> {
+fn season_art(
+    show_images: &Images,
+    season_images: &Images,
+    number: i64,
+) -> BTreeMap<String, String> {
     let n = if number == 0 {
         "-specials".to_string()
     } else {
@@ -170,7 +177,12 @@ fn movie_art(movie: &MovieRef) -> Result<BTreeMap<String, String>, String> {
 fn movie_nfo(movie: &MovieRef) -> Result<Info, String> {
     let mut nfos: Vec<String> = movie.files.iter().map(|f| sibling_nfo(f)).collect();
     if let Some(dir) = &movie.dir {
-        nfos.push(Path::new(dir).join("movie.nfo").to_string_lossy().into_owned());
+        nfos.push(
+            Path::new(dir)
+                .join("movie.nfo")
+                .to_string_lossy()
+                .into_owned(),
+        );
     }
 
     // The first NFO that has a <movie>: a file's own, then the folder's.
@@ -288,7 +300,11 @@ fn info(root: &Element) -> Info {
 fn ids(root: &Element) -> BTreeMap<String, String> {
     let mut unique = BTreeMap::new();
     for uid in children(root, "uniqueid") {
-        let kind = uid.attrs.get("type").map(|t| t.to_lowercase()).unwrap_or_default();
+        let kind = uid
+            .attrs
+            .get("type")
+            .map(|t| t.to_lowercase())
+            .unwrap_or_default();
         if ID_TYPES.contains(&kind.as_str()) && !uid.text.is_empty() {
             unique.entry(kind).or_insert_with(|| uid.text.clone());
         }
@@ -643,10 +659,19 @@ mod tests {
 
         let answer = season(&show_ref(Some(dir)), &season_ref).unwrap();
         assert_eq!(answer.season.title.as_deref(), Some("Season 1"));
-        assert_eq!(answer.episodes.keys().copied().collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(
+            answer.episodes.keys().copied().collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
         assert_eq!(answer.episodes[&1].title.as_deref(), Some("Serenity"));
-        assert_eq!(answer.episodes[&1].air_date, NaiveDate::from_ymd_opt(2002, 12, 20));
-        assert_eq!(answer.episodes[&2].title.as_deref(), Some("Serenity, part 2"));
+        assert_eq!(
+            answer.episodes[&1].air_date,
+            NaiveDate::from_ymd_opt(2002, 12, 20)
+        );
+        assert_eq!(
+            answer.episodes[&2].title.as_deref(),
+            Some("Serenity, part 2")
+        );
         assert_eq!(answer.episodes[&2].rating, Some(8.9));
         assert_eq!(answer.episodes[&3].title.as_deref(), Some("Bushwhacked"));
     }

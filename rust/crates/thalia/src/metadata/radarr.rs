@@ -12,7 +12,12 @@ use crate::metadata::info::{Info, Person, Rating};
 use crate::metadata::provider::{self, MovieRef};
 
 /// First of cinema, combined (Radarr 5), digital and physical release
-const RELEASE_FIELDS: [&str; 4] = ["inCinemas", "releaseDate", "digitalRelease", "physicalRelease"];
+const RELEASE_FIELDS: [&str; 4] = [
+    "inCinemas",
+    "releaseDate",
+    "digitalRelease",
+    "physicalRelease",
+];
 
 /// Radarr's key and our source name, in the fixed order ratings are listed (by source name).
 const RATING_SOURCES: [(&str, &str); 5] = [
@@ -55,7 +60,12 @@ impl Loaded {
         let Some(found) = arr::find(&self.index, &key) else {
             return Ok(Info::default());
         };
-        let credits = arr::get(&self.config, "/credit", &[("movieId", found.id.to_string())]).await?;
+        let credits = arr::get(
+            &self.config,
+            "/credit",
+            &[("movieId", found.id.to_string())],
+        )
+        .await?;
         let mut info = found.info.clone();
         info.people = people(&credits);
         Ok(info)
