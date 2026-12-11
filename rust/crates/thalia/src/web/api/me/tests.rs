@@ -38,6 +38,11 @@ impl<'a> Browser<'a> {
         self.call(Method::POST, path, body).await
     }
 
+    /// The status of a request with a JSON body, for the many that only check that.
+    async fn status(&mut self, method: Method, path: &str, body: Value) -> u16 {
+        self.call(method, path, body).await.status.as_u16()
+    }
+
     async fn delete(&mut self, path: &str) -> TestResponse {
         self.call(Method::DELETE, path, json!({})).await
     }
@@ -58,17 +63,18 @@ async fn an_admin_manages_accounts() {
     let created = b.post("/api/v1/users", body.clone()).await;
     assert_eq!(created.status, 201);
     let created = created.json();
-    assert_eq!(created["username"], "river");
-    assert_eq!(created["role"], "user");
-    assert_eq!(created["disabled"], false);
+    assert_eq!(
+        (&created["username"], &created["role"], &created["disabled"]),
+        (&json!("river"), &json!("user"), &json!(false))
+    );
     assert!(created["libraries"].is_null());
     assert!(created["createdAt"].is_string());
     let id = created["id"].as_i64().unwrap();
+    let user = format!("/api/v1/users/{id}");
 
     let taken = b.post("/api/v1/users", body).await;
     assert_eq!(taken.status, 409);
     assert_eq!(taken.json()["title"], "That username is taken");
-
     let listed = b.get("/api/v1/users").await.json();
     assert!(
         listed
@@ -79,42 +85,29 @@ async fn an_admin_manages_accounts() {
     );
 
     let disabled = b
-        .call(
-            Method::PATCH,
-            &format!("/api/v1/users/{id}"),
-            json!({"disabled": true}),
-        )
+        .call(Method::PATCH, &user, json!({"disabled": true}))
         .await;
     assert_eq!(disabled.status, 200);
     assert_eq!(disabled.json()["disabled"], true);
 
-    assert_eq!(
-        b.get(&format!("/api/v1/users/{id}/devices")).await.json(),
-        json!([])
-    );
+    assert_eq!(b.get(&format!("{user}/devices")).await.json(), json!([]));
     for path in ["/api/v1/users/999999/devices", "/api/v1/users/nope/devices"] {
         assert_eq!(b.get(path).await.status, 404, "{path}");
     }
-    let res = b.delete(&format!("/api/v1/users/{id}/devices/nope")).await;
-    assert_eq!(res.status, 404);
-
+    assert_eq!(b.delete(&format!("{user}/devices/nope")).await.status, 404);
     assert_eq!(
-        b.post(&format!("/api/v1/users/{id}/sign-out"), json!({}))
-            .await
-            .status,
+        b.status(Method::POST, &format!("{user}/sign-out"), json!({}))
+            .await,
         204
     );
-    assert_eq!(b.delete(&format!("/api/v1/users/{id}")).await.status, 204);
+    assert_eq!(b.delete(&user).await.status, 204);
 
     // The last admin stays.
-    let res = b
-        .call(
-            Method::PATCH,
-            &format!("/api/v1/users/{}", admin.id),
-            json!({"role": "user"}),
-        )
-        .await;
-    assert_eq!(res.status, 409);
+    let own = format!("/api/v1/users/{}", admin.id);
+    assert_eq!(
+        b.status(Method::PATCH, &own, json!({"role": "user"})).await,
+        409
+    );
 }
 
 #[tokio::test]
@@ -129,21 +122,20 @@ async fn an_admin_manages_apps() {
     let created = b.post("/api/v1/clients", body).await;
     assert_eq!(created.status, 201);
     let created = created.json();
-    assert_eq!(created["client"]["name"], "kodi");
-    assert_eq!(created["client"]["type"], "public");
+    let client = &created["client"];
     assert_eq!(
-        created["client"]["grantTypes"],
+        (&client["name"], &client["type"]),
+        (&json!("kodi"), &json!("public"))
+    );
+    assert_eq!(
+        client["grantTypes"],
         json!(["authorization_code", "refresh_token"])
     );
-    assert_eq!(created["client"]["scopes"], json!(crate::apps::scopes()));
+    assert_eq!(client["scopes"], json!(crate::apps::scopes()));
     assert!(created["clientSecret"].is_null());
 
-    let confidential = b
-        .post(
-            "/api/v1/clients",
-            json!({"name": "x", "type": "confidential"}),
-        )
-        .await;
+    let body = json!({"name": "x", "type": "confidential"});
+    let confidential = b.post("/api/v1/clients", body).await;
     assert_eq!(confidential.status, 400);
     assert_eq!(
         confidential.json()["title"],
@@ -157,15 +149,10 @@ async fn an_admin_manages_apps() {
         .iter()
         .find(|c| c["builtIn"] == true)
         .unwrap();
-    let res = b
-        .delete(&format!(
-            "/api/v1/clients/{}",
-            built_in["clientId"].as_str().unwrap()
-        ))
-        .await;
-    assert_eq!(res.status, 403);
-    let id = created["client"]["clientId"].as_str().unwrap();
-    assert_eq!(b.delete(&format!("/api/v1/clients/{id}")).await.status, 204);
+    let path = format!("/api/v1/clients/{}", built_in["clientId"].as_str().unwrap());
+    assert_eq!(b.delete(&path).await.status, 403);
+    let path = format!("/api/v1/clients/{}", client["clientId"].as_str().unwrap());
+    assert_eq!(b.delete(&path).await.status, 204);
 }
 
 #[tokio::test]
@@ -195,8 +182,7 @@ async fn accounts_apps_audit_and_keys_are_for_admins_only() {
         "/api/v1/audit",
         "/api/v1/keys",
     ] {
-        let res = testing::request(&t.state, Method::GET, path, Some(&user), None).await;
-        assert_eq!(res.status, 403, "{path}");
+        assert_eq!(t.get(&user, path).await.status, 403, "{path}");
     }
 }
 
@@ -209,12 +195,8 @@ async fn what_admins_and_sign_ins_do_is_in_the_audit_log() {
     let wash = b.post("/api/v1/users", body).await.json()["id"]
         .as_i64()
         .unwrap();
-    b.call(
-        Method::PATCH,
-        &format!("/api/v1/users/{wash}"),
-        json!({"role": "admin"}),
-    )
-    .await;
+    let path = format!("/api/v1/users/{wash}");
+    b.call(Method::PATCH, &path, json!({"role": "admin"})).await;
 
     // A wrong password, in the browser.
     let mut other = Client::new();
@@ -345,11 +327,11 @@ async fn too_many_wrong_setup_tokens_close_setup_for_a_while() {
 async fn me_shows_the_account_and_an_image_token() {
     let t = testing::app().await;
     let user = testing::user(&t.state, "alice", "user").await;
-    let res = testing::request(&t.state, Method::GET, "/api/v1/me", Some(&user), None).await;
-    let me = res.json();
-    assert_eq!(me["id"], user.id);
-    assert_eq!(me["username"], "alice");
-    assert_eq!(me["role"], "user");
+    let me = t.get_ok(&user, "/api/v1/me").await;
+    assert_eq!(
+        (&me["id"], &me["username"], &me["role"]),
+        (&json!(user.id), &json!("alice"), &json!("user"))
+    );
     assert_eq!(
         me["scopes"],
         json!(["openid", "profile", "library:read", "playback"])
@@ -370,28 +352,10 @@ async fn me_shows_the_account_and_an_image_token() {
 async fn preferences_are_saved_as_three_letter_codes() {
     let t = testing::app().await;
     let user = testing::user(&t.state, "alice", "user").await;
-    let get = || {
-        testing::request(
-            &t.state,
-            Method::GET,
-            "/api/v1/me/preferences",
-            Some(&user),
-            None,
-        )
-    };
-    assert_eq!(
-        get().await.json(),
-        json!({"audioLanguages": [], "subtitleLanguages": [], "subtitleMode": "off"})
-    );
-    let put = |body: Value| {
-        testing::request(
-            &t.state,
-            Method::PUT,
-            "/api/v1/me/preferences",
-            Some(&user),
-            Some(body),
-        )
-    };
+    let defaults = json!({"audioLanguages": [], "subtitleLanguages": [], "subtitleMode": "off"});
+    let get = || t.get(&user, "/api/v1/me/preferences");
+    let put = |body: Value| t.put(&user, "/api/v1/me/preferences", body);
+    assert_eq!(get().await.json(), defaults);
     let res = put(json!({"audioLanguages": ["en", "JPN", "eng"], "subtitleLanguages": ["French"], "subtitleMode": "foreign"})).await;
     assert_eq!(res.status, 200);
     let saved = json!({"audioLanguages": ["eng", "jpn"], "subtitleLanguages": ["fre"], "subtitleMode": "foreign"});
@@ -409,10 +373,7 @@ async fn preferences_are_saved_as_three_letter_codes() {
     // Unchanged.
     assert_eq!(get().await.json(), saved);
     // Left out, they're the defaults.
-    assert_eq!(
-        put(json!({})).await.json(),
-        json!({"audioLanguages": [], "subtitleLanguages": [], "subtitleMode": "off"})
-    );
+    assert_eq!(put(json!({})).await.json(), defaults);
 }
 
 /// A show with one season of two episodes, and a movie: `(show, e1, movie)`.
@@ -478,46 +439,54 @@ async fn continue_watching_and_history() {
     .await
     .unwrap();
 
-    let get = |path: &'static str| testing::request(&t.state, Method::GET, path, Some(&user), None);
-    let page = get("/api/v1/me/continue").await.json();
-    assert_eq!(page["total"], 2);
-    assert_eq!(page["limit"], 100);
+    let get = |path: &'static str| t.get_ok(&user, path);
+    let page = get("/api/v1/me/continue").await;
+    assert_eq!((&page["total"], &page["limit"]), (&json!(2), &json!(100)));
     let items = page["items"].as_array().unwrap();
     // The movie, stopped part-way; then the show's next episode (e1 was finished).
-    assert_eq!(items[0]["id"], movie);
-    assert_eq!(items[0]["title"], "The Movie");
-    assert_eq!(items[0]["year"], 2001);
-    assert_eq!(items[0]["genres"], json!(["Drama"]));
-    assert_eq!(items[0]["images"], json!(["poster"]));
-    assert_eq!(items[0]["rating"], 7.0);
-    assert_eq!(items[0]["airDate"], "2001-05-01");
+    let movie_json = json!({
+        "id": movie, "title": "The Movie", "year": 2001, "genres": ["Drama"], "images": ["poster"],
+        "rating": 7.0, "airDate": "2001-05-01",
+        "ratings": [{"source": "rottenTomatoes", "value": 91.0, "votes": null}],
+    });
+    let shown: serde_json::Map<String, Value> = movie_json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|k| (k.clone(), items[0][k].clone()))
+        .collect();
+    assert_eq!(Value::Object(shown), movie_json);
+    let watch = &items[0]["watch"];
     assert_eq!(
-        items[0]["ratings"],
-        json!([{"source": "rottenTomatoes", "value": 91.0, "votes": null}])
+        (
+            &watch["positionMs"],
+            &watch["lastPlayedAt"],
+            &watch["unplayedCount"]
+        ),
+        (&json!(60_000), &json!("2026-01-02T10:00:00Z"), &Value::Null)
     );
-    assert_eq!(items[0]["watch"]["positionMs"], 60_000);
-    assert_eq!(items[0]["watch"]["lastPlayedAt"], "2026-01-02T10:00:00Z");
-    assert!(items[0]["watch"]["unplayedCount"].is_null());
-    assert_eq!(items[1]["title"], "e2");
-    assert_eq!(items[1]["type"], "episode");
-    assert_eq!(items[1]["childCount"], 0);
+    let next = &items[1];
+    assert_eq!(
+        (&next["title"], &next["type"], &next["childCount"]),
+        (&json!("e2"), &json!("episode"), &json!(0))
+    );
 
-    let page = get("/api/v1/me/continue?limit=1&offset=1").await.json();
+    let page = get("/api/v1/me/continue?limit=1&offset=1").await;
     assert_eq!(page["total"], 2);
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
     assert_eq!(page["items"][0]["title"], "e2");
 
-    let history = get("/api/v1/me/history").await.json();
+    let history = get("/api/v1/me/history").await;
     assert_eq!(history["total"], 2);
-    let ids: Vec<i64> = history["items"]
+    let ids: Vec<&Value> = history["items"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|i| i["id"].as_i64().unwrap())
+        .map(|i| &i["id"])
         .collect();
-    assert_eq!(ids, vec![movie, e1]);
+    assert_eq!(ids, [&json!(movie), &json!(e1)]);
     assert_eq!(history["items"][1]["watch"]["played"], true);
     assert_eq!(history["items"][1]["watch"]["playCount"], 1);
 
-    assert_eq!(get("/api/v1/me/history?limit=0").await.status, 400);
+    assert_eq!(t.get(&user, "/api/v1/me/history?limit=0").await.status, 400);
 }
