@@ -1,126 +1,8 @@
 //! Checking naming templates (Thalia.Media.LibraryNaming's changeset over
 //! Thalia.Scanner.NamingTemplate): each must compile and capture what its folder or file names.
-//!
-//! Only the compile step's errors and the fields a template captures are needed here; reading
-//! names with a template is the scanner's (scanner::naming_template, wave 2), which compiles the
-//! same syntax.
-
-use std::collections::HashSet;
-use std::sync::LazyLock;
-
-use regex::Regex;
 
 use crate::media::LibraryNaming;
-
-/// What a template captures.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Field {
-    Title,
-    Year,
-    Imdb,
-    Tmdb,
-    Tvdb,
-    Season,
-    Episode,
-    EpisodeTitle,
-}
-
-impl Field {
-    fn name(self) -> &'static str {
-        match self {
-            Field::Title => "title",
-            Field::Year => "year",
-            Field::Imdb => "imdb",
-            Field::Tmdb => "tmdb",
-            Field::Tvdb => "tvdb",
-            Field::Season => "season",
-            Field::Episode => "episode",
-            Field::EpisodeTitle => "episode_title",
-        }
-    }
-}
-
-/// Token names (lower case, no spaces/dots/underscores) and what they capture.
-fn token_fields(key: &str) -> &'static [Field] {
-    use Field::*;
-    match key {
-        "seriestitle"
-        | "seriestitlethe"
-        | "seriescleantitle"
-        | "seriescleantitlethe"
-        | "seriestitlewithoutyear"
-        | "seriescleantitlewithoutyear"
-        | "movietitle"
-        | "movietitlethe"
-        | "moviecleantitle"
-        | "moviecleantitlethe"
-        | "movieoriginaltitle" => &[Title],
-        "seriestitleyear" | "seriescleantitleyear" | "movietitleyear" | "moviecleantitleyear" => {
-            &[Title, Year]
-        }
-        "year" | "seriesyear" | "releaseyear" | "movieyear" => &[Year],
-        "imdbid" => &[Imdb],
-        "tmdbid" => &[Tmdb],
-        "tvdbid" => &[Tvdb],
-        "season" => &[Season],
-        "episode" => &[Episode],
-        "episodetitle" | "episodecleantitle" => &[EpisodeTitle],
-        _ => &[],
-    }
-}
-
-/// {imdb-{ImdbId}} / {tmdb-{TmdbId}} / {tvdb-{TvdbId}}: literal braces around a token.
-static ID_IDIOM: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\{([A-Za-z]+-)\{([A-Za-z]+)\}\}").unwrap());
-/// Inside a token's braces: prefix, name, optional :format, suffix.
-static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^([^A-Za-z]*)([A-Za-z][A-Za-z0-9 ._]*?)(?::([^}]*))?([^A-Za-z0-9:]*)$").unwrap()
-});
-
-/// The fields `template` captures, or why it doesn't compile.
-pub fn compile(template: &str) -> Result<HashSet<Field>, String> {
-    let mut fields = HashSet::new();
-    let mut rest = template;
-    let mut position = 0usize;
-    while !rest.is_empty() {
-        if let Some(after_brace) = rest.strip_prefix('{') {
-            if let Some(c) = ID_IDIOM.captures(rest) {
-                let whole = c.get(0).unwrap().as_str().len();
-                add(&mut fields, &c[2]);
-                rest = &rest[whole..];
-                position += whole;
-                continue;
-            }
-            let Some(close) = after_brace.find('}') else {
-                return Err(format!(
-                    "unclosed '{{' at position {position} in '{template}'"
-                ));
-            };
-            let inner = &after_brace[..close];
-            let Some(c) = TOKEN.captures(inner) else {
-                return Err(format!("cannot read token '{{{inner}}}' in '{template}'"));
-            };
-            add(&mut fields, &c[2]);
-            let size = close + 2;
-            rest = &rest[size..];
-            position += size;
-        } else {
-            let text = rest.find('{').unwrap_or(rest.len());
-            rest = &rest[text..];
-            position += text;
-        }
-    }
-    Ok(fields)
-}
-
-fn add(fields: &mut HashSet<Field>, name: &str) {
-    let key: String = name
-        .to_lowercase()
-        .chars()
-        .filter(|c| !matches!(c, ' ' | '.' | '_'))
-        .collect();
-    fields.extend(token_fields(&key));
-}
+use crate::scanner::naming_template::{Field, compile};
 
 /// Blank templates are None (Ecto casts "" and whitespace to nil).
 fn blank_to_none(value: Option<String>) -> Option<String> {
@@ -148,9 +30,9 @@ pub fn validate(naming: LibraryNaming) -> Result<LibraryNaming, Vec<(String, Vec
         let Some(value) = value else { continue };
         match compile(value) {
             Err(reason) => errors.push((field.to_string(), vec![reason])),
-            Ok(fields) if !fields.contains(&required) => errors.push((
+            Ok(template) if !template.captures(required) => errors.push((
                 field.to_string(),
-                vec![format!("missing {} from template", required.name())],
+                vec![format!("missing {} from template", required.group_name())],
             )),
             Ok(_) => {}
         }
