@@ -15,10 +15,10 @@
 
 use std::sync::LazyLock;
 
+use axum::Router;
 use axum::extract::{Path, State};
 use axum::response::Response;
 use axum::routing::get;
-use axum::Router;
 use regex::Regex;
 
 use super::trickplay::send_file;
@@ -88,7 +88,9 @@ async fn font(
         _ => return Err(ApiError::not_found()),
     };
     let file = media::get_file(&state, &auth, id).await?.or_not_found()?;
-    let path = subtitles::font(&state, &file, index).await.map_err(failure)?;
+    let path = subtitles::font(&state, &file, index)
+        .await
+        .map_err(failure)?;
     let content_type = subtitles::fonts(&file)
         .get(&index)
         .copied()

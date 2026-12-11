@@ -58,7 +58,8 @@ pub fn classify(script: &str) -> Complexity {
         .collect();
     let first = events.iter().map(|e| e.0).min().unwrap();
     let last = events.iter().map(|e| e.1).max().unwrap();
-    let per_minute = (events.len() as f64 / ((last - first) as f64 / 60_000.0).max(1.0)).round() as i64;
+    let per_minute =
+        (events.len() as f64 / ((last - first) as f64 / 60_000.0).max(1.0)).round() as i64;
 
     if any_tag(&blocks, &TYPESET_TAGS)
         || per_minute >= TYPESET_EVENTS_PER_MINUTE
@@ -183,7 +184,8 @@ mod tests {
     fn styled_and_typeset_tags() {
         let styled = script(&["Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an8}Top"]);
         assert_eq!(classify(&styled), Complexity::Styled);
-        let typeset = script(&["Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\move(1,2,3,4)}Sign"]);
+        let typeset =
+            script(&["Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\move(1,2,3,4)}Sign"]);
         assert_eq!(classify(&typeset), Complexity::Typeset);
     }
 

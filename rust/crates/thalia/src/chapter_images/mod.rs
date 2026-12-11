@@ -164,7 +164,11 @@ async fn pictures(state: &AppState, file: &MediaFile, work: &Path) -> Result<(),
         args.extend(["-an", "-sn", "-dn", "-frames:v", "1", "-vf"].map(String::from));
         args.push(format!("scale={width}:-2:flags=bicubic,setsar=1"));
         args.extend(["-q:v", "3"].map(String::from));
-        args.push(work.join(format!("{index}.jpg")).to_string_lossy().into_owned());
+        args.push(
+            work.join(format!("{index}.jpg"))
+                .to_string_lossy()
+                .into_owned(),
+        );
         ffmpeg
             .run(args, TIMEOUT, (), |_, ()| {})
             .await

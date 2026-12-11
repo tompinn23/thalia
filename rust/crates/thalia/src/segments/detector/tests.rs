@@ -36,25 +36,30 @@ title=End Credits
 ",
     )
     .unwrap();
-    let (library, _) = scanned(&t, "movies", &["Alien (1979)/Alien (1979).mkv"], |_, target| {
-        ffmpeg_ok(&[
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=black:s=64x36:r=1:d=60",
-            "-i",
-            chapters.to_str().unwrap(),
-            "-map",
-            "0:v",
-            "-map_chapters",
-            "1",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            target.to_str().unwrap(),
-        ]);
-    })
+    let (library, _) = scanned(
+        &t,
+        "movies",
+        &["Alien (1979)/Alien (1979).mkv"],
+        |_, target| {
+            ffmpeg_ok(&[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x36:r=1:d=60",
+                "-i",
+                chapters.to_str().unwrap(),
+                "-map",
+                "0:v",
+                "-map_chapters",
+                "1",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                target.to_str().unwrap(),
+            ]);
+        },
+    )
     .await;
     let file = crate::trickplay::tests::first_file(&t.state).await;
     assert_eq!(file.chapters.len(), 2);
@@ -94,7 +99,10 @@ title=End Credits
         .execute(t.state.db())
         .await
         .unwrap();
-    assert_eq!(analyse(&t.state, library.id, quiet()).await.unwrap().files, 1);
+    assert_eq!(
+        analyse(&t.state, library.id, quiet()).await.unwrap().files,
+        1
+    );
 }
 
 #[tokio::test]
@@ -107,13 +115,30 @@ async fn a_manual_segment_is_never_replaced() {
          [CHAPTER]\nTIMEBASE=1/1000\nSTART=40000\nEND=60000\ntitle=End Credits\n",
     )
     .unwrap();
-    let (library, _) = scanned(&t, "movies", &["Alien (1979)/Alien (1979).mkv"], |_, target| {
-        ffmpeg_ok(&[
-            "-f", "lavfi", "-i", "color=c=black:s=64x36:r=1:d=60", "-i",
-            chapters.to_str().unwrap(), "-map", "0:v", "-map_chapters", "1", "-c:v", "libx264",
-            "-preset", "ultrafast", target.to_str().unwrap(),
-        ]);
-    })
+    let (library, _) = scanned(
+        &t,
+        "movies",
+        &["Alien (1979)/Alien (1979).mkv"],
+        |_, target| {
+            ffmpeg_ok(&[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x36:r=1:d=60",
+                "-i",
+                chapters.to_str().unwrap(),
+                "-map",
+                "0:v",
+                "-map_chapters",
+                "1",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                target.to_str().unwrap(),
+            ]);
+        },
+    )
     .await;
     let file = crate::trickplay::tests::first_file(&t.state).await;
     sqlx::query(
@@ -154,9 +179,24 @@ async fn episodes_shared_intro_from_their_audio() {
             3 + n
         );
         ffmpeg_ok(&[
-            "-f", "lavfi", "-i", "color=c=black:s=64x36:r=1:d=150", "-filter_complex", &audio,
-            "-map", "0:v", "-map", "[out]", "-c:v", "libx264", "-preset", "ultrafast", "-c:a",
-            "aac", "-shortest", target.to_str().unwrap(),
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x36:r=1:d=150",
+            "-filter_complex",
+            &audio,
+            "-map",
+            "0:v",
+            "-map",
+            "[out]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-c:a",
+            "aac",
+            "-shortest",
+            target.to_str().unwrap(),
         ]);
     })
     .await;
@@ -192,7 +232,12 @@ fn consensus_needs_comparisons_that_agree_and_a_plausible_place() {
     assert_eq!(found.confidence, 0.8);
     assert_eq!(found.source, "fingerprint");
     // One: less sure; none: nothing.
-    assert_eq!(consensus(Region::Intro, &[(0, 20_000)], None).unwrap().confidence, 0.65);
+    assert_eq!(
+        consensus(Region::Intro, &[(0, 20_000)], None)
+            .unwrap()
+            .confidence,
+        0.65
+    );
     assert!(consensus(Region::Intro, &[], None).is_none());
     // Too short, or too late for an intro
     assert!(consensus(Region::Intro, &[(0, 10_000)], None).is_none());
@@ -200,5 +245,8 @@ fn consensus_needs_comparisons_that_agree_and_a_plausible_place() {
     // Credits in the first half of the file are nothing; those near the end run to it
     assert!(consensus(Region::Credits, &[(100_000, 160_000)], Some(1_000_000)).is_none());
     let credits = consensus(Region::Credits, &[(900_000, 970_000)], Some(1_000_000)).unwrap();
-    assert_eq!((credits.start_ms, credits.end_ms, credits.confidence), (900_000, 1_000_000, 0.65));
+    assert_eq!(
+        (credits.start_ms, credits.end_ms, credits.confidence),
+        (900_000, 1_000_000, 0.65)
+    );
 }

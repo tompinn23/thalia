@@ -49,14 +49,18 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<u8>, String> {
         [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes, "big"),
         _ => match std::str::from_utf8(bytes) {
             Ok(_) => Ok(bytes.to_vec()),
-            Err(_) => Ok(bytes.iter().map(|b| cp1252(*b)).collect::<String>().into_bytes()),
+            Err(_) => Ok(bytes
+                .iter()
+                .map(|b| cp1252(*b))
+                .collect::<String>()
+                .into_bytes()),
         },
     }
 }
 
 fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16, endian: &str) -> Result<Vec<u8>, String> {
     let not = || format!("not UTF-16 ({endian} endian) after its byte order mark");
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err(not());
     }
     let units: Vec<u16> = bytes.chunks_exact(2).map(|c| unit([c[0], c[1]])).collect();

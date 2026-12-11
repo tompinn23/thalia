@@ -14,7 +14,8 @@ use crate::media::fixtures::library_fixture;
 use crate::testing::{self, TestApp};
 use crate::web::api::items::openapi_check::assert_schema;
 
-pub(crate) const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../test/fixtures/media");
+pub(crate) const FIXTURES: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../../test/fixtures/media");
 
 /// Runs the system ffmpeg to make a test file.
 pub(crate) fn ffmpeg_ok(args: &[&str]) {
@@ -96,7 +97,10 @@ pub(crate) async fn first_file(state: &AppState) -> MediaFile {
         .fetch_one(state.db())
         .await
         .unwrap();
-    crate::media::load_file(state.db(), id).await.unwrap().unwrap()
+    crate::media::load_file(state.db(), id)
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 /// The size from a JPEG's start-of-frame marker.
@@ -237,7 +241,9 @@ async fn an_admin_queueing_a_library_makes_its_thumbnails_and_forgets_failures()
     small_sheets(&t.state);
     let (library, file) = movie_with_sample(&t, false).await;
     // A failure left from before: retried by the admin's request.
-    failure::record(t.state.db(), &file, "ffmpeg said no").await.unwrap();
+    failure::record(t.state.db(), &file, "ffmpeg said no")
+        .await
+        .unwrap();
     assert_eq!(failure::current(t.state.db(), None).await.unwrap().len(), 1);
     let mut rx = t.state.events.subscribe();
 
@@ -247,12 +253,17 @@ async fn an_admin_queueing_a_library_makes_its_thumbnails_and_forgets_failures()
     // Queued twice: counted once.
     let done = outcome(&mut rx).await;
     assert_eq!(done["outcome"], "made", "{done}");
-    assert!(failure::current(t.state.db(), None).await.unwrap().is_empty());
+    assert!(
+        failure::current(t.state.db(), None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert!(ready(&t.state, &file));
-    assert_eq!(enqueue_library(&t.state, library.id).await.unwrap(), 0);
     let status = t.state.services.trickplay.status(&t.state).await.unwrap();
     assert_eq!(status.completed, 1);
     assert_eq!((status.batch_done, status.batch_total), (1, 1));
+    assert_eq!(enqueue_library(&t.state, library.id).await.unwrap(), 0);
 }
 
 #[tokio::test]
@@ -289,7 +300,12 @@ async fn a_file_ffmpeg_fails_on_is_remembered_until_it_changes() {
         .execute(t.state.db())
         .await
         .unwrap();
-    assert!(failure::current(t.state.db(), None).await.unwrap().is_empty());
+    assert!(
+        failure::current(t.state.db(), None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(queue_due(&t.state).await.unwrap(), 1);
     let _ = outcome(&mut rx).await;
 }
@@ -302,7 +318,11 @@ async fn clearing_drops_the_files_waiting_and_not_the_ones_being_made() {
     let (_, _root) = scanned(
         &t,
         "movies",
-        &["A (2001)/A (2001).mkv", "B (2002)/B (2002).mkv", "C (2003)/C (2003).mkv"],
+        &[
+            "A (2001)/A (2001).mkv",
+            "B (2002)/B (2002).mkv",
+            "C (2003)/C (2003).mkv",
+        ],
         |_, target| {
             std::fs::copy(format!("{FIXTURES}/sample.mkv"), target).unwrap();
         },
@@ -316,21 +336,34 @@ async fn clearing_drops_the_files_waiting_and_not_the_ones_being_made() {
     let mut rx = t.state.events.subscribe();
     assert_eq!(t.state.services.trickplay.queue(&t.state, &ids), 3);
     let status = t.state.services.trickplay.status(&t.state).await.unwrap();
-    assert_eq!((status.workers, status.queued, status.running.len()), (1, 2, 1));
+    assert_eq!(
+        (status.workers, status.queued, status.running.len()),
+        (1, 2, 1)
+    );
     assert_eq!(status.next.len(), 2);
     assert_eq!(status.batch_total, 3);
     assert_eq!(t.state.services.trickplay.clear(), 2);
     // Whatever was being made finishes; the rest never starts.
     let _ = outcome(&mut rx).await;
     let status = t.state.services.trickplay.status(&t.state).await.unwrap();
-    assert_eq!((status.queued, status.running.len(), status.completed), (0, 0, 1));
+    assert_eq!(
+        (status.queued, status.running.len(), status.completed),
+        (0, 0, 1)
+    );
 }
 
 #[tokio::test]
 async fn a_file_without_thumbnails_is_a_404() {
     let t = testing::app().await;
     let admin = testing::user(&t.state, "admin", "admin").await;
-    let res = testing::request(&t.state, Method::GET, "/api/v1/files/999/trickplay", Some(&admin), None).await;
+    let res = testing::request(
+        &t.state,
+        Method::GET,
+        "/api/v1/files/999/trickplay",
+        Some(&admin),
+        None,
+    )
+    .await;
     assert_eq!(res.status, StatusCode::NOT_FOUND);
     assert_schema(&res.json(), "Error");
 
@@ -352,7 +385,14 @@ async fn a_file_without_thumbnails_is_a_404() {
 #[tokio::test]
 async fn trickplay_needs_the_playback_scope() {
     let t = testing::app().await;
-    let res = testing::request(&t.state, Method::GET, "/api/v1/files/1/trickplay", None, None).await;
+    let res = testing::request(
+        &t.state,
+        Method::GET,
+        "/api/v1/files/1/trickplay",
+        None,
+        None,
+    )
+    .await;
     assert_eq!(res.status, StatusCode::UNAUTHORIZED);
 }
 
@@ -367,7 +407,14 @@ fn layout_arithmetic() {
         thumbnail_count: 101,
     };
     assert_eq!(layout.sheets(), 2);
-    assert_eq!(Layout { thumbnail_count: 100, ..layout }.sheets(), 1);
+    assert_eq!(
+        Layout {
+            thumbnail_count: 100,
+            ..layout
+        }
+        .sheets(),
+        1
+    );
     let params = sheets::Params {
         width: 320,
         interval_ms: 10_000,

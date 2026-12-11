@@ -179,7 +179,9 @@ async fn pending(db: &Pool, files: &[&MediaFile], version: i64) -> sqlx::Result<
         .iter()
         .filter(|file| match analysed.get(&file.id) {
             None => true,
-            Some(a) => !(a.size_bytes == file.size_bytes && a.mtime == file.mtime && a.version >= version),
+            Some(a) => {
+                !(a.size_bytes == file.size_bytes && a.mtime == file.mtime && a.version >= version)
+            }
         })
         .map(|f| f.id)
         .collect())
@@ -217,9 +219,7 @@ async fn from_fingerprints(
     }
     let due: Vec<Vec<&Episode>> = seasons
         .into_iter()
-        .filter(|season| {
-            season.len() >= 2 && season.iter().any(|e| pending.contains(&e.file.id))
-        })
+        .filter(|season| season.len() >= 2 && season.iter().any(|e| pending.contains(&e.file.id)))
         .collect();
 
     let (mut compared, mut found) = (0, 0);
@@ -358,7 +358,13 @@ pub fn consensus(
     plausible(region, start, stop, duration, confidence)
 }
 
-fn plausible(region: Region, start: i64, stop: i64, duration: i64, confidence: f64) -> Option<Found> {
+fn plausible(
+    region: Region,
+    start: i64,
+    stop: i64,
+    duration: i64,
+    confidence: f64,
+) -> Option<Found> {
     match region {
         Region::Intro => ((MIN_MS..=MAX_INTRO_MS).contains(&(stop - start))
             && start <= MAX_INTRO_START_MS)
@@ -454,7 +460,10 @@ async fn episode_files(db: &Pool, library_id: i64) -> sqlx::Result<Vec<Episode>>
         .into_iter()
         .map(|r| {
             let season = r.season_title.unwrap_or_else(|| {
-                format!("Season {}", r.season_number.map(|n| n.to_string()).unwrap_or_default())
+                format!(
+                    "Season {}",
+                    r.season_number.map(|n| n.to_string()).unwrap_or_default()
+                )
             });
             Episode {
                 season_id: r.season_id,

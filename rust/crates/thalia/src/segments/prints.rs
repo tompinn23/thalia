@@ -78,7 +78,11 @@ async fn chromaprint(state: &AppState) -> Result<bool, String> {
 
 /// The region's fingerprint, made once and then kept. `Ok(None)` for a file too short to have
 /// one, or without audio.
-pub async fn of(state: &AppState, file: &MediaFile, region: Region) -> Result<Option<Print>, String> {
+pub async fn of(
+    state: &AppState,
+    file: &MediaFile,
+    region: Region,
+) -> Result<Option<Print>, String> {
     let duration = file.duration_ms.unwrap_or(0);
     let has_audio = file
         .streams
@@ -141,8 +145,18 @@ async fn extract(
     args.push(seconds(start_ms));
     args.extend(["-t".into(), seconds(length_ms), "-i".into(), source.into()]);
     args.extend(
-        ["-map", "0:a:0", "-ac", "1", "-ar", "11025", "-progress", "pipe:1", "-nostats"]
-            .map(String::from),
+        [
+            "-map",
+            "0:a:0",
+            "-ac",
+            "1",
+            "-ar",
+            "11025",
+            "-progress",
+            "pipe:1",
+            "-nostats",
+        ]
+        .map(String::from),
     );
     args.extend(["-f", "chromaprint", "-fp_format", "raw"].map(String::from));
     args.push(partial.to_string_lossy().into_owned());
@@ -182,7 +196,7 @@ mod tests {
     #[test]
     fn windows() {
         // 150 s: a quarter is 37.5 s, half 75 s
-        assert_eq!(window(150_000, Region::Intro), (0, 75_000.min(300_000).max(37_500)));
+        assert_eq!(window(150_000, Region::Intro), (0, 75_000));
         assert_eq!(window(150_000, Region::Credits), (75_000, 75_000));
         // an hour: the first 10 minutes, the last 10
         assert_eq!(window(3_600_000, Region::Intro), (0, 600_000));

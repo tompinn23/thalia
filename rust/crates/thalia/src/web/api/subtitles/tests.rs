@@ -20,13 +20,22 @@ struct Setup {
 async fn setup() -> Setup {
     let t = testing::app().await;
     let admin = testing::user(&t.state, "admin", "admin").await;
-    let (_, root) = scanned(&t, "movies", &["Alien (1979)/Alien (1979).mkv"], |_, target| {
-        std::fs::copy(format!("{FIXTURES}/sample.mkv"), target).unwrap();
-    })
+    let (_, root) = scanned(
+        &t,
+        "movies",
+        &["Alien (1979)/Alien (1979).mkv"],
+        |_, target| {
+            std::fs::copy(format!("{FIXTURES}/sample.mkv"), target).unwrap();
+        },
+    )
     .await;
     // "Café 5 €" in Windows-1252: é is 0xE9, € is 0x80.
     let srt = root.join("Alien (1979)/Alien (1979).fr.srt");
-    std::fs::write(&srt, b"1\r\n00:00:00,500 --> 00:00:01,500\r\nCaf\xE9 5 \x80\r\n").unwrap();
+    std::fs::write(
+        &srt,
+        b"1\r\n00:00:00,500 --> 00:00:01,500\r\nCaf\xE9 5 \x80\r\n",
+    )
+    .unwrap();
     let file = first_file(&t.state).await;
     sqlx::query(
         "INSERT INTO subtitle_files (file_id, path, size_bytes, mtime, codec, language, \"default\", forced) \
@@ -56,20 +65,32 @@ fn text(res: &TestResponse) -> String {
 async fn an_embedded_subrip_track_as_subrip_and_webvtt() {
     let s = setup().await;
     // Stream 3 is the fixture's forced English SubRip track.
-    let srt = s.get(&format!("/api/v1/files/{}/subtitles/3.srt", s.file.id)).await;
+    let srt = s
+        .get(&format!("/api/v1/files/{}/subtitles/3.srt", s.file.id))
+        .await;
     assert_eq!(srt.status, StatusCode::OK);
     assert!(text(&srt).contains("Hello"));
-    assert_eq!(srt.headers["content-type"], "application/x-subrip; charset=utf-8");
+    assert_eq!(
+        srt.headers["content-type"],
+        "application/x-subrip; charset=utf-8"
+    );
     assert_eq!(srt.headers["cache-control"], "private, max-age=86400");
 
-    let vtt = text(&s.get(&format!("/api/v1/files/{}/subtitles/3.vtt", s.file.id)).await);
+    let vtt = text(
+        &s.get(&format!("/api/v1/files/{}/subtitles/3.vtt", s.file.id))
+            .await,
+    );
     assert!(vtt.starts_with("WEBVTT"), "{vtt}");
     assert!(vtt.contains("World"));
 
-    let res = s.get(&format!("/api/v1/files/{}/subtitles/9.srt", s.file.id)).await;
+    let res = s
+        .get(&format!("/api/v1/files/{}/subtitles/9.srt", s.file.id))
+        .await;
     assert_eq!(res.status, StatusCode::NOT_FOUND);
     assert_schema(&res.json(), "Error");
-    let res = s.get(&format!("/api/v1/files/{}/subtitles/3.txt", s.file.id)).await;
+    let res = s
+        .get(&format!("/api/v1/files/{}/subtitles/3.txt", s.file.id))
+        .await;
     assert_eq!(res.status, StatusCode::NOT_FOUND);
     assert_schema(&res.json(), "Error");
 }
@@ -78,11 +99,16 @@ async fn an_embedded_subrip_track_as_subrip_and_webvtt() {
 async fn a_subtitle_file_beside_the_media_decoded_to_utf8() {
     let s = setup().await;
     // Numbered after the file's own four streams.
-    let srt = s.get(&format!("/api/v1/files/{}/subtitles/4.srt", s.file.id)).await;
+    let srt = s
+        .get(&format!("/api/v1/files/{}/subtitles/4.srt", s.file.id))
+        .await;
     assert_eq!(srt.status, StatusCode::OK);
     assert!(text(&srt).contains("Café 5 €"), "{}", text(&srt));
 
-    let vtt = text(&s.get(&format!("/api/v1/files/{}/subtitles/4.vtt", s.file.id)).await);
+    let vtt = text(
+        &s.get(&format!("/api/v1/files/{}/subtitles/4.vtt", s.file.id))
+            .await,
+    );
     assert!(vtt.starts_with("WEBVTT"));
     assert!(vtt.contains("Café 5 €"));
 }
@@ -94,7 +120,9 @@ async fn pictures_can_only_be_burned_in() {
         .execute(s.t.state.db())
         .await
         .unwrap();
-    let res = s.get(&format!("/api/v1/files/{}/subtitles/3.srt", s.file.id)).await;
+    let res = s
+        .get(&format!("/api/v1/files/{}/subtitles/3.srt", s.file.id))
+        .await;
     assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         res.json()["title"],
@@ -115,12 +143,12 @@ async fn concurrent_requests_share_one_extraction() {
     .await
     .unwrap();
     let results = futures::future::join_all((0..4).map(|_| {
-        super::subtitle(
+        crate::subtitles::subtitle(
             &s.t.state,
             &source.file,
             &source.stream,
             source.sidecar.as_ref(),
-            super::Format::Vtt,
+            crate::subtitles::Format::Vtt,
         )
     }))
     .await;
@@ -134,28 +162,33 @@ async fn a_files_font_attachments() {
     let admin = testing::user(&t.state, "admin", "admin").await;
     let font = t.dir.path().join("Fake.ttf");
     std::fs::write(&font, b"not really a font").unwrap();
-    scanned(&t, "movies", &["Clip (2020)/Clip (2020).mkv"], |_, target| {
-        ffmpeg_ok(&[
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=black:s=64x36:r=1:d=2",
-            "-map",
-            "0:v",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-attach",
-            font.to_str().unwrap(),
-            "-metadata:s:t",
-            "mimetype=application/x-truetype-font",
-            target.to_str().unwrap(),
-        ]);
-    })
+    scanned(
+        &t,
+        "movies",
+        &["Clip (2020)/Clip (2020).mkv"],
+        |_, target| {
+            ffmpeg_ok(&[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x36:r=1:d=2",
+                "-map",
+                "0:v",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-attach",
+                font.to_str().unwrap(),
+                "-metadata:s:t",
+                "mimetype=application/x-truetype-font",
+                target.to_str().unwrap(),
+            ]);
+        },
+    )
     .await;
     let file = first_file(&t.state).await;
-    let fonts = super::fonts(&file);
+    let fonts = crate::subtitles::fonts(&file);
     assert_eq!(fonts.len(), 1, "{:?}", file.streams);
     let (&index, content_type) = fonts.iter().next().unwrap();
     assert_eq!(*content_type, "font/ttf");

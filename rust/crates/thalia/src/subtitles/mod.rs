@@ -338,9 +338,7 @@ async fn dump_fonts(
             args.push(work.join(index.to_string()).to_string_lossy().into_owned());
         }
         // Nothing to write: the attachments are dumped while the input is opened.
-        args.extend(
-            ["-i", &file.path, "-t", "0", "-f", "null", "-"].map(String::from),
-        );
+        args.extend(["-i", &file.path, "-t", "0", "-f", "null", "-"].map(String::from));
         ffmpeg(
             state,
             args,
@@ -499,13 +497,7 @@ async fn in_job(
     tokio::fs::create_dir_all(dir)
         .await
         .map_err(|e| Error::Failed(format!("{}: {e}", dir.display())))?;
-    Jobs::run(
-        state,
-        dir.to_string_lossy().into_owned(),
-        job,
-        WAIT_TIMEOUT,
-    )
-    .await?;
+    Jobs::run(state, dir.to_string_lossy().into_owned(), job, WAIT_TIMEOUT).await?;
     if wanted.exists() {
         Ok(wanted.to_path_buf())
     } else {

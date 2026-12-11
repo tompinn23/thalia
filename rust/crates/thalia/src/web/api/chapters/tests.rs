@@ -28,27 +28,32 @@ END=70000
 async fn clip(t: &testing::TestApp) -> crate::media::MediaFile {
     let metadata = t.dir.path().join("chapters.txt");
     std::fs::write(&metadata, METADATA).unwrap();
-    scanned(t, "movies", &["Clip (2020)/Clip (2020).mkv"], |_, target| {
-        ffmpeg_ok(&[
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=320x180:rate=24:duration=6",
-            "-i",
-            metadata.to_str().unwrap(),
-            "-map",
-            "0:v",
-            "-map_chapters",
-            "1",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
-            target.to_str().unwrap(),
-        ]);
-    })
+    scanned(
+        t,
+        "movies",
+        &["Clip (2020)/Clip (2020).mkv"],
+        |_, target| {
+            ffmpeg_ok(&[
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=24:duration=6",
+                "-i",
+                metadata.to_str().unwrap(),
+                "-map",
+                "0:v",
+                "-map_chapters",
+                "1",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                target.to_str().unwrap(),
+            ]);
+        },
+    )
     .await;
     first_file(&t.state).await
 }
@@ -98,7 +103,14 @@ async fn a_files_chapters_in_order_with_pictures_once_made() {
     let res = testing::request(&t.state, Method::GET, &missing, None, None).await;
     assert_eq!(res.status, StatusCode::NOT_FOUND);
 
-    let res = testing::request(&t.state, Method::GET, "/api/v1/files/0/chapters", Some(&admin), None).await;
+    let res = testing::request(
+        &t.state,
+        Method::GET,
+        "/api/v1/files/0/chapters",
+        Some(&admin),
+        None,
+    )
+    .await;
     assert_eq!(res.status, StatusCode::NOT_FOUND);
     assert_schema(&res.json(), "Error");
 }

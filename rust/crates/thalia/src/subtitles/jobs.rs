@@ -16,10 +16,12 @@ use tokio::sync::oneshot;
 use super::Error;
 use crate::state::AppState;
 
+type Waiting = Vec<oneshot::Sender<Result<(), Error>>>;
+
 /// Handle kept in `AppState::services`.
 pub struct Jobs {
     /// key => the callers waiting for the job running for it.
-    running: Mutex<HashMap<String, Vec<oneshot::Sender<Result<(), Error>>>>>,
+    running: Mutex<HashMap<String, Waiting>>,
 }
 
 impl Jobs {

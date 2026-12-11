@@ -16,7 +16,10 @@ fn formats_and_codecs() {
     assert_eq!(format_of_codec("webvtt"), Some(Format::Vtt));
     assert_eq!(format_of_codec("mov_text"), None);
     assert_eq!(content_type(Format::Vtt), "text/vtt; charset=utf-8");
-    assert_eq!(content_type(Format::Srt), "application/x-subrip; charset=utf-8");
+    assert_eq!(
+        content_type(Format::Srt),
+        "application/x-subrip; charset=utf-8"
+    );
     assert!(text_subtitle(Some("mov_text")));
     assert!(!text_subtitle(Some("hdmv_pgs_subtitle")));
     assert!(!text_subtitle(None));
@@ -40,27 +43,32 @@ async fn an_ass_track_is_measured_and_burned_from_its_ass_form() {
          Dialogue: 0,0:00:00.20,0:00:01.50,Default,,0,0,0,,{\\move(1,2,3,4)}Sign\n",
     )
     .unwrap();
-    scanned(&t, "movies", &["Clip (2020)/Clip (2020).mkv"], |_, target| {
-        ffmpeg_ok(&[
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=black:s=64x36:r=1:d=2",
-            "-i",
-            ass.to_str().unwrap(),
-            "-map",
-            "0:v",
-            "-map",
-            "1:s",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-c:s",
-            "ass",
-            target.to_str().unwrap(),
-        ]);
-    })
+    scanned(
+        &t,
+        "movies",
+        &["Clip (2020)/Clip (2020).mkv"],
+        |_, target| {
+            ffmpeg_ok(&[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x36:r=1:d=2",
+                "-i",
+                ass.to_str().unwrap(),
+                "-map",
+                "0:v",
+                "-map",
+                "1:s",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-c:s",
+                "ass",
+                target.to_str().unwrap(),
+            ]);
+        },
+    )
     .await;
     let file = first_file(&t.state).await;
     let stream = file
@@ -81,7 +89,10 @@ async fn an_ass_track_is_measured_and_burned_from_its_ass_form() {
     // Another text codec is plain without reading anything; pictures can't be measured.
     let mut srt = stream.clone();
     srt.codec = Some("subrip".into());
-    assert_eq!(complexity(&t.state, &file, &srt, None).await, Ok(Complexity::Plain));
+    assert_eq!(
+        complexity(&t.state, &file, &srt, None).await,
+        Ok(Complexity::Plain)
+    );
     srt.codec = Some("dvd_subtitle".into());
     assert_eq!(
         complexity(&t.state, &file, &srt, None).await,

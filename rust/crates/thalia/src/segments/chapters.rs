@@ -172,8 +172,7 @@ fn credits_confidence(title: &str) -> f64 {
 
 /// "Opening Credits!" -> "opening credits"
 fn normalise(title: Option<&str>) -> String {
-    static NON_WORD: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}]+").unwrap());
+    static NON_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}]+").unwrap());
     match title {
         None => String::new(),
         Some(title) => NON_WORD
@@ -204,7 +203,10 @@ mod tests {
             chapter(1_300_000, 1_400_000, "End Credits"),
         ];
         let found = classify(&chapters, true, Some(1_400_000));
-        let kinds: Vec<_> = found.iter().map(|f| (f.kind, f.start_ms, f.confidence)).collect();
+        let kinds: Vec<_> = found
+            .iter()
+            .map(|f| (f.kind, f.start_ms, f.confidence))
+            .collect();
         assert_eq!(
             kinds,
             vec![

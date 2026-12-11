@@ -313,7 +313,10 @@ async fn make(state: &AppState, file_id: i64) -> Outcome {
         Err(MakeError::Failed(message)) => {
             tracing::warn!("Trickplay for {} failed: {message}", file.path);
             if let Err(e) = failure::record(state.db(), &file, &message).await {
-                tracing::error!("Recording the trickplay failure of {} failed: {e}", file.path);
+                tracing::error!(
+                    "Recording the trickplay failure of {} failed: {e}",
+                    file.path
+                );
             }
             Outcome::Failed(message)
         }
@@ -473,11 +476,7 @@ impl LabelRow {
                 subtitle: None,
             },
             Some("episode") => {
-                let number = format!(
-                    "S{}E{}",
-                    pad(self.season_number),
-                    pad(self.episode_number)
-                );
+                let number = format!("S{}E{}", pad(self.season_number), pad(self.episode_number));
                 Label {
                     subtitle: Some(match &self.title {
                         Some(t) => format!("{number} · {t}"),
