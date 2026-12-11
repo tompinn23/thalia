@@ -282,7 +282,7 @@ fn finish(state: &AppState, file_id: i64, outcome: Outcome) {
 
 /// Runs in the worker's task.
 async fn make(state: &AppState, file_id: i64) -> Outcome {
-    let file = match crate::media::load_file(state.db(), file_id).await {
+    let file = match state.media.load_file(file_id).await {
         Ok(Some(file)) => file,
         Ok(None) => return Outcome::Unavailable,
         Err(e) => return Outcome::Failed(e.to_string()),
@@ -384,7 +384,7 @@ pub async fn queue_due(state: &AppState) -> anyhow::Result<usize> {
 /// What the nightly window did since the last check: queue files as it opens, drop the waiting
 /// ones as it closes.
 async fn check_window(state: &AppState) {
-    let opened = crate::nightly_window::opened_at_now(state);
+    let opened = crate::nightly_window::opened_at_now(&state.settings);
     let queue = &state.services.trickplay;
     {
         let mut inner = queue.inner.lock().unwrap();

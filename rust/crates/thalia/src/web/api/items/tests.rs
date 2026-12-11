@@ -451,7 +451,7 @@ async fn now_playing_lists_who_is_playing() {
         .fetch_one(t.state.db())
         .await
         .unwrap();
-    t.state.services.now_playing.started(
+    t.state.now_playing.started(
         admin.id,
         serenity,
         Some("iPhone".into()),

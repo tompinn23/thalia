@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::error::{ApiResult, OrNotFound};
 use crate::media::{
-    self, Item, ItemDetail, ItemPage, ListOptions, MediaFile, MediaStream, Person, Rating, Sort,
+    Item, ItemDetail, ItemPage, ListOptions, Media, MediaFile, MediaStream, Person, Rating, Sort,
     WatchFilter, WatchState,
 };
 use crate::state::AppState;
@@ -38,7 +38,7 @@ pub fn routes() -> Router<AppState> {
 }
 
 async fn index(
-    State(state): State<AppState>,
+    State(media): State<Media>,
     auth: Auth,
     Path(library_id): Path<String>,
     Query(query): Query<ListQuery>,
@@ -46,26 +46,24 @@ async fn index(
     auth.require("library:read")?;
     let opts = query.options()?;
     let id = params::id(&library_id)?;
-    let library = media::load_library(state.db(), id).await?.or_not_found()?;
-    let page = media::list_library_items(&state, &auth, library.id, &opts).await?;
+    let library = media.load_library(id).await?.or_not_found()?;
+    let page = media.list_library_items(&auth, library.id, &opts).await?;
     Ok(Json(page_json(&page)))
 }
 
 async fn show(
-    State(state): State<AppState>,
+    State(media): State<Media>,
     auth: Auth,
     Path(item_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     auth.require("library:read")?;
     let id = params::id(&item_id)?;
-    let detail = media::get_item_detail(&state, &auth, id)
-        .await?
-        .or_not_found()?;
+    let detail = media.get_item_detail(&auth, id).await?.or_not_found()?;
     Ok(Json(detail_json(&detail)))
 }
 
 async fn children(
-    State(state): State<AppState>,
+    State(media): State<Media>,
     auth: Auth,
     Path(item_id): Path<String>,
     Query(page): Query<PageQuery>,
@@ -74,12 +72,12 @@ async fn children(
     let id = params::id(&item_id)?;
     let page = page.page()?;
     Ok(Json(page_json(
-        &media::list_children(&state, &auth, id, page).await?,
+        &media.list_children(&auth, id, page).await?,
     )))
 }
 
 async fn episodes(
-    State(state): State<AppState>,
+    State(media): State<Media>,
     auth: Auth,
     Path(item_id): Path<String>,
     Query(page): Query<PageQuery>,
@@ -88,32 +86,30 @@ async fn episodes(
     let id = params::id(&item_id)?;
     let page = page.page()?;
     Ok(Json(page_json(
-        &media::list_episodes(&state, &auth, id, page).await?,
+        &media.list_episodes(&auth, id, page).await?,
     )))
 }
 
 async fn files(
-    State(state): State<AppState>,
+    State(media): State<Media>,
     auth: Auth,
     Path(item_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     auth.require("library:read")?;
     let id = params::id(&item_id)?;
-    let files = media::list_files(&state, &auth, id).await?;
+    let files = media.list_files(&auth, id).await?;
     Ok(Json(Value::Array(files.iter().map(file_json).collect())))
 }
 
 async fn search(
-    State(state): State<AppState>,
+    State(media): State<Media>,
     auth: Auth,
     Path(query): Path<String>,
     Query(page): Query<PageQuery>,
 ) -> ApiResult<Json<Value>> {
     auth.require("library:read")?;
     let page = page.page()?;
-    Ok(Json(page_json(
-        &media::search(&state, &auth, &query, page).await?,
-    )))
+    Ok(Json(page_json(&media.search(&auth, &query, page).await?)))
 }
 
 /// The query of `listLibraryItems`.

@@ -1,4 +1,4 @@
-//! Server settings, for admins ([`crate::server::settings`]):
+//! Server settings, for admins ([`crate::server::ServerSettings`]):
 //!
 //! * `GET /settings` (`listSettings`): every setting, in every group
 //! * `PUT /settings/{key}` (`setSetting`): `{"value": "..."}`, or null for the default. 404 for
@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::ApiResult;
-use crate::server::{self, Setting, settings};
+use crate::server::{ServerSettings, Setting};
 use crate::state::AppState;
 use crate::web::auth::Auth;
 use crate::web::extract::Json;
@@ -25,9 +25,12 @@ pub fn routes() -> Router<AppState> {
         .route("/settings/{key}", put(update))
 }
 
-async fn index(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Value>> {
+async fn index(
+    State(server_settings): State<ServerSettings>,
+    auth: Auth,
+) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
-    let settings = settings::list(&state, &GROUPS).await?;
+    let settings = server_settings.list(&GROUPS).await?;
     Ok(Json(settings.iter().map(setting_json).collect()))
 }
 
@@ -39,13 +42,15 @@ struct NewValue {
 }
 
 async fn update(
-    State(state): State<AppState>,
+    State(server_settings): State<ServerSettings>,
     auth: Auth,
     Path(key): Path<String>,
     Json(body): Json<NewValue>,
 ) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
-    let setting = server::save_setting(&state, &auth, &key, body.value.as_deref()).await?;
+    let setting = server_settings
+        .save_setting(&auth, &key, body.value.as_deref())
+        .await?;
     Ok(Json(setting_json(&setting)))
 }
 

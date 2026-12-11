@@ -272,7 +272,7 @@ fn run_next(state: &AppState) {
 }
 
 async fn check_window(state: &AppState) {
-    let opened = crate::nightly_window::opened_at_now(state);
+    let opened = crate::nightly_window::opened_at_now(&state.settings);
     let queue = &state.services.segments;
     match opened {
         None => {

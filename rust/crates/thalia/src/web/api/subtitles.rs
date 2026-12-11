@@ -22,7 +22,6 @@ use regex::Regex;
 
 use super::trickplay::send_file;
 use crate::error::{ApiError, ApiResult, OrNotFound};
-use crate::media;
 use crate::state::AppState;
 use crate::subtitles::{self, Error};
 use crate::web::auth::Auth;
@@ -54,7 +53,7 @@ async fn show(
     let captures = NAME.captures(&name).or_not_found()?;
     let index: i64 = captures[1].parse().map_err(|_| ApiError::not_found())?;
     let format = subtitles::format_of_extension(&captures[2]).or_not_found()?;
-    let source = media::subtitle_source(&state, id, index).await?;
+    let source = state.media.subtitle_source(id, index).await?;
     let path = subtitles::subtitle(
         &state,
         &source.file,
@@ -86,7 +85,7 @@ async fn font(
         Ok(n) if n >= 0 => n,
         _ => return Err(ApiError::not_found()),
     };
-    let file = media::get_file(&state, id).await?.or_not_found()?;
+    let file = state.media.get_file(id).await?.or_not_found()?;
     let path = subtitles::font(&state, &file, index)
         .await
         .map_err(failure)?;

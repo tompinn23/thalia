@@ -12,7 +12,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::error::ApiResult;
-use crate::media;
+use crate::media::Media;
+use crate::now_playing::NowPlaying;
 use crate::state::AppState;
 use crate::validation::FieldErrors;
 use crate::web::api::items::item_json;
@@ -34,7 +35,8 @@ struct ProgressReport {
 }
 
 async fn progress(
-    State(state): State<AppState>,
+    State(media): State<Media>,
+    State(now_playing): State<NowPlaying>,
     auth: Auth,
     Path(item_id): Path<String>,
     Json(report): Json<ProgressReport>,
@@ -44,34 +46,35 @@ async fn progress(
         return Err(FieldErrors::one("positionMs", "must be 0 or more").into());
     }
     let id = params::id(&item_id)?;
-    let item = media::report_progress(&state, &auth, id, report.position_ms).await?;
+    let item = media.report_progress(&auth, id, report.position_ms).await?;
+    now_playing.progress(auth.user_id(), id, report.position_ms);
     Ok(Json(item_json(&item)))
 }
 
 async fn played(
-    State(state): State<AppState>,
+    State(media): State<Media>,
     auth: Auth,
     Path(item_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    set_watched(state, auth, item_id, true).await
+    set_watched(media, auth, item_id, true).await
 }
 
 async fn unplayed(
-    State(state): State<AppState>,
+    State(media): State<Media>,
     auth: Auth,
     Path(item_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    set_watched(state, auth, item_id, false).await
+    set_watched(media, auth, item_id, false).await
 }
 
 async fn set_watched(
-    state: AppState,
+    media: Media,
     auth: Auth,
     item_id: String,
     watched: bool,
 ) -> ApiResult<Json<Value>> {
     auth.require("playback")?;
     let id = params::id(&item_id)?;
-    let item = media::set_watched(&state, &auth, id, watched).await?;
+    let item = media.set_watched(&auth, id, watched).await?;
     Ok(Json(item_json(&item)))
 }

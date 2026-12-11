@@ -726,7 +726,6 @@ pub fn hardware_report(state: &AppState) -> Option<HardwareReport> {
         .collect();
     filters.sort();
     let methods: Vec<String> = state
-        .services
         .now_playing
         .active()
         .into_iter()

@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
-use crate::media::{self, ItemType};
+use crate::media::ItemType;
 use crate::scanner::item_sync::{self, Counts};
 use crate::scanner::names::{self, Name};
 use crate::scanner::naming_template::{self, NamingTemplate};
@@ -109,7 +109,9 @@ enum Planned {
 /// [`item_sync`]). Logs a summary and returns what changed.
 pub async fn organize(state: &AppState, library_id: i64) -> anyhow::Result<Counts> {
     let started = Instant::now();
-    let library = media::load_library(state.db(), library_id)
+    let library = state
+        .media
+        .load_library(library_id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("library {library_id} not found"))?;
 

@@ -21,7 +21,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ApiError, ApiResult, OrNotFound};
-use crate::media::{self, MediaFile};
+use crate::media::MediaFile;
 use crate::media_tokens::Grant;
 use crate::state::AppState;
 use crate::trickplay::{self, LayoutError};
@@ -107,7 +107,7 @@ async fn sheet(
 
 async fn file(state: &AppState, param: &str) -> ApiResult<MediaFile> {
     let id = params::id(param)?;
-    media::get_file(state, id).await?.or_not_found()
+    state.media.get_file(id).await?.or_not_found()
 }
 
 /// A cached file as the response, for a day: `send_file` with `private, max-age=86400`.

@@ -10,8 +10,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::ApiResult;
+use crate::media::Media;
 use crate::media_tokens::MediaTokens;
-use crate::preferences::{self, Playback, PlaybackChanges};
+use crate::preferences::{Playback, PlaybackChanges, Preferences};
 use crate::scope::role_scopes;
 use crate::state::AppState;
 use crate::users::{self, Users};
@@ -71,10 +72,11 @@ fn preferences_json(p: &Playback) -> Json<Value> {
     }))
 }
 
-async fn preferences(State(state): State<AppState>, Auth(scope): Auth) -> ApiResult<Json<Value>> {
-    Ok(preferences_json(
-        &preferences::get_playback(&state, &scope).await?,
-    ))
+async fn preferences(
+    State(preferences): State<Preferences>,
+    Auth(scope): Auth,
+) -> ApiResult<Json<Value>> {
+    Ok(preferences_json(&preferences.get_playback(&scope).await?))
 }
 
 /// The API's `PlaybackPreferences`. The whole of them is saved: what's left out (or null) goes
@@ -88,7 +90,7 @@ struct SavePreferences {
 }
 
 async fn save_preferences(
-    State(state): State<AppState>,
+    State(preferences): State<Preferences>,
     Auth(scope): Auth,
     extract::Json(req): extract::Json<SavePreferences>,
 ) -> ApiResult<Json<Value>> {
@@ -97,31 +99,31 @@ async fn save_preferences(
         subtitle_languages: Some(req.subtitle_languages.unwrap_or_default()),
         subtitle_mode: Some(req.subtitle_mode.unwrap_or_else(|| "off".into())),
     };
-    let saved = preferences::save_playback(&state, &scope, changes).await?;
+    let saved = preferences.save_playback(&scope, changes).await?;
     Ok(preferences_json(&saved))
 }
 
 // ---- continue watching and history (library:read) ----
 
 async fn continue_watching(
-    State(state): State<AppState>,
+    State(media): State<Media>,
     Auth(scope): Auth,
     Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<Value>> {
     scope.require("library:read")?;
     let page = q.page()?;
-    let page = crate::media::continue_watching(&state, &scope, page).await?;
+    let page = media.continue_watching(&scope, page).await?;
     Ok(Json(crate::web::api::items::page_json(&page)))
 }
 
 async fn history(
-    State(state): State<AppState>,
+    State(media): State<Media>,
     Auth(scope): Auth,
     Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<Value>> {
     scope.require("library:read")?;
     let page = q.page()?;
-    let page = crate::media::watch_history(&state, &scope, page).await?;
+    let page = media.watch_history(&scope, page).await?;
     Ok(Json(crate::web::api::items::page_json(&page)))
 }
 

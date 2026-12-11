@@ -130,9 +130,7 @@ async fn one_read_at_startup_waits_for_a_restart() {
     assert_ne!(t.state.settings().trickplay_workers, Some(3));
 
     // What the server's start does.
-    crate::server::settings::apply_saved(&t.state)
-        .await
-        .unwrap();
+    t.state.server_settings.apply_saved().await.unwrap();
     assert_eq!(t.state.settings().trickplay_workers, Some(3));
     let after = setting(&t.state, &admin, "trickplay.max-concurrent").await;
     assert_eq!(after["pendingRestart"], false);

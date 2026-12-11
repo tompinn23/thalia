@@ -17,7 +17,7 @@ use crate::probe::{self, FailKind, ProbeError, ProbeResult};
 use crate::scanner::organize;
 use crate::scanner::sidecars::{self, Found};
 use crate::state::AppState;
-use crate::{keyframes, media, metadata};
+use crate::{keyframes, metadata};
 
 /// 2: chapters
 const PROBE_VERSION: i64 = 2;
@@ -68,7 +68,9 @@ impl Throttle {
 
 /// Runs the scan; the returned scan holds the final counters. An error fails the scan.
 pub async fn run(state: &AppState, mut scan: Scan) -> anyhow::Result<Scan> {
-    let library = media::load_library(state.db(), scan.library_id)
+    let library = state
+        .media
+        .load_library(scan.library_id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("library {} not found", scan.library_id))?;
     let roots: Vec<String> = library.roots.iter().map(|r| r.path.clone()).collect();

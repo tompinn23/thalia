@@ -17,6 +17,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::oauth::{DeviceRequest, OAuth, OAuthError, Params, RevokeRequest, TokenRequest, uri};
 use crate::scope::Scope;
+use crate::server::ServerInfo;
 use crate::state::AppState;
 use crate::web::{auth, no_store};
 
@@ -178,17 +179,16 @@ fn request_host(headers: &HeaderMap, uri: &Uri) -> Option<String> {
     Some(host.to_string())
 }
 
-// The state is for `server::endpoints`, which isn't a service yet.
 async fn device_authorization(
     State(oauth): State<OAuth>,
-    State(state): State<AppState>,
+    State(server_info): State<ServerInfo>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let req: DeviceRequest = request_form(&uri, &headers, &body);
     let host = request_host(&headers, &uri);
-    let endpoints = crate::server::endpoints(&state);
+    let endpoints = server_info.endpoints();
     match oauth.start_device(&req, host.as_deref(), &endpoints).await {
         Ok(device) => Json(device).into_response(),
         Err(e) => oauth_error(e),
