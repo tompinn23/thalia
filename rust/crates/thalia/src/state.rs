@@ -18,6 +18,8 @@ pub struct Inner {
     pub db: Pool,
     pub settings: SharedSettings,
     pub events: Events,
+    pub probe: crate::probe::Probe,
+    pub ffmpeg: crate::ffmpeg::Ffmpeg,
 
     // ---- media, libraries, lists, preferences, server ----
     pub media: crate::media::Media,
@@ -47,7 +49,6 @@ pub struct Inner {
 
 /// One handle per long-running part. Each module owns its type and its `new`.
 pub struct Services {
-    pub probe: crate::probe::ProbePool,
     pub scanner: crate::scanner::Scanner,
     pub metadata_refresher: crate::metadata::Refresher,
     pub trickplay: crate::trickplay::Queue,
@@ -69,7 +70,6 @@ impl AppState {
     /// Builds the state; nothing is started yet (see [`AppState::start`]).
     pub fn new(config: Config, db: Pool) -> Self {
         let services = Services {
-            probe: crate::probe::ProbePool::new(),
             scanner: crate::scanner::Scanner::new(),
             metadata_refresher: crate::metadata::Refresher::new(),
             trickplay: crate::trickplay::Queue::new(),
@@ -81,6 +81,8 @@ impl AppState {
         };
         let settings = SharedSettings::default();
         let events = Events::default();
+        let probe = crate::probe::Probe::new();
+        let ffmpeg = crate::ffmpeg::Ffmpeg::configured(config.ffmpeg_path.clone(), settings.clone());
 
         // ---- media, libraries, lists, preferences, server ----
         let media = crate::media::Media::new(db.clone());
@@ -122,6 +124,8 @@ impl AppState {
             db,
             settings,
             events,
+            probe,
+            ffmpeg,
             media,
             libraries,
             lists,

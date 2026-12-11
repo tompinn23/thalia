@@ -28,7 +28,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 
-use crate::state::AppState;
+use crate::config::SharedSettings;
 
 /// Lines ffmpeg's -progress writes, as opposed to its messages.
 static PROGRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z_0-9]+=").unwrap());
@@ -45,28 +45,42 @@ pub fn progress_line(line: &str) -> bool {
     PROGRESS.is_match(line)
 }
 
-/// How to start ffmpeg: its path and the `nice` level. [`Ffmpeg::from_state`] for the server's.
-#[derive(Clone, Debug)]
+/// The ffmpeg program: its path and the `nice` level it runs at.
+#[derive(Clone)]
 pub struct Ffmpeg {
     pub path: PathBuf,
-    /// 1 to 19 runs it under `nice -n`, on Unix; anything else at normal priority.
-    pub nice: u32,
+    nice: Nice,
+}
+
+#[derive(Clone)]
+enum Nice {
+    Fixed(u32),
+    /// The server's `ffmpeg_nice` setting, read at each start.
+    Setting(SharedSettings),
 }
 
 impl Ffmpeg {
+    /// `nice` 1 to 19 runs it under `nice -n`, on Unix; anything else at normal priority.
     pub fn new(path: impl Into<PathBuf>, nice: u32) -> Self {
         Ffmpeg {
             path: path.into(),
-            nice,
+            nice: Nice::Fixed(nice),
         }
     }
 
-    /// The configured ffmpeg at the current `ffmpeg_nice`.
-    pub fn from_state(state: &AppState) -> Self {
-        Ffmpeg::new(
-            state.config.ffmpeg_path.clone(),
-            state.settings().ffmpeg_nice,
-        )
+    /// The server's ffmpeg, at whatever `ffmpeg_nice` is set to when it starts.
+    pub fn configured(path: impl Into<PathBuf>, settings: SharedSettings) -> Self {
+        Ffmpeg {
+            path: path.into(),
+            nice: Nice::Setting(settings),
+        }
+    }
+
+    fn nice(&self) -> u32 {
+        match &self.nice {
+            Nice::Fixed(n) => *n,
+            Nice::Setting(s) => s.get().ffmpeg_nice,
+        }
     }
 
     /// ffmpeg's absolute path. The first time for a path it's checked to be the build its
@@ -114,11 +128,12 @@ impl Ffmpeg {
         S: AsRef<OsStr>,
     {
         let ffmpeg = self.executable()?;
-        let mut command = if cfg!(unix) && (1..=19).contains(&self.nice) {
-            let nice = resolve(Path::new("nice"))
+        let nice = self.nice();
+        let mut command = if cfg!(unix) && (1..=19).contains(&nice) {
+            let program = resolve(Path::new("nice"))
                 .ok_or_else(|| anyhow!("nice was not found on the PATH"))?;
-            let mut c = Command::new(nice);
-            c.arg("-n").arg(self.nice.to_string()).arg(&ffmpeg);
+            let mut c = Command::new(program);
+            c.arg("-n").arg(nice.to_string()).arg(&ffmpeg);
             c
         } else {
             Command::new(&ffmpeg)
@@ -201,32 +216,6 @@ impl Ffmpeg {
         }
         Ok(FfmpegProcess { child, lines: rx })
     }
-}
-
-/// Runs the server's ffmpeg (see [`Ffmpeg::run`]).
-pub async fn run<I, S, A>(
-    state: &AppState,
-    args: I,
-    timeout: Duration,
-    acc: A,
-    on_line: impl FnMut(&str, A) -> A,
-) -> anyhow::Result<A>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    Ffmpeg::from_state(state)
-        .run(args, timeout, acc, on_line)
-        .await
-}
-
-/// Starts the server's ffmpeg (see [`Ffmpeg::open`]).
-pub fn open<I, S>(state: &AppState, args: I) -> anyhow::Result<FfmpegProcess>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    Ffmpeg::from_state(state).open(args)
 }
 
 /// A running ffmpeg. Killed when dropped.

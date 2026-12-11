@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::ffmpeg::{Ffmpeg, seconds as secs};
+use crate::ffmpeg::seconds as secs;
 use crate::media::{Chapter, MediaFile, MediaStream, StreamType};
 use crate::state::AppState;
 
@@ -145,7 +145,7 @@ async fn make(state: &AppState, file: &MediaFile, dir: &Path) -> Result<(), Erro
 async fn pictures(state: &AppState, file: &MediaFile, work: &Path) -> Result<(), Error> {
     let video = video(file).expect("checked by possible()");
     let width = width(state);
-    let ffmpeg = Ffmpeg::from_state(state);
+    let ffmpeg = state.ffmpeg.clone();
     for (index, chapter) in chapters(file) {
         let at = picture_at(&chapter);
         if !file.duration_ms.is_some_and(|d| at < d) {

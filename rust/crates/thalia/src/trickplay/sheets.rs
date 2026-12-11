@@ -18,7 +18,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::ffmpeg::Ffmpeg;
 use crate::image_resizer;
 use crate::media::{MediaFile, MediaStream, StreamType};
 use crate::state::AppState;
@@ -264,7 +263,7 @@ async fn run(
     args.extend(["-start_number", "0", "-progress", "pipe:1", "-nostats"].map(String::from));
     args.push(work.join("t%d.jpg").to_string_lossy().into_owned());
 
-    Ffmpeg::from_state(state)
+    state.ffmpeg.clone()
         .run(args, TIMEOUT, (), |line, ()| {
             if let Some(frames) = line.strip_prefix("frame=") {
                 let digits: String = frames

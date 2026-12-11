@@ -13,7 +13,7 @@ use crate::media::{
     MediaFile, MediaStream, Playback, PlaybackRequest, SubtitlePolicy, SubtitleTrack,
 };
 use crate::media_tokens::Grant;
-use crate::probe::{self, FailKind, ProbeError};
+use crate::probe::{FailKind, ProbeError};
 use crate::scope::Scope;
 use crate::state::AppState;
 use crate::transcode::{self, BurnText};
@@ -269,7 +269,7 @@ async fn with_canvas(
         return Ok(files);
     }
     let (file_id, path) = (file.id, file.path.clone());
-    match probe::pgs_canvas(state, std::path::Path::new(&path), index as i32).await {
+    match state.probe.pgs_canvas(std::path::Path::new(&path), index as i32).await {
         Ok((width, height)) => {
             tracing::info!("Subtitle {index} of {path} is drawn on {width}x{height}");
             let (w, h) = (width as i64, height as i64);

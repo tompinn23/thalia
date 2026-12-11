@@ -25,7 +25,7 @@ pub async fn movie(state: &AppState, root: &Path, title: &str, source: &Path) ->
     std::fs::copy(source, &path).unwrap();
     let root_text = root.to_str().unwrap();
     let library = fixtures::library_fixture(state, "movies", root_text, &[&relative], 0).await;
-    let probe = crate::probe::probe(state, &path).await.unwrap();
+    let probe = state.probe.probe(&path).await.unwrap();
     let meta = std::fs::metadata(&path).unwrap();
     let mtime =
         chrono::DateTime::from_timestamp(std::os::unix::fs::MetadataExt::mtime(&meta), 0).unwrap();
@@ -103,7 +103,7 @@ pub async fn clip(state: &AppState, path: &Path) {
         "2",
         path.to_str().unwrap(),
     ];
-    crate::ffmpeg::run(state, args, Duration::from_secs(60), (), |_, a| a)
+    state.ffmpeg.run(args, Duration::from_secs(60), (), |_, a| a)
         .await
         .unwrap();
 }

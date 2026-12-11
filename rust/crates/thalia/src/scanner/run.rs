@@ -13,7 +13,7 @@ use sqlx::types::Json;
 use crate::db::Ts;
 use crate::db::models::Scan;
 use crate::libraries::broadcast_scan;
-use crate::probe::{self, FailKind, ProbeError, ProbeResult};
+use crate::probe::{FailKind, ProbeError, ProbeResult};
 use crate::scanner::organize;
 use crate::scanner::sidecars::{self, Found};
 use crate::state::AppState;
@@ -103,10 +103,10 @@ pub async fn run(state: &AppState, mut scan: Scan) -> anyhow::Result<Scan> {
         .collect();
     let mut batches = futures::stream::iter(jobs)
         .map(|(kind, file)| async move {
-            let result = probe::probe(state, Path::new(&file.path)).await;
+            let result = state.probe.probe(Path::new(&file.path)).await;
             (kind, file, result)
         })
-        .buffer_unordered(state.services.probe.size())
+        .buffer_unordered(state.probe.size())
         .chunks(PROBE_BATCH);
     while let Some(batch) = batches.next().await {
         upsert(state, library.id, &batch, now).await?;

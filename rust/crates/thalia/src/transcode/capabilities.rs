@@ -148,7 +148,7 @@ pub async fn get(state: &AppState) -> Arc<Caps> {
                 // One probe for every test's state: it takes seconds, and the answer is the same.
                 static SHARED: OnceCell<Arc<Caps>> = OnceCell::const_new();
                 let hardware = state.settings().transcode_hardware;
-                let ffmpeg = Ffmpeg::from_state(state);
+                let ffmpeg = state.ffmpeg.clone();
                 SHARED
                     .get_or_init(|| async { Arc::new(probe(&ffmpeg, hardware).await) })
                     .await
@@ -158,7 +158,7 @@ pub async fn get(state: &AppState) -> Arc<Caps> {
             {
                 Arc::new(
                     probe(
-                        &Ffmpeg::from_state(state),
+                        &state.ffmpeg.clone(),
                         state.settings().transcode_hardware,
                     )
                     .await,
@@ -732,7 +732,7 @@ pub fn hardware_report(state: &AppState) -> Option<HardwareReport> {
         .map(|e| e.decision.method)
         .collect();
     let count = |m: &str| methods.iter().filter(|x| *x == m).count();
-    let ffmpeg = Ffmpeg::from_state(state);
+    let ffmpeg = state.ffmpeg.clone();
     let notes = hardware_notes(
         hardware_enabled,
         &encoders,

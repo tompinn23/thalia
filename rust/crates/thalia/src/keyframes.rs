@@ -20,7 +20,7 @@ use sqlx::types::Json;
 use crate::db::Ts;
 use crate::db::models::{FileKeyframes, MediaFile};
 use crate::media;
-use crate::probe::{self, FailKind, KeyframeTimes, ProbeError};
+use crate::probe::{FailKind, KeyframeTimes, ProbeError};
 use crate::state::AppState;
 
 /// What keyframes are stored against: a file's id, path and version. Both the `media_files`
@@ -81,7 +81,7 @@ pub async fn fetch(
         }
         if current && stored.source == "bad_index" {
             let read =
-                probe::keyframes(state, Path::new(file.file_path()), stream_index as i32).await;
+                state.probe.keyframes(Path::new(file.file_path()), stream_index as i32).await;
             return store(state, file, stream_index, "packets", read).await;
         }
     }
@@ -177,12 +177,12 @@ async fn read(
     stream_index: i64,
 ) -> Result<FileKeyframes, ProbeError> {
     let path = Path::new(file.file_path());
-    match probe::index_keyframes(state, path, stream_index as i32).await {
+    match state.probe.index_keyframes(path, stream_index as i32).await {
         Err(ProbeError::Failed {
             kind: FailKind::NoIndex,
             ..
         }) => {
-            let read = probe::keyframes(state, path, stream_index as i32).await;
+            let read = state.probe.keyframes(path, stream_index as i32).await;
             store(state, file, stream_index, "packets", read).await
         }
         result => store(state, file, stream_index, "index", result).await,

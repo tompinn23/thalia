@@ -605,7 +605,7 @@ impl Session {
             return;
         }
         let args = plan.args();
-        let process = match ffmpeg::open(&self.state, &args) {
+        let process = match self.state.ffmpeg.open(&args) {
             Ok(p) => p,
             Err(e) => {
                 self.fail(e.to_string());

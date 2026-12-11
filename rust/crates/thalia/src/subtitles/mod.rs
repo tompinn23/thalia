@@ -22,7 +22,6 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use crate::db::models::SubtitleFile;
-use crate::ffmpeg::Ffmpeg;
 use crate::media::{Complexity, MediaFile, MediaStream, StreamType};
 use crate::state::AppState;
 
@@ -437,7 +436,7 @@ async fn ffmpeg(
         .map(String::from)
         .to_vec();
     all.extend(args);
-    Ffmpeg::from_state(state)
+    state.ffmpeg.clone()
         .run(all, timeout, (), |_, ()| {})
         .await
         .map_err(|e| Error::Failed(format!("{what} failed: {e}")))

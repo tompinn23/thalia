@@ -8,7 +8,7 @@
 //! Subtitles' `complexity` is left None: it needs the track's events, not its stream
 //! parameters, so it's measured when a playback needs it (`subtitles`).
 //!
-//! FFmpeg runs in this process, on tokio's blocking threads, through [`ProbePool`]. A Rust panic
+//! FFmpeg runs in this process, on tokio's blocking threads, through [`Probe`]. A Rust panic
 //! during a call is caught and reported as [`ProbeError::Crashed`]; a crash inside FFmpeg's C
 //! code (a segfault on a corrupt file) takes the server down, as the Elixir NIF did.
 
@@ -24,7 +24,6 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
 use crate::error::ApiError;
-use crate::state::AppState;
 
 // --- results: what gets stored --------------------------------------------------------------------
 
@@ -148,48 +147,9 @@ impl From<ProbeError> for ApiError {
 /// AV_PROFILE_UNKNOWN / AV_LEVEL_UNKNOWN in libavcodec/defs.h.
 const UNKNOWN: i32 = -99;
 
-/// Probes the file at `path` with the server's pool.
-pub async fn probe(state: &AppState, path: &Path) -> Result<ProbeResult, ProbeError> {
-    state.services.probe.probe(path).await
-}
 
-/// Where stream `stream_index`'s keyframes are, in ms of file time (what `ffmpeg -ss` means:
-/// from the file's start time), ascending; and the file's duration. A copied stream can only be
-/// cut at its keyframes. Reads the whole file.
-pub async fn keyframes(
-    state: &AppState,
-    path: &Path,
-    stream_index: i32,
-) -> Result<KeyframeTimes, ProbeError> {
-    state.services.probe.keyframes(path, stream_index).await
-}
 
-/// As [`keyframes`], but from the container's index (Matroska's Cues), reading only the headers
-/// and the index: `no_index` for a file without one. The index is the muxer's list, not the
-/// packets' flags ffmpeg cuts at, so it may leave some out.
-pub async fn index_keyframes(
-    state: &AppState,
-    path: &Path,
-    stream_index: i32,
-) -> Result<KeyframeTimes, ProbeError> {
-    state
-        .services
-        .probe
-        .index_keyframes(path, stream_index)
-        .await
-}
 
-/// The size of the picture a PGS (Blu-ray) subtitle stream's pictures are placed on, from the
-/// first presentation composition segment in its first packet: often 1920x1080 under a 4K
-/// video. Found through Matroska's Cues, so it reads little: `no_index` for a file without
-/// them, and `no_canvas` when the packet has no such segment.
-pub async fn pgs_canvas(
-    state: &AppState,
-    path: &Path,
-    stream_index: i32,
-) -> Result<(u32, u32), ProbeError> {
-    state.services.probe.pgs_canvas(path, stream_index).await
-}
 
 /// How a video's brightness range is encoded, from its transfer characteristic and Dolby Vision
 /// record's `dv_bl_signal_compatibility_id`. The `DolbyVision*` values say what the base layer
@@ -406,14 +366,14 @@ const GRACE: Duration = Duration::from_secs(5);
 /// core). A call that panics is [`ProbeError::Crashed`]; one that runs past its deadline is
 /// stopped by FFmpeg's interrupt callback and is [`ProbeError::Timeout`].
 #[derive(Clone)]
-pub struct ProbePool {
+pub struct Probe {
     permits: Arc<Semaphore>,
     size: usize,
     timeout: Duration,
     keyframes_timeout: Duration,
 }
 
-impl ProbePool {
+impl Probe {
     pub fn new() -> Self {
         let size = std::thread::available_parallelism().map_or(1, |n| n.get());
         Self::with_size(size)
@@ -421,7 +381,7 @@ impl ProbePool {
 
     pub fn with_size(size: usize) -> Self {
         let size = size.max(1);
-        ProbePool {
+        Probe {
             permits: Arc::new(Semaphore::new(size)),
             size,
             timeout: TIMEOUT,
@@ -488,7 +448,7 @@ impl ProbePool {
         }
     }
 
-    /// See [`probe()`].
+    /// Probes the file at `path` with the server's pool.
     pub async fn probe(&self, path: &Path) -> Result<ProbeResult, ProbeError> {
         let owned = path.to_path_buf();
         match self
@@ -503,7 +463,9 @@ impl ProbePool {
         }
     }
 
-    /// See [`keyframes()`].
+    /// Where stream `stream_index`'s keyframes are, in ms of file time (what `ffmpeg -ss` means:
+    /// from the file's start time), ascending; and the file's duration. A copied stream can only be
+    /// cut at its keyframes. Reads the whole file.
     pub async fn keyframes(
         &self,
         path: &Path,
@@ -519,7 +481,9 @@ impl ProbePool {
             .map_err(|e| failed(path, e))
     }
 
-    /// See [`index_keyframes()`].
+    /// As [`keyframes`], but from the container's index (Matroska's Cues), reading only the headers
+    /// and the index: `no_index` for a file without one. The index is the muxer's list, not the
+    /// packets' flags ffmpeg cuts at, so it may leave some out.
     pub async fn index_keyframes(
         &self,
         path: &Path,
@@ -536,7 +500,10 @@ impl ProbePool {
             .map_err(|e| failed(path, e))
     }
 
-    /// See [`pgs_canvas()`].
+    /// The size of the picture a PGS (Blu-ray) subtitle stream's pictures are placed on, from the
+    /// first presentation composition segment in its first packet: often 1920x1080 under a 4K
+    /// video. Found through Matroska's Cues, so it reads little: `no_index` for a file without
+    /// them, and `no_canvas` when the packet has no such segment.
     pub async fn pgs_canvas(
         &self,
         path: &Path,
@@ -560,7 +527,7 @@ impl ProbePool {
     }
 }
 
-impl Default for ProbePool {
+impl Default for Probe {
     fn default() -> Self {
         Self::new()
     }
@@ -594,8 +561,8 @@ mod tests {
         Path::new(MEDIA).join(name)
     }
 
-    fn pool() -> ProbePool {
-        ProbePool::with_size(2)
+    fn pool() -> Probe {
+        Probe::with_size(2)
     }
 
     async fn probe(name: &str) -> ProbeResult {

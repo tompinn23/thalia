@@ -12,7 +12,7 @@ use std::time::Duration;
 use regex::Regex;
 use tokio::sync::OnceCell;
 
-use crate::ffmpeg::{Ffmpeg, seconds};
+use crate::ffmpeg::seconds;
 use crate::media::{MediaFile, StreamType};
 use crate::state::AppState;
 
@@ -64,7 +64,7 @@ pub async fn available(state: &AppState) -> bool {
 
 async fn chromaprint(state: &AppState) -> anyhow::Result<bool> {
     static MUXER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\schromaprint\s").unwrap());
-    Ffmpeg::from_state(state)
+    state.ffmpeg.clone()
         .run(
             ["-hide_banner", "-muxers"],
             Duration::from_secs(30),
@@ -159,7 +159,7 @@ async fn extract(
     args.extend(["-f", "chromaprint", "-fp_format", "raw"].map(String::from));
     args.push(partial.to_string_lossy().into_owned());
 
-    match Ffmpeg::from_state(state)
+    match state.ffmpeg.clone()
         .run(args, TIMEOUT, (), |_, ()| {})
         .await
     {
