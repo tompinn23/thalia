@@ -57,7 +57,8 @@ or `POST /api/v1/setup`.
 
 ## Layout
 
-- `crates/thalia`: the server. Modules follow the Elixir contexts. See `PORTING.md`.
+- `crates/thalia`: the server, organised by domain (accounts, libraries, scanner, transcode,
+  ...) with the HTTP layer in `web/`. See `PORTING.md` for the conventions.
 - `crates/thalia-ffmpeg-sys`: FFmpeg bindings (bindgen) against the downloaded release.
 - `crates/thalia-probe`: the probe (formerly the C NIF `c_src/thalia_probe.c`), the only
   unsafe code. The server runs it in `thalia probe-worker` subprocesses, so an FFmpeg crash
@@ -79,9 +80,14 @@ Some tests run the system ffmpeg; it needs libx264 and chromaprint. Fixtures com
   server managed them only in its admin UI.
 - **Untested here:** the hardware encoders (NVENC, Quick Sync, VA-API, AMF) and their
   tone-mapping paths are ported but have no GPU to run on. Only the software paths are tested.
-- **Minor differences:**
-  - Some error texts differ slightly from Elixir's: crashed scans, Sonarr/Radarr errors, and
-    malformed JSON bodies.
+- **Differences in error responses** (status codes and the `{status, title, details}` shape are
+  the same):
+  - Validation messages are worded differently, and a body with the wrong shape or type (a
+    string where a number belongs, an unknown enum value, a missing required field) is a 400
+    whose `details.body` holds the parser's message. Values sent as the wrong type are no
+    longer coerced, so `"true"` is not accepted for a boolean.
+  - Some error texts differ slightly from Elixir's: crashed scans and Sonarr/Radarr errors.
+- **Other minor differences:**
   - Images are resized in pure Rust instead of libvips, so output can differ by a pixel.
     16-bit PNGs come out 8-bit, and WebP output is lossless only.
   - An ffmpeg without the `ffmpeg-cli.properties` file next to it runs with a warning instead

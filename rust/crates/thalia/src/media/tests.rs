@@ -303,9 +303,9 @@ async fn sidecars_are_numbered_after_the_files_streams() {
     assert_eq!(sub.stream_index, 2);
     assert!(sub.external);
     assert_eq!(sub.stream_type, StreamType::Subtitle);
-    let source = subtitle_source(state, &s.scope, file_id, 2).await.unwrap();
+    let source = subtitle_source(state, file_id, 2).await.unwrap();
     assert!(source.sidecar.is_some());
-    assert!(subtitle_source(state, &s.scope, file_id, 1).await.is_err());
+    assert!(subtitle_source(state, file_id, 1).await.is_err());
 
     // The JSON column keeps Ecto's field names.
     save_stream(state.db(), file_id, 0, |s| s.width = Some(1920))

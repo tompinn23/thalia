@@ -65,7 +65,7 @@ async fn show(
 ) -> ApiResult<Response> {
     auth.require("playback")?;
     let id = params::id(&file_id)?;
-    let path = media::file_path(&state, &auth, id).await?;
+    let path = media::file_path(&state, id).await?;
     let (size, mtime) = stat(&path)?;
     let etag = format!("\"{size:X}-{mtime:X}\"");
 

@@ -54,7 +54,7 @@ async fn show(
     let captures = NAME.captures(&name).or_not_found()?;
     let index: i64 = captures[1].parse().map_err(|_| ApiError::not_found())?;
     let format = subtitles::format_of_extension(&captures[2]).or_not_found()?;
-    let source = media::subtitle_source(&state, &auth, id, index).await?;
+    let source = media::subtitle_source(&state, id, index).await?;
     let path = subtitles::subtitle(
         &state,
         &source.file,
@@ -86,7 +86,7 @@ async fn font(
         Ok(n) if n >= 0 => n,
         _ => return Err(ApiError::not_found()),
     };
-    let file = media::get_file(&state, &auth, id).await?.or_not_found()?;
+    let file = media::get_file(&state, id).await?.or_not_found()?;
     let path = subtitles::font(&state, &file, index)
         .await
         .map_err(failure)?;

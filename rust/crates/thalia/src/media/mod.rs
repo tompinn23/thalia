@@ -89,11 +89,7 @@ pub async fn list_libraries(state: &AppState) -> sqlx::Result<Vec<Library>> {
 }
 
 /// A media file by id, or None.
-pub async fn get_file(
-    state: &AppState,
-    _scope: &Scope,
-    file_id: i64,
-) -> ApiResult<Option<MediaFile>> {
+pub async fn get_file(state: &AppState, file_id: i64) -> ApiResult<Option<MediaFile>> {
     Ok(load_file(state.db(), file_id).await?)
 }
 
@@ -925,7 +921,7 @@ pub async fn report_progress(
 
 /// Where a media file is on disk, for direct play: not found when there's no such file, or its
 /// path isn't inside one of its library's roots any more.
-pub async fn file_path(state: &AppState, _scope: &Scope, file_id: i64) -> ApiResult<PathBuf> {
+pub async fn file_path(state: &AppState, file_id: i64) -> ApiResult<PathBuf> {
     let db = state.db();
     let file = load_file(db, file_id)
         .await?
@@ -973,7 +969,6 @@ pub fn expand(path: &str) -> PathBuf {
 /// `sidecar` is that file).
 pub async fn subtitle_source(
     state: &AppState,
-    _scope: &Scope,
     file_id: i64,
     stream_index: i64,
 ) -> ApiResult<SubtitleSource> {

@@ -106,9 +106,9 @@ async fn decide_and_deliver(
     let files = media::with_sidecars(state.db(), info.files).await?;
     let decision = decide(&files)?;
     let (files, decision) =
-        with_complexity(state, scope, files, decision, request, &decide).await?;
+        with_complexity(state, files, decision, request, &decide).await?;
     let files = with_canvas(state, files, &decision).await?;
-    let burn_text = burn_text(state, scope, &decision).await?;
+    let burn_text = burn_text(state, &decision).await?;
     let file = files
         .iter()
         .find(|f| f.id == decision.file_id)
@@ -180,7 +180,6 @@ type Decide<'a> = dyn Fn(&[MediaFile]) -> ApiResult<Decision> + Sync + 'a;
 // files decided on again with it.
 async fn with_complexity(
     state: &AppState,
-    scope: &Scope,
     files: Vec<MediaFile>,
     decision: Decision,
     request: &PlaybackRequest,
@@ -205,7 +204,7 @@ async fn with_complexity(
         return Ok((files, decision));
     }
     let started = Instant::now();
-    let source = media::subtitle_source(state, scope, file.id, index).await?;
+    let source = media::subtitle_source(state, file.id, index).await?;
     let level = subtitles::complexity(state, &source.file, &source.stream, source.sidecar.as_ref())
         .await
         .map_err(subtitle_error)?;
@@ -305,7 +304,6 @@ async fn with_canvas(
 // The files libass paints a burned-in text subtitle from; None for a picture subtitle or none.
 async fn burn_text(
     state: &AppState,
-    scope: &Scope,
     decision: &Decision,
 ) -> ApiResult<Option<BurnText>> {
     let Some(sub) = decision
@@ -315,7 +313,7 @@ async fn burn_text(
     else {
         return Ok(None);
     };
-    let source = media::subtitle_source(state, scope, decision.file_id, sub.stream_index).await?;
+    let source = media::subtitle_source(state, decision.file_id, sub.stream_index).await?;
     if !decider::text_subtitle(source.stream.codec.as_deref()) {
         return Ok(None);
     }

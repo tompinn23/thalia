@@ -59,7 +59,7 @@ async fn show(
     Query(query): Query<ShowQuery>,
 ) -> ApiResult<Json<Trickplay>> {
     auth.require("playback")?;
-    let file = file(&state, &auth, &file_id).await?;
+    let file = file(&state, &file_id).await?;
     let layout = trickplay::made_layout(&state, &file)
         .await
         .map_err(|e| match e {
@@ -96,7 +96,7 @@ async fn sheet(
     Path((file_id, name)): Path<(String, String)>,
 ) -> ApiResult<Response> {
     auth.require("playback")?;
-    let file = file(&state, &auth, &file_id).await?;
+    let file = file(&state, &file_id).await?;
     static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{1,6})\.jpg$").unwrap());
     let n: u64 = NAME
         .captures(&name)
@@ -107,9 +107,9 @@ async fn sheet(
     send_file(&path, "image/jpeg").await
 }
 
-async fn file(state: &AppState, auth: &Auth, param: &str) -> ApiResult<MediaFile> {
+async fn file(state: &AppState, param: &str) -> ApiResult<MediaFile> {
     let id = params::id(param)?;
-    media::get_file(state, auth, id).await?.or_not_found()
+    media::get_file(state, id).await?.or_not_found()
 }
 
 /// A cached file as the response, for a day: `send_file` with `private, max-age=86400`.

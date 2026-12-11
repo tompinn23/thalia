@@ -35,7 +35,7 @@ async fn index(
 ) -> ApiResult<Json<Vec<SegmentJson>>> {
     auth.require("playback")?;
     let id = params::id(&file_id)?;
-    let file = media::get_file(&state, &auth, id).await?.or_not_found()?;
+    let file = media::get_file(&state, id).await?.or_not_found()?;
     let list = segments::list_for_file(state.db(), file.id).await?;
     Ok(Json(
         list.into_iter()

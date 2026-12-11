@@ -124,7 +124,6 @@ async fn concurrent_requests_share_one_extraction() {
     let file = s.file.clone();
     let source = crate::media::subtitle_source(
         &s.t.state,
-        &crate::scope::Scope::for_user(s.admin.clone()),
         file.id,
         3,
     )

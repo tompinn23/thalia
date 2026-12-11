@@ -62,7 +62,7 @@ async fn index(
     Query(query): Query<IndexQuery>,
 ) -> ApiResult<Json<Chapters>> {
     auth.require("playback")?;
-    let file = file(&state, &auth, &file_id).await?;
+    let file = file(&state, &file_id).await?;
     state.services.chapter_images.ensure(&state, &file);
     let ready = chapter_images::ready(&state, &file);
     let suffix = if ready && query.media_tokens.as_deref() == Some("true") {
@@ -101,7 +101,7 @@ async fn image(
     Path((file_id, name)): Path<(String, String)>,
 ) -> ApiResult<Response> {
     auth.require("playback")?;
-    let file = file(&state, &auth, &file_id).await?;
+    let file = file(&state, &file_id).await?;
     static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{1,6})\.jpg$").unwrap());
     let n: usize = NAME
         .captures(&name)
@@ -112,9 +112,9 @@ async fn image(
     send_file(&path, "image/jpeg").await
 }
 
-async fn file(state: &AppState, auth: &Auth, param: &str) -> ApiResult<MediaFile> {
+async fn file(state: &AppState, param: &str) -> ApiResult<MediaFile> {
     let id = params::id(param)?;
-    media::get_file(state, auth, id).await?.or_not_found()
+    media::get_file(state, id).await?.or_not_found()
 }
 
 #[cfg(test)]
