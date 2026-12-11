@@ -12,32 +12,36 @@ cd rust
 cargo build --release
 ```
 
-The build links FFmpeg's libraries from the release `native/ffmpeg/fetch-libs.sh` downloads
-(`libs-9.0.2-5`). If `native/ffmpeg/build/libs/<platform>` is missing, the build runs the
-script itself (it needs bash, curl, sha256sum and tar). Set `THALIA_FFMPEG_DIR` to use
-libraries somewhere else. The libraries are copied next to the `thalia` binary, which finds
-them there at run time.
+The build links FFmpeg's libraries from the release `native/ffmpeg/fetch-libs.sh` pins
+(`libs-9.0.2-5`). If `native/ffmpeg/build/libs/<platform>` is missing, the build downloads
+them itself. Set `THALIA_FFMPEG_DIR` to use libraries somewhere else.
 
-Linux x86-64 is built and tested. The macOS and Windows link steps are written but untested.
+Linux x86-64 and Windows (GNU) build and run. macOS is untested.
 
 ## Run
 
 ```sh
-SECRET_KEY_BASE=... DATABASE_PATH=/var/lib/thalia/thalia.db \
-FFMPEG_PATH=/opt/thalia/ffmpeg/ffmpeg target/release/thalia
+SECRET_KEY_BASE=... DATA_DIR=/var/lib/thalia target/release/thalia
 ```
 
 | Variable | Default | |
 |---|---|---|
 | `SECRET_KEY_BASE` | required | Signs cookies and derives the media-token key. Reuse the Elixir server's value to keep media URLs it issued working. |
-| `DATABASE_PATH` | `thalia.db` | SQLite; migrated on start. |
-| `DATA_DIR` | `data/` next to the database | Artwork, trickplay, chapter pictures, transcodes, subtitles, logs. |
-| `FFMPEG_PATH` | `ffmpeg` | The ffmpeg program (`native/ffmpeg/cli/fetch-cli.sh`; it needs chromaprint for intro detection). |
+| `DATA_DIR` | `data` in the working directory | See below. |
 | `PORT` / `LISTEN_ADDRESS` | `4000` / `::` | |
 | `THALIA_ISSUER` | `http://<hostname>:<port>` | The public URL, as it goes in tokens. |
 | `POOL_SIZE` | `5` | Database connections. |
 | `THALIA_LOCKED_SETTINGS` | none | Comma-separated settings admins can't change. |
 | `RUST_LOG` | `info` | Log filter. |
+
+The data directory holds everything the server keeps:
+
+- `thalia.db`: SQLite, migrated on start.
+- `logs/`
+- `native/`: ffmpeg, its `ffmpeg-cli.properties`, and FFmpeg's libraries (avutil, avcodec,
+  avformat), which the server loads on start. Packaging puts them there; for development, copy
+  them from `native/ffmpeg/build/`.
+- artwork, trickplay, chapter pictures, transcodes, subtitles
 
 Subcommands: `thalia serve` (the default) and `thalia migrate`.
 
@@ -56,12 +60,12 @@ or `POST /api/v1/setup`.
 
 ## Layout
 
-- `crates/thalia`: the server, organised by domain (accounts, libraries, scanner, transcode,
+- `src/`: the server, organised by domain (accounts, libraries, scanner, transcode,
   ...) with the HTTP layer in `web/`. Each part is a service struct that owns its dependencies;
   `state.rs` builds them all once at startup and hands them to handlers. See `PORTING.md`.
-- `crates/thalia/build.rs`: finds (or fetches) the FFmpeg libraries, generates bindings with
-  bindgen, links them and copies them beside the binaries.
-- `crates/thalia/src/probe/`: reading media files with FFmpeg. `sys.rs` holds the bindings and
+- `build.rs`: finds (or fetches) the FFmpeg libraries and generates bindings with
+  bindgen.
+- `src/probe/`: reading media files with FFmpeg. `sys.rs` holds the bindings and
   `native.rs` the only unsafe code (formerly the C NIF `c_src/thalia_probe.c`). Probes run
   in-process on tokio's blocking threads, at most one per core. A panic is caught and fails that
   probe; a call past its deadline is interrupted inside FFmpeg. A segfault in FFmpeg's C code
