@@ -2,20 +2,10 @@
 //! trickplay and naming templates ([`Libraries`]). See `media::Library` and the `scans` rows
 //! (`db::models::Scan`).
 //!
-//! Scans and trickplay queueing ([`scans`]) are the scanner's and trickplay's; they live here
-//! until those are services of their own. Changing a library's folders doesn't scan it: the
-//! caller queues the scan (the HTTP handler does).
-//!
-//! ## Scans
-//!
-//! [`start_scan`] queues a `scans` row, `queued`, unless one is queued or running for the library
-//! already, then hands it to the scanner (`scanner::enqueue`). The scanner keeps the row up to
-//! date as it goes and tells subscribers with [`broadcast_scan`]: `state.events` topic
-//! `"scans"`, event `"scan"`, the API's `Scan` as payload (what `/api/v1/scans/events`
-//! streams).
+//! Changing a library's folders doesn't scan it: the caller queues the scan (the HTTP handler
+//! does, with the `Scanner`).
 
 pub mod naming;
-pub mod scans;
 
 use std::path::{Component, Path};
 
@@ -25,11 +15,6 @@ use crate::db::{Pool, Ts};
 use crate::error::ApiError;
 use crate::media::{self, Library, LibraryNaming, Media};
 use crate::validation::FieldErrors;
-
-pub use scans::{
-    SCANS_TOPIC, broadcast_scan, get_scan, list_active_scans, list_scans, queue_scan,
-    queue_trickplay, scan_json, start_scan,
-};
 
 /// Adding, changing and deleting libraries: the database work only. Cheap to clone.
 #[derive(Clone)]
@@ -49,10 +34,6 @@ pub enum LibraryError {
     Overlap(Vec<String>),
     #[error("a library keeps at least one folder")]
     LastRoot,
-    #[error("trickplay is turned off")]
-    TrickplayDisabled,
-    #[error("library {library_id} is already being scanned (scan {scan_id})")]
-    AlreadyScanning { library_id: i64, scan_id: i64 },
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     #[error(transparent)]
@@ -72,11 +53,6 @@ impl From<LibraryError> for ApiError {
             LibraryError::Invalid(fields) => fields.into(),
             LibraryError::Overlap(overlaps) => ApiError::conflict(overlaps.join("; ")),
             LibraryError::LastRoot => ApiError::last_root(),
-            LibraryError::TrickplayDisabled => ApiError::trickplay_disabled(),
-            LibraryError::AlreadyScanning {
-                library_id,
-                scan_id,
-            } => ApiError::already_scanning(library_id, scan_id),
             LibraryError::Db(e) => e.into(),
             LibraryError::Other(e) => e.into(),
         }
@@ -325,7 +301,7 @@ impl Libraries {
     }
 
     /// Adds a folder that doesn't overlap another library's. The caller starts a scan to read it
-    /// ([`queue_scan`]); a scan already queued or running doesn't see it: the next one does.
+    /// (`Scanner::queue_scan`); a scan already queued or running doesn't see it: the next one does.
     pub async fn add_root(&self, library_id: i64, path: &str) -> Result<Library> {
         let db = &self.db;
         let library = self.fetch_library(library_id).await?;
@@ -344,7 +320,7 @@ impl Libraries {
     }
 
     /// Removes a folder; its files leave the library at the next scan, which the caller starts
-    /// ([`queue_scan`]). A library keeps at least one folder.
+    /// (`Scanner::queue_scan`). A library keeps at least one folder.
     pub async fn remove_root(&self, library_id: i64, root_id: i64) -> Result<Library> {
         let db = &self.db;
         let library = self.fetch_library(library_id).await?;

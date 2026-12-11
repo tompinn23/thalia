@@ -11,8 +11,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::types::Json;
 
+use crate::metadata::Metadata;
 use crate::metadata::http;
-use crate::state::AppState;
 
 const EXTENSIONS: [(&str, &str); 3] = [
     ("image/jpeg", ".jpg"),
@@ -20,30 +20,45 @@ const EXTENSIONS: [(&str, &str); 3] = [
     ("image/webp", ".webp"),
 ];
 
-/// Where an item's artwork of `kind` ("poster", "backdrop", ...) comes from: a local file's path
-/// or a provider's URL. None when there is none.
-pub async fn source(state: &AppState, item_id: i64, kind: &str) -> sqlx::Result<Option<String>> {
-    let row: Option<(Json<Value>,)> =
-        sqlx::query_as("SELECT images FROM item_metadata WHERE item_id = ?")
-            .bind(item_id)
-            .fetch_optional(state.db())
-            .await?;
-    Ok(row.and_then(|(images,)| images.0[kind].as_str().map(str::to_string)))
-}
+impl Metadata {
+    /// Where an item's artwork of `kind` ("poster", "backdrop", ...) comes from: a local file's
+    /// path or a provider's URL. None when there is none.
+    pub async fn image_source(&self, item_id: i64, kind: &str) -> sqlx::Result<Option<String>> {
+        let row: Option<(Json<Value>,)> =
+            sqlx::query_as("SELECT images FROM item_metadata WHERE item_id = ?")
+                .bind(item_id)
+                .fetch_optional(&self.db)
+                .await?;
+        Ok(row.and_then(|(images,)| images.0[kind].as_str().map(str::to_string)))
+    }
 
-/// The headshot URL of the person at `index` (from 0) in an item's people (see
-/// `metadata::people`). None when there is none.
-pub async fn person_source(
-    state: &AppState,
-    item_id: i64,
-    index: usize,
-) -> sqlx::Result<Option<String>> {
-    let people = crate::metadata::people(state, item_id).await?;
-    Ok(people
-        .into_iter()
-        .nth(index)
-        .and_then(|p| p.image)
-        .filter(|url| url.starts_with("http")))
+    /// The headshot URL of the person at `index` (from 0) in an item's people (see
+    /// [`Metadata::people`]). None when there is none.
+    pub async fn person_image_source(
+        &self,
+        item_id: i64,
+        index: usize,
+    ) -> sqlx::Result<Option<String>> {
+        let people = self.people(item_id).await?;
+        Ok(people
+            .into_iter()
+            .nth(index)
+            .and_then(|p| p.image)
+            .filter(|url| url.starts_with("http")))
+    }
+
+    /// The image file for a source: a local one as it is, a URL's downloaded first when it isn't
+    /// kept yet. Transient download failures are retried, with warnings.
+    pub async fn image_file(&self, source: &str) -> Result<PathBuf, String> {
+        if !is_url(source) {
+            return Ok(PathBuf::from(source));
+        }
+        let dir = self.data_dir.join("metadata-images");
+        if let Some(path) = kept(&dir, source).await {
+            return Ok(path);
+        }
+        download(&dir, source).await
+    }
 }
 
 /// A tag that changes whenever the source's image does: a URL's own hash, or a local file's path,
@@ -63,19 +78,6 @@ pub async fn version(source: &str) -> Option<String> {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     Some(hash(&format!("{source}|{}|{mtime}", meta.len())))
-}
-
-/// The image file for a source: a local one as it is, a URL's downloaded first when it isn't kept
-/// yet. Transient download failures are retried, with warnings.
-pub async fn file(state: &AppState, source: &str) -> Result<PathBuf, String> {
-    if !is_url(source) {
-        return Ok(PathBuf::from(source));
-    }
-    let dir = state.config.data_dir().join("metadata-images");
-    if let Some(path) = kept(&dir, source).await {
-        return Ok(path);
-    }
-    download(&dir, source).await
 }
 
 fn is_url(source: &str) -> bool {

@@ -1,4 +1,4 @@
-//! Library management and scan queueing.
+//! Library management.
 
 use super::*;
 use serde_json::json;
@@ -100,37 +100,6 @@ async fn automation_is_replaced_as_a_whole() {
         .await
         .unwrap_err();
     assert!(matches!(err, LibraryError::NotFound));
-}
-
-#[tokio::test]
-async fn a_library_scans_once_at_a_time() {
-    let (t, library) = setup().await;
-    let mut events = t.state.events.subscribe();
-    let scan = start_scan(&t.state, library.id).await.unwrap();
-    assert_eq!(scan.status, "queued");
-    let event = events.recv().await.unwrap();
-    assert_eq!(
-        (event.topic.as_str(), event.name.as_str()),
-        ("scans", "scan")
-    );
-    assert_eq!(event.payload["id"], scan.id);
-
-    let err = ApiError::from(start_scan(&t.state, library.id).await.unwrap_err());
-    assert_eq!(err.status, axum::http::StatusCode::CONFLICT);
-    assert_eq!(err.details["scanId"], scan.id.to_string());
-
-    assert_eq!(list_active_scans(&t.state).await.unwrap().len(), 1);
-    sqlx::query("UPDATE scans SET status = 'completed' WHERE id = ?")
-        .bind(scan.id)
-        .execute(t.state.db())
-        .await
-        .unwrap();
-    let again = start_scan(&t.state, library.id).await.unwrap();
-    let listed = list_scans(&t.state, library.id).await.unwrap();
-    assert_eq!(
-        listed.iter().map(|s| s.id).collect::<Vec<_>>(),
-        [again.id, scan.id]
-    );
 }
 
 #[tokio::test]

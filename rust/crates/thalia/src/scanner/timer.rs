@@ -12,9 +12,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
+use super::Scanner;
 use crate::db::{Ts, TsUsec};
-use crate::libraries;
-use crate::state::AppState;
 
 const CHECK_EVERY: Duration = Duration::from_secs(60);
 
@@ -38,64 +37,66 @@ impl Timer {
     }
 }
 
-/// Every library's next timed scan, soonest first.
-pub async fn timers(state: &AppState) -> sqlx::Result<Vec<Timer>> {
-    let rows: Vec<(i64, i64, Ts, Option<TsUsec>)> = sqlx::query_as(
-        "SELECT l.id, l.scan_interval_minutes, l.inserted_at, MAX(s.queued_at) \
-         FROM libraries l LEFT JOIN scans s ON s.library_id = l.id \
-         WHERE l.scan_interval_minutes IS NOT NULL \
-         GROUP BY l.id, l.scan_interval_minutes, l.inserted_at",
-    )
-    .fetch_all(state.db())
-    .await?;
+impl Scanner {
+    /// Every library's next timed scan, soonest first.
+    pub async fn timers(&self) -> sqlx::Result<Vec<Timer>> {
+        let rows: Vec<(i64, i64, Ts, Option<TsUsec>)> = sqlx::query_as(
+            "SELECT l.id, l.scan_interval_minutes, l.inserted_at, MAX(s.queued_at) \
+             FROM libraries l LEFT JOIN scans s ON s.library_id = l.id \
+             WHERE l.scan_interval_minutes IS NOT NULL \
+             GROUP BY l.id, l.scan_interval_minutes, l.inserted_at",
+        )
+        .fetch_all(&self.db)
+        .await?;
 
-    let mut timers: Vec<Timer> = rows
-        .into_iter()
-        .map(|(library_id, minutes, created_at, last_queued_at)| {
-            let from_scan = last_queued_at.is_some();
-            let since: DateTime<Utc> = match last_queued_at {
-                Some(t) => t.0,
-                None => created_at.0,
-            };
-            Timer {
-                library_id,
-                next_scan_at: since + chrono::Duration::minutes(minutes),
-                from_scan,
-            }
-        })
-        .collect();
-    timers.sort_by_key(|t| t.next_scan_at);
-    Ok(timers)
-}
-
-/// Starts the timed scans that are due. Returns the libraries whose scan was queued.
-pub async fn start_due_scans(state: &AppState) -> sqlx::Result<Vec<i64>> {
-    let now = Utc::now();
-    let mut started = Vec::new();
-    for timer in timers(state).await? {
-        if timer.next_scan_at <= now
-            && let Ok(_scan) = libraries::queue_scan(state, timer.library_id).await?
-        {
-            tracing::info!("Timed scan of library {} queued", timer.library_id);
-            started.push(timer.library_id);
-        }
+        let mut timers: Vec<Timer> = rows
+            .into_iter()
+            .map(|(library_id, minutes, created_at, last_queued_at)| {
+                let from_scan = last_queued_at.is_some();
+                let since: DateTime<Utc> = match last_queued_at {
+                    Some(t) => t.0,
+                    None => created_at.0,
+                };
+                Timer {
+                    library_id,
+                    next_scan_at: since + chrono::Duration::minutes(minutes),
+                    from_scan,
+                }
+            })
+            .collect();
+        timers.sort_by_key(|t| t.next_scan_at);
+        Ok(timers)
     }
-    Ok(started)
-}
 
-/// Checks every minute (from `scanner::start`).
-pub fn start(state: &AppState) {
-    let state = state.clone();
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(CHECK_EVERY);
-        tick.tick().await;
-        loop {
-            tick.tick().await;
-            if let Err(e) = start_due_scans(&state).await {
-                tracing::warn!(error = %e, "timed scan check failed");
+    /// Starts the timed scans that are due. Returns the libraries whose scan was queued.
+    pub async fn start_due_scans(&self) -> sqlx::Result<Vec<i64>> {
+        let now = Utc::now();
+        let mut started = Vec::new();
+        for timer in self.timers().await? {
+            if timer.next_scan_at <= now
+                && let Ok(_scan) = self.queue_scan(timer.library_id).await?
+            {
+                tracing::info!("Timed scan of library {} queued", timer.library_id);
+                started.push(timer.library_id);
             }
         }
-    });
+        Ok(started)
+    }
+
+    /// Checks every minute (from [`Scanner::start`]).
+    pub(super) fn spawn_timer(&self) {
+        let scanner = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(CHECK_EVERY);
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                if let Err(e) = scanner.start_due_scans().await {
+                    tracing::warn!(error = %e, "timed scan check failed");
+                }
+            }
+        });
+    }
 }
 
 #[cfg(test)]
@@ -116,7 +117,7 @@ mod tests {
             .fetch_one(t.state.db())
             .await
             .unwrap();
-        let listed = timers(&t.state).await.unwrap();
+        let listed = t.state.scanner.timers().await.unwrap();
         assert_eq!(
             listed,
             vec![Timer {
@@ -125,7 +126,7 @@ mod tests {
                 from_scan: false,
             }]
         );
-        assert!(start_due_scans(&t.state).await.unwrap().is_empty());
+        assert!(t.state.scanner.start_due_scans().await.unwrap().is_empty());
 
         let queued_at = TsUsec::from(Utc::now() - chrono::Duration::minutes(61));
         sqlx::query(
@@ -137,7 +138,7 @@ mod tests {
         .execute(t.state.db())
         .await
         .unwrap();
-        let listed = timers(&t.state).await.unwrap();
+        let listed = t.state.scanner.timers().await.unwrap();
         assert_eq!(
             listed[0].next_scan_at,
             queued_at.0 + chrono::Duration::minutes(60)
@@ -145,12 +146,15 @@ mod tests {
 
         // Due: started, once.
         let mut events = t.state.events.subscribe();
-        assert_eq!(start_due_scans(&t.state).await.unwrap(), vec![timed]);
-        assert!(start_due_scans(&t.state).await.unwrap().is_empty());
+        assert_eq!(
+            t.state.scanner.start_due_scans().await.unwrap(),
+            vec![timed]
+        );
+        assert!(t.state.scanner.start_due_scans().await.unwrap().is_empty());
         crate::scanner::tests::wait_for_completed(&mut events, timed).await;
 
         // Counted from the scan it started.
-        let listed = timers(&t.state).await.unwrap();
+        let listed = t.state.scanner.timers().await.unwrap();
         assert!(listed[0].next_scan_at > Utc::now() + chrono::Duration::minutes(59));
     }
 }

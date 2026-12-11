@@ -10,14 +10,11 @@ use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use sqlx::types::Json;
 
-use crate::db::Ts;
 use crate::db::models::Scan;
-use crate::libraries::broadcast_scan;
+use crate::db::{Pool, Ts};
 use crate::probe::{FailKind, ProbeError, ProbeResult};
-use crate::scanner::organize;
+use crate::scanner::Scanner;
 use crate::scanner::sidecars::{self, Found};
-use crate::state::AppState;
-use crate::metadata;
 
 /// 2: chapters
 const PROBE_VERSION: i64 = 2;
@@ -58,90 +55,94 @@ impl Throttle {
     }
 
     /// Broadcasts when [`BROADCAST_EVERY`] has passed since the last time.
-    fn maybe(&mut self, state: &AppState, scan: &Scan) {
+    fn maybe(&mut self, scanner: &Scanner, scan: &Scan) {
         if self.last.elapsed() >= BROADCAST_EVERY {
-            broadcast_scan(state, scan);
+            scanner.broadcast_scan(scan);
             self.last = Instant::now();
         }
     }
 }
 
-/// Runs the scan; the returned scan holds the final counters. An error fails the scan.
-pub async fn run(state: &AppState, mut scan: Scan) -> anyhow::Result<Scan> {
-    let library = state
-        .media
-        .load_library(scan.library_id)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("library {} not found", scan.library_id))?;
-    let roots: Vec<String> = library.roots.iter().map(|r| r.path.clone()).collect();
+impl Scanner {
+    /// Runs the scan; the returned scan holds the final counters. An error fails the scan.
+    pub(super) async fn run(&self, mut scan: Scan) -> anyhow::Result<Scan> {
+        let library = self
+            .media
+            .load_library(scan.library_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("library {} not found", scan.library_id))?;
+        let roots: Vec<String> = library.roots.iter().map(|r| r.path.clone()).collect();
 
-    let (on_disk, subtitles, walked) = {
-        let state = state.clone();
-        let scan = scan.clone();
-        tokio::task::spawn_blocking(move || walk(&state, &roots, scan)).await??
-    };
-    scan = walked;
-    let known = known_files(state, library.id).await?;
+        let (on_disk, subtitles, walked) = {
+            let scanner = self.clone();
+            let scan = scan.clone();
+            tokio::task::spawn_blocking(move || walk(&scanner, &roots, scan)).await??
+        };
+        scan = walked;
+        let known = known_files(&self.db, library.id).await?;
 
-    let (new, changed, unchanged, removed) = diff(on_disk, &known);
-    delete(state, &removed).await?;
+        let (new, changed, unchanged, removed) = diff(on_disk, &known);
+        delete(&self.db, &removed).await?;
 
-    scan.files_unchanged = unchanged as i64;
-    scan.files_removed = removed.len() as i64;
-    broadcast_scan(state, &scan);
+        scan.files_unchanged = unchanged as i64;
+        scan.files_removed = removed.len() as i64;
+        self.broadcast_scan(&scan);
 
-    // One timestamp for every file this scan probes.
-    let now = Ts::now();
+        // One timestamp for every file this scan probes.
+        let now = Ts::now();
 
-    // Each batch is saved as it's probed, so a scan that stops keeps its work. The scanner
-    // broadcasts the final counts when the scan finishes.
-    let mut throttle = Throttle::new();
-    let jobs: Vec<(Kind, DiskFile)> = new
-        .into_iter()
-        .map(|f| (Kind::Added, f))
-        .chain(changed.into_iter().map(|f| (Kind::Changed, f)))
-        .collect();
-    let mut batches = futures::stream::iter(jobs)
-        .map(|(kind, file)| async move {
-            let result = state.probe.probe(Path::new(&file.path)).await;
-            (kind, file, result)
-        })
-        .buffer_unordered(state.probe.size())
-        .chunks(PROBE_BATCH);
-    while let Some(batch) = batches.next().await {
-        upsert(state, library.id, &batch, now).await?;
-        for (kind, _file, result) in &batch {
-            match (result, kind) {
-                (Ok(_), Kind::Added) => scan.files_added += 1,
-                (Ok(_), Kind::Changed) => scan.files_updated += 1,
-                (Err(_), _) => scan.files_failed += 1,
+        // Each batch is saved as it's probed, so a scan that stops keeps its work. The scanner
+        // broadcasts the final counts when the scan finishes.
+        let mut throttle = Throttle::new();
+        let jobs: Vec<(Kind, DiskFile)> = new
+            .into_iter()
+            .map(|f| (Kind::Added, f))
+            .chain(changed.into_iter().map(|f| (Kind::Changed, f)))
+            .collect();
+        let probe = &self.probe;
+        let mut batches = futures::stream::iter(jobs)
+            .map(|(kind, file)| async move {
+                let result = probe.probe(Path::new(&file.path)).await;
+                (kind, file, result)
+            })
+            .buffer_unordered(probe.size())
+            .chunks(PROBE_BATCH);
+        while let Some(batch) = batches.next().await {
+            upsert(&self.db, library.id, &batch, now).await?;
+            for (kind, _file, result) in &batch {
+                match (result, kind) {
+                    (Ok(_), Kind::Added) => scan.files_added += 1,
+                    (Ok(_), Kind::Changed) => scan.files_updated += 1,
+                    (Err(_), _) => scan.files_failed += 1,
+                }
             }
+            throttle.maybe(self, &scan);
         }
-        throttle.maybe(state, &scan);
+        drop(batches);
+
+        sync_subtitles(&self.db, library.id, &subtitles).await?;
+        self.organize(scan.library_id).await?;
+        self.metadata.refresh(scan.library_id).await?;
+
+        // Last, as it reads whole files: the library is browsable meanwhile.
+        let mut throttle = Throttle::new();
+        self.keyframes
+            .read_library(scan.library_id, |done, total| {
+                scan.keyframes_total = total as i64;
+                scan.keyframes_done = done as i64;
+                throttle.maybe(self, &scan);
+            })
+            .await?;
+
+        Ok(scan)
     }
-    drop(batches);
-
-    sync_subtitles(state, library.id, &subtitles).await?;
-    organize::organize(state, scan.library_id).await?;
-    metadata::refresh::refresh(state, scan.library_id).await?;
-
-    // Last, as it reads whole files: the library is browsable meanwhile.
-    let mut throttle = Throttle::new();
-    state.keyframes.read_library(scan.library_id, |done, total| {
-        scan.keyframes_total = total as i64;
-        scan.keyframes_done = done as i64;
-        throttle.maybe(state, &scan);
-    })
-    .await?;
-
-    Ok(scan)
 }
 
 /// The videos and subtitle files under the roots. Counts files_found (videos) as the walk goes.
 /// The final count isn't broadcast here: `run` broadcasts it straight after, with the diff's
 /// counts. A directory that can't be listed fails the scan.
 fn walk(
-    state: &AppState,
+    scanner: &Scanner,
     roots: &[String],
     mut scan: Scan,
 ) -> anyhow::Result<(Vec<DiskFile>, Vec<Found>, Scan)> {
@@ -152,7 +153,7 @@ fn walk(
         walk_dir(Path::new(root), &mut |found, file| match found {
             Entry::Video => {
                 scan.files_found += 1;
-                throttle.maybe(state, &scan);
+                throttle.maybe(scanner, &scan);
                 videos.push(file);
             }
             Entry::Subtitle => subtitles.push(Found {
@@ -236,12 +237,12 @@ struct Known {
     probe_version: Option<i64>,
 }
 
-async fn known_files(state: &AppState, library_id: i64) -> sqlx::Result<HashMap<String, Known>> {
+async fn known_files(db: &Pool, library_id: i64) -> sqlx::Result<HashMap<String, Known>> {
     let rows: Vec<(String, i64, Ts, Option<i64>)> = sqlx::query_as(
         "SELECT path, size_bytes, mtime, probe_version FROM media_files WHERE library_id = ?",
     )
     .bind(library_id)
-    .fetch_all(state.db())
+    .fetch_all(db)
     .await?;
     Ok(rows
         .into_iter()
@@ -290,7 +291,7 @@ fn same(on_disk: &DiskFile, known: &Known) -> bool {
 }
 
 /// Chunked: SQLite limits the number of parameters in one statement.
-async fn delete(state: &AppState, paths: &[String]) -> sqlx::Result<()> {
+async fn delete(db: &Pool, paths: &[String]) -> sqlx::Result<()> {
     for chunk in paths.chunks(500) {
         let marks = vec!["?"; chunk.len()].join(", ");
         let sql = format!("DELETE FROM media_files WHERE path IN ({marks})");
@@ -298,18 +299,18 @@ async fn delete(state: &AppState, paths: &[String]) -> sqlx::Result<()> {
         for path in chunk {
             query = query.bind(path);
         }
-        query.execute(state.db()).await?;
+        query.execute(db).await?;
     }
     Ok(())
 }
 
 async fn upsert(
-    state: &AppState,
+    db: &Pool,
     library_id: i64,
     batch: &[(Kind, DiskFile, Result<ProbeResult, ProbeError>)],
     now: Ts,
 ) -> anyhow::Result<()> {
-    let mut tx = state.db().begin().await?;
+    let mut tx = db.begin().await?;
     for (_kind, file, result) in batch {
         let (container, duration_ms, bit_rate, streams, chapters, probe_error) = match result {
             Ok(r) => (
@@ -374,17 +375,17 @@ fn probe_error(error: &ProbeError) -> String {
 
 /// Pairs the subtitle files with the library's videos and brings subtitle_files in line. After
 /// the media files are saved, so new ones have ids to pair subtitles with.
-async fn sync_subtitles(state: &AppState, library_id: i64, found: &[Found]) -> anyhow::Result<()> {
+async fn sync_subtitles(db: &Pool, library_id: i64, found: &[Found]) -> anyhow::Result<()> {
     let videos: Vec<(String, i64)> =
         sqlx::query_as("SELECT path, id FROM media_files WHERE library_id = ?")
             .bind(library_id)
-            .fetch_all(state.db())
+            .fetch_all(db)
             .await?;
     let videos: HashMap<String, i64> = videos.into_iter().collect();
 
     let rows = sidecars::match_videos(&videos, found);
 
-    let mut tx = state.db().begin().await?;
+    let mut tx = db.begin().await?;
     for row in &rows {
         sqlx::query(
             "INSERT INTO subtitle_files (file_id, path, size_bytes, mtime, codec, language, title, \

@@ -1,12 +1,12 @@
-//! [`sheets`] makes and finds one file's thumbnails; [`Queue`] makes them in the background, so
+//! [`sheets`] makes and finds one file's thumbnails; [`Trickplay`] makes them in the background, so
 //! a request never waits for ffmpeg. Files wait in a queue, and up to `workers` of them are made
 //! at once, each by its own ffmpeg at lower priority (see `ffmpeg`).
 //!
 //! What gets queued: the files without thumbnails of libraries with `auto_trickplay` on, when
-//! the nightly window opens ([`queue_due`]; checked once a minute), and whatever an admin asks
-//! for ([`enqueue_library`]), at once, auto trickplay or not. When the window closes the files
+//! the nightly window opens ([`Trickplay::queue_due`]; checked once a minute), and whatever an admin asks
+//! for ([`Trickplay::enqueue_library`]), at once, auto trickplay or not. When the window closes the files
 //! still waiting are dropped; those being made finish. A file ffmpeg failed on is left out of
-//! the nightly queueing, restarts included, until it changes; [`enqueue_library`] retries it.
+//! the nightly queueing, restarts included, until it changes; [`Trickplay::enqueue_library`] retries it.
 //!
 //! Each file's outcome is published on [`TOPIC`] as the event `trickplay`, with the payload
 //! `{"fileId": 1, "outcome": "made" | "unavailable" | "failed", "message": ...}`.
@@ -18,7 +18,8 @@ pub mod failure;
 pub mod sheets;
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::NaiveDateTime;
@@ -26,12 +27,15 @@ use serde::Serialize;
 use serde_json::json;
 use sqlx::FromRow;
 
-use crate::db::TsUsec;
+use crate::config::SharedSettings;
 use crate::db::models;
-use crate::media::MediaFile;
-use crate::state::AppState;
+use crate::db::{Pool, TsUsec};
+use crate::error::ApiError;
+use crate::events::Events;
+use crate::ffmpeg::Ffmpeg;
+use crate::media::{Media, MediaFile};
 
-pub use sheets::{Layout, LayoutError, MakeError, generate, layout, made_layout, ready, sheet};
+pub use sheets::{Layout, LayoutError, MakeError, Params};
 
 /// The events topic each file's outcome goes out on.
 pub const TOPIC: &str = "trickplay";
@@ -72,15 +76,59 @@ struct Inner {
     window_opened: Option<NaiveDateTime>,
 }
 
-/// Handle kept in `AppState::services`.
-pub struct Queue {
-    inner: Mutex<Inner>,
+/// Makes and finds trickplay thumbnails, and queues them for the background workers. Cheap to
+/// clone.
+#[derive(Clone)]
+pub struct Trickplay {
+    db: Pool,
+    events: Events,
+    ffmpeg: Ffmpeg,
+    media: Media,
+    settings: SharedSettings,
+    data_dir: PathBuf,
+    inner: Arc<Mutex<Inner>>,
 }
 
-impl Queue {
-    pub fn new() -> Self {
-        Queue {
-            inner: Mutex::new(Inner::default()),
+#[derive(Debug, thiserror::Error)]
+pub enum TrickplayError {
+    #[error("not found")]
+    NotFound,
+    #[error("trickplay is turned off")]
+    Disabled,
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+    #[error(transparent)]
+    Other(#[from] anyhow::Error),
+}
+
+impl From<TrickplayError> for ApiError {
+    fn from(e: TrickplayError) -> Self {
+        match e {
+            TrickplayError::NotFound => ApiError::not_found(),
+            TrickplayError::Disabled => ApiError::trickplay_disabled(),
+            TrickplayError::Db(e) => e.into(),
+            TrickplayError::Other(e) => e.into(),
+        }
+    }
+}
+
+impl Trickplay {
+    pub fn new(
+        db: Pool,
+        events: Events,
+        ffmpeg: Ffmpeg,
+        media: Media,
+        settings: SharedSettings,
+        data_dir: PathBuf,
+    ) -> Self {
+        Trickplay {
+            db,
+            events,
+            ffmpeg,
+            media,
+            settings,
+            data_dir,
+            inner: Arc::default(),
         }
     }
 
@@ -104,7 +152,7 @@ impl Queue {
     }
 
     /// Queues the files not queued or being made already, and starts workers. How many were new.
-    fn queue(&self, state: &AppState, ids: &[i64]) -> usize {
+    fn queue(&self, ids: &[i64]) -> usize {
         let new = {
             let mut inner = self.inner.lock().unwrap();
             // A new batch: progress counts from here.
@@ -125,7 +173,7 @@ impl Queue {
         if new > 0 {
             tracing::info!("Queued {new} file(s) for trickplay");
         }
-        start_workers(state);
+        self.start_workers();
         new
     }
 
@@ -138,7 +186,7 @@ impl Queue {
     }
 
     /// What's running, waiting and failed: the API's `TrickplayStatus`.
-    pub async fn status(&self, state: &AppState) -> sqlx::Result<TrickplayStatus> {
+    pub async fn status(&self) -> sqlx::Result<TrickplayStatus> {
         let (queued, next, mut running, completed, batch_done, batch_total) = {
             let inner = self.inner.lock().unwrap();
             (
@@ -156,18 +204,18 @@ impl Queue {
             )
         };
         running.sort_by_key(|r| r.started_at);
-        let failures = failure::current(state.db(), Some(FAILURES_SHOWN)).await?;
+        let failures = failure::current(&self.db, Some(FAILURES_SHOWN)).await?;
         let ids: Vec<i64> = next
             .iter()
             .copied()
             .chain(running.iter().map(|r| r.file_id))
             .chain(failures.iter().map(|f| f.file_id))
             .collect();
-        let labels = labels(state, &ids).await?;
+        let labels = labels(&self.db, &ids).await?;
         let label = |id: i64| labels.get(&id).cloned().unwrap_or_else(Label::unknown);
         Ok(TrickplayStatus {
-            enabled: state.settings().trickplay_enabled,
-            workers: workers(state),
+            enabled: self.settings.get().trickplay_enabled,
+            workers: self.workers(),
             queued,
             next: next
                 .iter()
@@ -197,233 +245,239 @@ impl Queue {
                 .collect(),
         })
     }
-}
 
-impl Default for Queue {
-    fn default() -> Self {
-        Self::new()
+    /// Half the cores, from one to four: they run niced, but each is a whole ffmpeg decoding a
+    /// film.
+    fn workers(&self) -> usize {
+        match self.settings.get().trickplay_workers {
+            Some(n) => n.max(1) as usize,
+            None => std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .div_euclid(2)
+                .clamp(1, 4),
+        }
     }
-}
 
-/// Half the cores, from one to four: they run niced, but each is a whole ffmpeg decoding a film.
-fn workers(state: &AppState) -> usize {
-    match state.settings().trickplay_workers {
-        Some(n) => n.max(1) as usize,
-        None => std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .div_euclid(2)
-            .clamp(1, 4),
-    }
-}
-
-/// Starts workers on the files waiting, up to the number allowed.
-fn start_workers(state: &AppState) {
-    let limit = workers(state);
-    let queue = &state.services.trickplay;
-    loop {
-        let next = {
-            let mut inner = queue.inner.lock().unwrap();
-            if inner.running.len() < limit {
-                inner.queue.pop_front().inspect(|id| {
-                    inner.running.push(Running {
-                        file_id: *id,
-                        started_at: TsUsec::now(),
-                        done: 0,
-                        total: 0,
-                    });
-                })
-            } else {
-                None
-            }
-        };
-        let Some(file_id) = next else { break };
-        let state = state.clone();
-        tokio::spawn(async move {
-            // The work runs in a task of its own, so a panic is a failed file, not a lost worker.
-            let worker = {
-                let state = state.clone();
-                tokio::spawn(async move { make(&state, file_id).await })
-            };
-            let outcome = match worker.await {
-                Ok(outcome) => outcome,
-                Err(e) => {
-                    tracing::error!("Trickplay for file {file_id} crashed: {e}");
-                    Outcome::Failed(e.to_string())
+    /// Starts workers on the files waiting, up to the number allowed.
+    fn start_workers(&self) {
+        let limit = self.workers();
+        loop {
+            let next = {
+                let mut inner = self.inner.lock().unwrap();
+                if inner.running.len() < limit {
+                    inner.queue.pop_front().inspect(|id| {
+                        inner.running.push(Running {
+                            file_id: *id,
+                            started_at: TsUsec::now(),
+                            done: 0,
+                            total: 0,
+                        });
+                    })
+                } else {
+                    None
                 }
             };
-            finish(&state, file_id, outcome);
-        });
+            let Some(file_id) = next else { break };
+            let trickplay = self.clone();
+            tokio::spawn(async move {
+                // The work runs in a task of its own, so a panic is a failed file, not a lost
+                // worker.
+                let worker = {
+                    let trickplay = trickplay.clone();
+                    tokio::spawn(async move { trickplay.make(file_id).await })
+                };
+                let outcome = match worker.await {
+                    Ok(outcome) => outcome,
+                    Err(e) => {
+                        tracing::error!("Trickplay for file {file_id} crashed: {e}");
+                        Outcome::Failed(e.to_string())
+                    }
+                };
+                trickplay.finish(file_id, outcome);
+            });
+        }
     }
-}
 
-fn finish(state: &AppState, file_id: i64, outcome: Outcome) {
-    {
-        let mut inner = state.services.trickplay.inner.lock().unwrap();
-        inner.running.retain(|r| r.file_id != file_id);
-        inner.pending.remove(&file_id);
-        if outcome == Outcome::Made {
-            inner.completed += 1;
-        }
-        inner.batch_done += 1;
-    }
-    let (name, message) = match &outcome {
-        Outcome::Made => ("made", None),
-        Outcome::Unavailable => ("unavailable", None),
-        Outcome::Failed(m) => ("failed", Some(m.clone())),
-    };
-    state.events.publish(
-        TOPIC,
-        "trickplay",
-        json!({ "fileId": file_id, "outcome": name, "message": message }),
-    );
-    start_workers(state);
-}
-
-/// Runs in the worker's task.
-async fn make(state: &AppState, file_id: i64) -> Outcome {
-    let file = match state.media.load_file(file_id).await {
-        Ok(Some(file)) => file,
-        Ok(None) => return Outcome::Unavailable,
-        Err(e) => return Outcome::Failed(e.to_string()),
-    };
-    let started = Instant::now();
-    let queue = &state.services.trickplay;
-    match generate(state, &file, |done, total| {
-        queue.progress(file_id, done, total)
-    })
-    .await
-    {
-        Ok(()) => {
-            let _ = failure::delete(state.db(), &[file_id]).await;
-            tracing::info!(
-                "Trickplay for {} made in {} ms",
-                file.path,
-                started.elapsed().as_millis()
-            );
-            Outcome::Made
-        }
-        Err(MakeError::Unavailable(message)) => {
-            tracing::debug!("No trickplay for {}: {message}", file.path);
-            Outcome::Unavailable
-        }
-        Err(MakeError::Failed(message)) => {
-            tracing::warn!("Trickplay for {} failed: {message}", file.path);
-            if let Err(e) = failure::record(state.db(), &file, &message).await {
-                tracing::error!(
-                    "Recording the trickplay failure of {} failed: {e}",
-                    file.path
-                );
+    fn finish(&self, file_id: i64, outcome: Outcome) {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.running.retain(|r| r.file_id != file_id);
+            inner.pending.remove(&file_id);
+            if outcome == Outcome::Made {
+                inner.completed += 1;
             }
-            Outcome::Failed(message)
+            inner.batch_done += 1;
         }
-    }
-}
-
-// --- what gets queued ------------------------------------------------------------------------
-
-/// The library's probed files without thumbnails.
-async fn unmade(state: &AppState, library_id: i64) -> sqlx::Result<Vec<MediaFile>> {
-    let rows: Vec<models::MediaFile> = sqlx::query_as(
-        "SELECT * FROM media_files WHERE library_id = ? AND probe_error IS NULL ORDER BY path",
-    )
-    .bind(library_id)
-    .fetch_all(state.db())
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(MediaFile::from)
-        .filter(|f| !ready(state, f))
-        .collect())
-}
-
-/// Queues trickplay for a library's files that have none, whether or not it has auto trickplay
-/// on, retrying those ffmpeg failed on.
-/// `libraries::queue_trickplay` checks that trickplay is on first. Returns how many were queued:
-/// files made, queued or being made already don't count.
-pub async fn enqueue_library(state: &AppState, library_id: i64) -> anyhow::Result<usize> {
-    anyhow::ensure!(
-        state.settings().trickplay_enabled,
-        "trickplay is turned off"
-    );
-    let ids: Vec<i64> = unmade(state, library_id)
-        .await?
-        .into_iter()
-        .map(|f| f.id)
-        .collect();
-    failure::delete(state.db(), &ids).await?;
-    Ok(state.services.trickplay.queue(state, &ids))
-}
-
-/// Queues the files of every library with auto trickplay on that have no thumbnails and haven't
-/// failed as they are now: what the nightly window does as it opens. Returns how many were
-/// queued.
-pub async fn queue_due(state: &AppState) -> anyhow::Result<usize> {
-    let failed: HashSet<i64> = failure::current(state.db(), None)
-        .await?
-        .into_iter()
-        .map(|f| f.file_id)
-        .collect();
-    let libraries: Vec<(i64,)> =
-        sqlx::query_as("SELECT id FROM libraries WHERE auto_trickplay ORDER BY id")
-            .fetch_all(state.db())
-            .await?;
-    let mut ids = vec![];
-    for (library_id,) in libraries {
-        ids.extend(
-            unmade(state, library_id)
-                .await?
-                .into_iter()
-                .map(|f| f.id)
-                .filter(|id| !failed.contains(id)),
+        let (name, message) = match &outcome {
+            Outcome::Made => ("made", None),
+            Outcome::Unavailable => ("unavailable", None),
+            Outcome::Failed(m) => ("failed", Some(m.clone())),
+        };
+        self.events.publish(
+            TOPIC,
+            "trickplay",
+            json!({ "fileId": file_id, "outcome": name, "message": message }),
         );
+        self.start_workers();
     }
-    Ok(state.services.trickplay.queue(state, &ids))
-}
 
-/// What the nightly window did since the last check: queue files as it opens, drop the waiting
-/// ones as it closes.
-async fn check_window(state: &AppState) {
-    let opened = crate::nightly_window::opened_at_now(&state.settings);
-    let queue = &state.services.trickplay;
-    {
-        let mut inner = queue.inner.lock().unwrap();
-        if inner.window_opened == opened {
-            return;
+    /// Runs in the worker's task.
+    async fn make(&self, file_id: i64) -> Outcome {
+        let file = match self.media.load_file(file_id).await {
+            Ok(Some(file)) => file,
+            Ok(None) => return Outcome::Unavailable,
+            Err(e) => return Outcome::Failed(e.to_string()),
+        };
+        let started = Instant::now();
+        match self
+            .generate(&file, |done, total| self.progress(file_id, done, total))
+            .await
+        {
+            Ok(()) => {
+                let _ = failure::delete(&self.db, &[file_id]).await;
+                tracing::info!(
+                    "Trickplay for {} made in {} ms",
+                    file.path,
+                    started.elapsed().as_millis()
+                );
+                Outcome::Made
+            }
+            Err(MakeError::Unavailable(message)) => {
+                tracing::debug!("No trickplay for {}: {message}", file.path);
+                Outcome::Unavailable
+            }
+            Err(MakeError::Failed(message)) => {
+                tracing::warn!("Trickplay for {} failed: {message}", file.path);
+                if let Err(e) = failure::record(&self.db, &file, &message).await {
+                    tracing::error!(
+                        "Recording the trickplay failure of {} failed: {e}",
+                        file.path
+                    );
+                }
+                Outcome::Failed(message)
+            }
         }
-        inner.window_opened = opened;
     }
-    if opened.is_none() {
-        let dropped = queue.drop_waiting();
-        tracing::info!("Trickplay window closed: dropped {dropped} waiting file(s)");
-    } else {
-        tracing::info!("Trickplay window open: queueing files without thumbnails");
-        let state = state.clone();
+
+    // --- what gets queued --------------------------------------------------------------------
+
+    /// The library's probed files without thumbnails.
+    async fn unmade(&self, library_id: i64) -> sqlx::Result<Vec<MediaFile>> {
+        let rows: Vec<models::MediaFile> = sqlx::query_as(
+            "SELECT * FROM media_files WHERE library_id = ? AND probe_error IS NULL ORDER BY path",
+        )
+        .bind(library_id)
+        .fetch_all(&self.db)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(MediaFile::from)
+            .filter(|f| !self.ready(f))
+            .collect())
+    }
+
+    /// Queues trickplay (seek-bar thumbnails) for the library's files that have none, retrying
+    /// those that failed. Returns how many files were queued (0 when all are made or queued).
+    pub async fn queue_trickplay(&self, library_id: i64) -> Result<usize, TrickplayError> {
+        let library = self
+            .media
+            .load_library(library_id)
+            .await?
+            .ok_or(TrickplayError::NotFound)?;
+        if !self.settings.get().trickplay_enabled {
+            return Err(TrickplayError::Disabled);
+        }
+        Ok(self.enqueue_library(library.id).await?)
+    }
+
+    /// Queues trickplay for a library's files that have none, whether or not it has auto
+    /// trickplay on, retrying those ffmpeg failed on. [`Trickplay::queue_trickplay`] checks that
+    /// trickplay is on first. Returns how many were queued: files made, queued or being made
+    /// already don't count.
+    pub async fn enqueue_library(&self, library_id: i64) -> anyhow::Result<usize> {
+        anyhow::ensure!(
+            self.settings.get().trickplay_enabled,
+            "trickplay is turned off"
+        );
+        let ids: Vec<i64> = self
+            .unmade(library_id)
+            .await?
+            .into_iter()
+            .map(|f| f.id)
+            .collect();
+        failure::delete(&self.db, &ids).await?;
+        Ok(self.queue(&ids))
+    }
+
+    /// Queues the files of every library with auto trickplay on that have no thumbnails and
+    /// haven't failed as they are now: what the nightly window does as it opens. Returns how many
+    /// were queued.
+    pub async fn queue_due(&self) -> anyhow::Result<usize> {
+        let failed: HashSet<i64> = failure::current(&self.db, None)
+            .await?
+            .into_iter()
+            .map(|f| f.file_id)
+            .collect();
+        let libraries: Vec<(i64,)> =
+            sqlx::query_as("SELECT id FROM libraries WHERE auto_trickplay ORDER BY id")
+                .fetch_all(&self.db)
+                .await?;
+        let mut ids = vec![];
+        for (library_id,) in libraries {
+            ids.extend(
+                self.unmade(library_id)
+                    .await?
+                    .into_iter()
+                    .map(|f| f.id)
+                    .filter(|id| !failed.contains(id)),
+            );
+        }
+        Ok(self.queue(&ids))
+    }
+
+    /// What the nightly window did since the last check: queue files as it opens, drop the
+    /// waiting ones as it closes.
+    async fn check_window(&self) {
+        let opened = crate::nightly_window::opened_at_now(&self.settings);
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.window_opened == opened {
+                return;
+            }
+            inner.window_opened = opened;
+        }
+        if opened.is_none() {
+            let dropped = self.drop_waiting();
+            tracing::info!("Trickplay window closed: dropped {dropped} waiting file(s)");
+        } else {
+            tracing::info!("Trickplay window open: queueing files without thumbnails");
+            let trickplay = self.clone();
+            tokio::spawn(async move {
+                if let Err(e) = trickplay.queue_due().await {
+                    tracing::error!("Queueing trickplay failed: {e:#}");
+                }
+            });
+        }
+    }
+
+    /// Starts the background work (from `AppState::start`): the nightly window's check, once a
+    /// minute.
+    pub fn spawn(&self) {
+        if !self.settings.get().trickplay_enabled {
+            tracing::info!("Trickplay is turned off");
+        }
+        let trickplay = self.clone();
         tokio::spawn(async move {
-            if let Err(e) = queue_due(&state).await {
-                tracing::error!("Queueing trickplay failed: {e:#}");
+            let mut tick = tokio::time::interval(CHECK_EVERY);
+            loop {
+                tick.tick().await;
+                if trickplay.settings.get().trickplay_enabled {
+                    trickplay.check_window().await;
+                }
             }
         });
     }
-}
-
-/// Starts the background work (from `AppState::start`): the nightly window's check, once a
-/// minute.
-pub async fn start(state: &AppState) -> anyhow::Result<()> {
-    if !state.settings().trickplay_enabled {
-        tracing::info!("Trickplay is turned off");
-    }
-    let state = state.clone();
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(CHECK_EVERY);
-        loop {
-            tick.tick().await;
-            if state.settings().trickplay_enabled {
-                check_window(&state).await;
-            }
-        }
-    });
-    Ok(())
 }
 
 // --- labels and status -----------------------------------------------------------------------
@@ -496,7 +550,7 @@ impl LabelRow {
 
 /// What each file is of: the movie, or the show and "S01E02 · Title" for an episode. A file the
 /// organizer hasn't matched is labelled with its name. Files gone since are left out.
-async fn labels(state: &AppState, file_ids: &[i64]) -> sqlx::Result<HashMap<i64, Label>> {
+async fn labels(db: &Pool, file_ids: &[i64]) -> sqlx::Result<HashMap<i64, Label>> {
     let ids: HashSet<i64> = file_ids.iter().copied().collect();
     if ids.is_empty() {
         return Ok(HashMap::new());
@@ -519,7 +573,7 @@ async fn labels(state: &AppState, file_ids: &[i64]) -> sqlx::Result<HashMap<i64,
          WHERE f.id IN ({list}) ORDER BY f.id, l.item_id"
     );
     let rows: Vec<LabelRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .fetch_all(state.db())
+        .fetch_all(db)
         .await?;
     let mut labels = HashMap::new();
     for row in rows {

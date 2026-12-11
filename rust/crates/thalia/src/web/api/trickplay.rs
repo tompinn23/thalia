@@ -3,7 +3,7 @@
 //! A file's scrub-bar thumbnails ([`crate::trickplay`]): `GET /files/{fileId}/trickplay`
 //! (`getTrickplay`) says how they're laid out and where the sheets are, and
 //! `GET /files/{fileId}/trickplay/{name}` (`getTrickplaySheet`) is one sheet, `<n>.jpg`. Both
-//! serve only what the trickplay queue has made: until then, 404.
+//! serve only what the trickplay workers have made: until then, 404.
 //!
 //! With `?mediaTokens=true` the sheet URLs carry a media token (`?t=`), for a player that can't
 //! send an `Authorization` header.
@@ -21,10 +21,10 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ApiError, ApiResult, OrNotFound};
-use crate::media::MediaFile;
-use crate::media_tokens::Grant;
+use crate::media::{Media, MediaFile};
+use crate::media_tokens::{Grant, MediaTokens};
 use crate::state::AppState;
-use crate::trickplay::{self, LayoutError};
+use crate::trickplay::{LayoutError, Trickplay as Thumbnails};
 use crate::web::auth::Auth;
 use crate::web::params;
 
@@ -53,23 +53,21 @@ struct Trickplay {
 }
 
 async fn show(
-    State(state): State<AppState>,
+    State(media): State<Media>,
+    State(trickplay): State<Thumbnails>,
+    State(media_tokens): State<MediaTokens>,
     auth: Auth,
     Path(file_id): Path<String>,
     Query(query): Query<ShowQuery>,
 ) -> ApiResult<Json<Trickplay>> {
     auth.require("playback")?;
-    let file = file(&state, &file_id).await?;
-    let layout = trickplay::made_layout(&state, &file)
-        .await
-        .map_err(|e| match e {
-            LayoutError::Unavailable(message) => ApiError::unavailable(message),
-            LayoutError::NotFound => ApiError::not_found(),
-        })?;
+    let file = file(&media, &file_id).await?;
+    let layout = trickplay.made_layout(&file).await.map_err(|e| match e {
+        LayoutError::Unavailable(message) => ApiError::unavailable(message),
+        LayoutError::NotFound => ApiError::not_found(),
+    })?;
     let suffix = if query.media_tokens.as_deref() == Some("true") {
-        let token = state
-            .media_tokens
-            .issue(&Grant::Trickplay(file.id), auth.user.id);
+        let token = media_tokens.issue(&Grant::Trickplay(file.id), auth.user.id);
         format!("?t={token}")
     } else {
         String::new()
@@ -89,25 +87,26 @@ async fn show(
 }
 
 async fn sheet(
-    State(state): State<AppState>,
+    State(media): State<Media>,
+    State(trickplay): State<Thumbnails>,
     auth: Auth,
     Path((file_id, name)): Path<(String, String)>,
 ) -> ApiResult<Response> {
     auth.require("playback")?;
-    let file = file(&state, &file_id).await?;
+    let file = file(&media, &file_id).await?;
     static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{1,6})\.jpg$").unwrap());
     let n: u64 = NAME
         .captures(&name)
         .and_then(|c| c[1].parse().ok())
         .or_not_found()?;
-    let path = trickplay::sheet(&state, &file, n).or_not_found()?;
+    let path = trickplay.sheet(&file, n).or_not_found()?;
     // Changes only when the file does, and then its sheets are made afresh under a new name.
     send_file(&path, "image/jpeg").await
 }
 
-async fn file(state: &AppState, param: &str) -> ApiResult<MediaFile> {
+async fn file(media: &Media, param: &str) -> ApiResult<MediaFile> {
     let id = params::id(param)?;
-    state.media.get_file(id).await?.or_not_found()
+    media.get_file(id).await?.or_not_found()
 }
 
 /// A cached file as the response, for a day: `send_file` with `private, max-age=86400`.

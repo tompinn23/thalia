@@ -16,13 +16,13 @@ use std::sync::Arc;
 use futures::StreamExt;
 use sqlx::FromRow;
 
+use super::Segments;
 use super::chapters::{self, Found, Kind};
 use super::prints::{self, Print, Region};
 use crate::db::models;
 use crate::db::{Numeric, Pool, Ts};
 use crate::fingerprint;
 use crate::media::MediaFile;
-use crate::state::AppState;
 
 /// What the files were looked through with: a file looked through with less is done again.
 const CHAPTERS_VERSION: i64 = 1;
@@ -68,95 +68,94 @@ pub struct Analysed {
 /// being compared (`"Show · Season 2"`).
 pub type Progress = Arc<dyn Fn(Phase, usize, usize, Option<String>) + Send + Sync>;
 
-/// Looks through the library.
-pub async fn analyse(
-    state: &AppState,
-    library_id: i64,
-    progress: Progress,
-) -> anyhow::Result<Analysed> {
-    let db = state.db();
-    let fingerprints = prints::available(state).await;
-    let version = if fingerprints {
-        FINGERPRINTS_VERSION
-    } else {
-        CHAPTERS_VERSION
-    };
-    let episodes = episode_files(db, library_id).await?;
-    let movies = movie_files(db, library_id).await?;
-    let files: Vec<&MediaFile> = episodes
-        .iter()
-        .map(|e| &e.file)
-        .chain(movies.iter())
-        .collect();
-    let pending = pending(db, &files, version).await?;
+impl Segments {
+    /// Looks through the library.
+    pub async fn analyse(&self, library_id: i64, progress: Progress) -> anyhow::Result<Analysed> {
+        let db = &self.db;
+        let fingerprints = self.fingerprints_available().await;
+        let version = if fingerprints {
+            FINGERPRINTS_VERSION
+        } else {
+            CHAPTERS_VERSION
+        };
+        let episodes = episode_files(db, library_id).await?;
+        let movies = movie_files(db, library_id).await?;
+        let files: Vec<&MediaFile> = episodes
+            .iter()
+            .map(|e| &e.file)
+            .chain(movies.iter())
+            .collect();
+        let pending = pending(db, &files, version).await?;
 
-    if pending.is_empty() {
-        return Ok(Analysed::default());
-    }
-    tracing::info!(
-        "Segments for library {library_id}: {} file(s) to look through",
-        pending.len()
-    );
-    forget_changed(db, &pending).await?;
-
-    let todo: Vec<(&MediaFile, bool)> = episodes
-        .iter()
-        .map(|e| (&e.file, true))
-        .chain(movies.iter().map(|m| (m, false)))
-        .filter(|(file, _)| pending.contains(&file.id))
-        .collect();
-    progress(Phase::Chapters, 0, todo.len(), None);
-
-    let mut from_chapters = 0;
-    for (n, (file, episode)) in todo.iter().enumerate() {
-        let found = chapters::classify(&file.chapters, *episode, file.duration_ms);
-        for segment in &found {
-            if save(db, file.id, segment).await? {
-                from_chapters += 1;
-            }
+        if pending.is_empty() {
+            return Ok(Analysed::default());
         }
-        progress(Phase::Chapters, n + 1, todo.len(), None);
-    }
+        tracing::info!(
+            "Segments for library {library_id}: {} file(s) to look through",
+            pending.len()
+        );
+        forget_changed(db, &pending).await?;
 
-    let (seasons, from_fingerprints) = if fingerprints {
-        from_fingerprints(state, &episodes, &pending, &progress).await?
-    } else {
-        (0, 0)
-    };
+        let todo: Vec<(&MediaFile, bool)> = episodes
+            .iter()
+            .map(|e| (&e.file, true))
+            .chain(movies.iter().map(|m| (m, false)))
+            .filter(|(file, _)| pending.contains(&file.id))
+            .collect();
+        progress(Phase::Chapters, 0, todo.len(), None);
 
-    let now = Ts::now();
-    let analysed: Vec<&MediaFile> = files
-        .iter()
-        .copied()
-        .filter(|f| pending.contains(&f.id))
-        .collect();
-    for file in analysed {
-        sqlx::query(
-            "INSERT INTO segment_analysis (file_id, size_bytes, mtime, version, analyzed_at) \
+        let mut from_chapters = 0;
+        for (n, (file, episode)) in todo.iter().enumerate() {
+            let found = chapters::classify(&file.chapters, *episode, file.duration_ms);
+            for segment in &found {
+                if save(db, file.id, segment).await? {
+                    from_chapters += 1;
+                }
+            }
+            progress(Phase::Chapters, n + 1, todo.len(), None);
+        }
+
+        let (seasons, from_fingerprints) = if fingerprints {
+            self.compare_fingerprints(&episodes, &pending, &progress)
+                .await?
+        } else {
+            (0, 0)
+        };
+
+        let now = Ts::now();
+        let analysed: Vec<&MediaFile> = files
+            .iter()
+            .copied()
+            .filter(|f| pending.contains(&f.id))
+            .collect();
+        for file in analysed {
+            sqlx::query(
+                "INSERT INTO segment_analysis (file_id, size_bytes, mtime, version, analyzed_at) \
              VALUES (?, ?, ?, ?, ?) ON CONFLICT (file_id) DO UPDATE SET \
              size_bytes = excluded.size_bytes, mtime = excluded.mtime, \
              version = excluded.version, analyzed_at = excluded.analyzed_at",
-        )
-        .bind(file.id)
-        .bind(file.size_bytes)
-        .bind(file.mtime)
-        .bind(version)
-        .bind(now)
-        .execute(db)
-        .await?;
-    }
+            )
+            .bind(file.id)
+            .bind(file.size_bytes)
+            .bind(file.mtime)
+            .bind(version)
+            .bind(now)
+            .execute(db)
+            .await?;
+        }
 
-    let found = from_chapters + from_fingerprints;
-    tracing::info!(
-        "Segments for library {library_id}: {} file(s), {seasons} season(s) compared, \
+        let found = from_chapters + from_fingerprints;
+        tracing::info!(
+            "Segments for library {library_id}: {} file(s), {seasons} season(s) compared, \
          {found} segment(s) found",
-        pending.len()
-    );
-    Ok(Analysed {
-        files: pending.len(),
-        seasons,
-        segments: found,
-    })
+            pending.len()
+        );
+        Ok(Analysed {
+            files: pending.len(),
+            seasons,
+            segments: found,
+        })
+    }
 }
 
 /// The ids of the files not looked through as they are now, with this version.
@@ -201,115 +200,119 @@ async fn forget_changed(db: &Pool, pending: &HashSet<i64>) -> sqlx::Result<()> {
     Ok(())
 }
 
-async fn from_fingerprints(
-    state: &AppState,
-    episodes: &[Episode],
-    pending: &HashSet<i64>,
-    progress: &Progress,
-) -> anyhow::Result<(usize, usize)> {
-    // Episodes come ordered by season: one chunk per season.
-    let mut seasons: Vec<Vec<&Episode>> = vec![];
-    for episode in episodes {
-        match seasons.last_mut() {
-            Some(season) if season[0].season_id == episode.season_id => season.push(episode),
-            _ => seasons.push(vec![episode]),
+impl Segments {
+    async fn compare_fingerprints(
+        &self,
+        episodes: &[Episode],
+        pending: &HashSet<i64>,
+        progress: &Progress,
+    ) -> anyhow::Result<(usize, usize)> {
+        // Episodes come ordered by season: one chunk per season.
+        let mut seasons: Vec<Vec<&Episode>> = vec![];
+        for episode in episodes {
+            match seasons.last_mut() {
+                Some(season) if season[0].season_id == episode.season_id => season.push(episode),
+                _ => seasons.push(vec![episode]),
+            }
         }
-    }
-    let due: Vec<Vec<&Episode>> = seasons
-        .into_iter()
-        .filter(|season| season.len() >= 2 && season.iter().any(|e| pending.contains(&e.file.id)))
-        .collect();
-
-    let (mut compared, mut found) = (0, 0);
-    for (n, season) in due.iter().enumerate() {
-        let label = season[0].season_label.clone();
-        progress(Phase::Fingerprints, n, due.len(), Some(label.clone()));
-        let saved = compare_season(state, season).await?;
-        tracing::info!("Segments: {label}: {saved} segment(s)");
-        progress(Phase::Fingerprints, n + 1, due.len(), None);
-        compared += 1;
-        found += saved;
-    }
-    Ok((compared, found))
-}
-
-async fn compare_season(state: &AppState, season: &[&Episode]) -> anyhow::Result<usize> {
-    let mut ordered: Vec<&Episode> = season.to_vec();
-    ordered.sort_by_key(|e| (e.episode_number.unwrap_or(i64::MAX), e.file.id));
-    let concurrency = state.settings().segments_threads.max(1) as usize;
-    let item_ms = fingerprint::item_ms();
-    let min_items = (15_000.0 / item_ms) as i64;
-    let max_shift = (180_000.0 / item_ms) as i64;
-
-    let mut total = 0;
-    for region in [Region::Intro, Region::Credits] {
-        let owned: Vec<(AppState, MediaFile)> = ordered
-            .iter()
-            .map(|e| (state.clone(), e.file.clone()))
+        let due: Vec<Vec<&Episode>> = seasons
+            .into_iter()
+            .filter(|season| {
+                season.len() >= 2 && season.iter().any(|e| pending.contains(&e.file.id))
+            })
             .collect();
-        let prints: Vec<Option<Print>> = futures::stream::iter(owned)
-            .map(|(state, file)| async move { fingerprint_of(&state, &file, region).await })
-            .buffered(concurrency)
-            .collect()
-            .await;
-        let prints = Arc::new(prints);
-        let count = prints.len();
 
-        let mut candidates: HashMap<usize, Vec<(i64, i64)>> = HashMap::new();
-        for i in 0..count {
-            for j in (i + 1)..=(count - 1).min(i + NEIGHBOURS) {
-                let (Some(a), Some(b)) = (&prints[i], &prints[j]) else {
-                    continue;
-                };
-                let (ai, bi) = (a.items.clone(), b.items.clone());
-                // CPU-bound: off the async runtime.
-                let found = tokio::task::spawn_blocking(move || {
-                    fingerprint::longest_shared(&ai, &bi, max_shift, min_items)
-                })
-                .await?;
-                if let Some(m) = found {
-                    candidates
-                        .entry(i)
-                        .or_default()
-                        .push(candidate(a, m.a_start, m.a_end));
-                    candidates
-                        .entry(j)
-                        .or_default()
-                        .push(candidate(b, m.b_start, m.b_end));
+        let (mut compared, mut found) = (0, 0);
+        for (n, season) in due.iter().enumerate() {
+            let label = season[0].season_label.clone();
+            progress(Phase::Fingerprints, n, due.len(), Some(label.clone()));
+            let saved = self.compare_season(season).await?;
+            tracing::info!("Segments: {label}: {saved} segment(s)");
+            progress(Phase::Fingerprints, n + 1, due.len(), None);
+            compared += 1;
+            found += saved;
+        }
+        Ok((compared, found))
+    }
+
+    async fn compare_season(&self, season: &[&Episode]) -> anyhow::Result<usize> {
+        let mut ordered: Vec<&Episode> = season.to_vec();
+        ordered.sort_by_key(|e| (e.episode_number.unwrap_or(i64::MAX), e.file.id));
+        let concurrency = self.settings.get().segments_threads.max(1) as usize;
+        let item_ms = fingerprint::item_ms();
+        let min_items = (15_000.0 / item_ms) as i64;
+        let max_shift = (180_000.0 / item_ms) as i64;
+
+        let mut total = 0;
+        for region in [Region::Intro, Region::Credits] {
+            let owned: Vec<(Segments, MediaFile)> = ordered
+                .iter()
+                .map(|e| (self.clone(), e.file.clone()))
+                .collect();
+            let prints: Vec<Option<Print>> = futures::stream::iter(owned)
+                .map(|(segments, file)| async move { segments.fingerprint_of(&file, region).await })
+                .buffered(concurrency)
+                .collect()
+                .await;
+            let prints = Arc::new(prints);
+            let count = prints.len();
+
+            let mut candidates: HashMap<usize, Vec<(i64, i64)>> = HashMap::new();
+            for i in 0..count {
+                for j in (i + 1)..=(count - 1).min(i + NEIGHBOURS) {
+                    let (Some(a), Some(b)) = (&prints[i], &prints[j]) else {
+                        continue;
+                    };
+                    let (ai, bi) = (a.items.clone(), b.items.clone());
+                    // CPU-bound: off the async runtime.
+                    let found = tokio::task::spawn_blocking(move || {
+                        fingerprint::longest_shared(&ai, &bi, max_shift, min_items)
+                    })
+                    .await?;
+                    if let Some(m) = found {
+                        candidates
+                            .entry(i)
+                            .or_default()
+                            .push(candidate(a, m.a_start, m.a_end));
+                        candidates
+                            .entry(j)
+                            .or_default()
+                            .push(candidate(b, m.b_start, m.b_end));
+                    }
+                }
+            }
+
+            for (i, episode) in ordered.iter().enumerate() {
+                let found = consensus(
+                    region,
+                    candidates.get(&i).map_or(&[], Vec::as_slice),
+                    episode.file.duration_ms,
+                );
+                if let Some(segment) = found
+                    && save(&self.db, episode.file.id, &segment).await?
+                {
+                    total += 1;
                 }
             }
         }
-
-        for (i, episode) in ordered.iter().enumerate() {
-            let found = consensus(
-                region,
-                candidates.get(&i).map_or(&[], Vec::as_slice),
-                episode.file.duration_ms,
-            );
-            if let Some(segment) = found
-                && save(state.db(), episode.file.id, &segment).await?
-            {
-                total += 1;
-            }
-        }
+        Ok(total)
     }
-    Ok(total)
-}
 
-/// None when there's none; a failure is logged, and the episode left out of the comparisons.
-async fn fingerprint_of(state: &AppState, file: &MediaFile, region: Region) -> Option<Print> {
-    match prints::of(state, file, region).await {
-        Ok(Some(print)) => {
-            let items = fingerprint::without_silence(&print.items);
-            Some(Print {
-                items: Arc::new(items),
-                offset_ms: print.offset_ms,
-            })
-        }
-        Ok(None) => None,
-        Err(message) => {
-            tracing::warn!("Segments: {message}");
-            None
+    /// None when there's none; a failure is logged, and the episode left out of the comparisons.
+    async fn fingerprint_of(&self, file: &MediaFile, region: Region) -> Option<Print> {
+        match prints::of(&self.ffmpeg, &self.data_dir, file, region).await {
+            Ok(Some(print)) => {
+                let items = fingerprint::without_silence(&print.items);
+                Some(Print {
+                    items: Arc::new(items),
+                    offset_ms: print.offset_ms,
+                })
+            }
+            Ok(None) => None,
+            Err(message) => {
+                tracing::warn!("Segments: {message}");
+                None
+            }
         }
     }
 }

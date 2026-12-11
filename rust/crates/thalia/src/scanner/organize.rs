@@ -9,11 +9,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
 use crate::media::ItemType;
+use crate::scanner::Scanner;
 use crate::scanner::item_sync::{self, Counts};
 use crate::scanner::names::{self, Name};
 use crate::scanner::naming_template::{self, NamingTemplate};
 use crate::scanner::sort_titles;
-use crate::state::AppState;
 
 const MAX_EXAMPLES: usize = 50;
 
@@ -105,72 +105,74 @@ enum Planned {
     Unmatched(String),
 }
 
-/// Organizes a library's probed files into its item tree and saves it (see
-/// [`item_sync`]). Logs a summary and returns what changed.
-pub async fn organize(state: &AppState, library_id: i64) -> anyhow::Result<Counts> {
-    let started = Instant::now();
-    let library = state
-        .media
-        .load_library(library_id)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("library {library_id} not found"))?;
+impl Scanner {
+    /// Organizes a library's probed files into its item tree and saves it (see
+    /// [`item_sync`]). Logs a summary and returns what changed.
+    pub async fn organize(&self, library_id: i64) -> anyhow::Result<Counts> {
+        let started = Instant::now();
+        let library = self
+            .media
+            .load_library(library_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("library {library_id} not found"))?;
 
-    let files: Vec<(i64, String)> = sqlx::query_as(
+        let files: Vec<(i64, String)> = sqlx::query_as(
         "SELECT id, path FROM media_files WHERE library_id = ? AND probe_error IS NULL ORDER BY path",
     )
     .bind(library_id)
-    .fetch_all(state.db())
+    .fetch_all(&self.db)
     .await?;
-    let files: Vec<PlanFile> = files
-        .into_iter()
-        .map(|(id, path)| PlanFile { id, path })
-        .collect();
+        let files: Vec<PlanFile> = files
+            .into_iter()
+            .map(|(id, path)| PlanFile { id, path })
+            .collect();
 
-    let naming = library.naming.clone().unwrap_or_default();
-    let compile = |source: &Option<String>| -> anyhow::Result<Option<NamingTemplate>> {
-        match source {
-            None => Ok(None),
-            Some(s) => Ok(Some(
-                naming_template::compile(s).map_err(anyhow::Error::msg)?,
-            )),
-        }
-    };
-    let templates = Templates {
-        show_folder: compile(&naming.show_folder)?,
-        season_folder: compile(&naming.season_folder)?,
-        episode: compile(&naming.episode)?,
-        movie_folder: compile(&naming.movie_folder)?,
-        movie_file: compile(&naming.movie_file)?,
-    };
+        let naming = library.naming.clone().unwrap_or_default();
+        let compile = |source: &Option<String>| -> anyhow::Result<Option<NamingTemplate>> {
+            match source {
+                None => Ok(None),
+                Some(s) => Ok(Some(
+                    naming_template::compile(s).map_err(anyhow::Error::msg)?,
+                )),
+            }
+        };
+        let templates = Templates {
+            show_folder: compile(&naming.show_folder)?,
+            season_folder: compile(&naming.season_folder)?,
+            episode: compile(&naming.episode)?,
+            movie_folder: compile(&naming.movie_folder)?,
+            movie_file: compile(&naming.movie_file)?,
+        };
 
-    let plan_library = PlanLibrary {
-        library_type: library.library_type.clone(),
-        roots: library.roots.iter().map(|r| r.path.clone()).collect(),
-    };
-    let plan = plan(&plan_library, &files, &templates);
-    let counts = item_sync::sync(state, library.id, &plan).await?;
+        let plan_library = PlanLibrary {
+            library_type: library.library_type.clone(),
+            roots: library.roots.iter().map(|r| r.path.clone()).collect(),
+        };
+        let plan = plan(&plan_library, &files, &templates);
+        let counts = item_sync::sync(&self.db, library.id, &plan).await?;
 
-    tracing::info!(
-        "Organized {} in {} ms: {} created, {} updated, {} removed, {} links added, {} removed; \
+        tracing::info!(
+            "Organized {} in {} ms: {} created, {} updated, {} removed, {} links added, {} removed; \
          {} by template, {} by fallback, {} skipped, {} unmatched{}",
-        library.name,
-        started.elapsed().as_millis(),
-        counts.created,
-        counts.updated,
-        counts.removed,
-        counts.links_added,
-        counts.links_removed,
-        plan.by_template,
-        plan.by_fallback,
-        plan.skipped,
-        plan.unmatched,
-        plan.examples
-            .iter()
-            .map(|e| format!("\n  {e}"))
-            .collect::<String>()
-    );
+            library.name,
+            started.elapsed().as_millis(),
+            counts.created,
+            counts.updated,
+            counts.removed,
+            counts.links_added,
+            counts.links_removed,
+            plan.by_template,
+            plan.by_fallback,
+            plan.skipped,
+            plan.unmatched,
+            plan.examples
+                .iter()
+                .map(|e| format!("\n  {e}"))
+                .collect::<String>()
+        );
 
-    Ok(counts)
+        Ok(counts)
+    }
 }
 
 /// Plans the item tree for `files` of `library`. Pure: nothing is read or written.

@@ -1,4 +1,4 @@
-//! Library scans ([`crate::libraries`]):
+//! Library scans ([`crate::scanner`]):
 //!
 //! * `GET /libraries/{libraryId}/scans` (`listScans`, `library:read`): the newest 20
 //! * `POST /libraries/{libraryId}/scans` (`startScan`, `library:manage`): 409 with the queued or
@@ -23,7 +23,7 @@ use tokio::sync::broadcast;
 
 use crate::db::models::Scan;
 use crate::error::{ApiError, ApiResult};
-use crate::libraries::{self, SCANS_TOPIC, scan_json};
+use crate::scanner::{SCANS_TOPIC, Scanner, scan_json};
 use crate::state::AppState;
 use crate::web::auth::Auth;
 use crate::web::params;
@@ -38,45 +38,46 @@ pub fn routes() -> Router<AppState> {
 }
 
 async fn index(
-    State(state): State<AppState>,
+    State(scanner): State<Scanner>,
     auth: Auth,
     Path(library_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     auth.require("library:read")?;
     let id = params::id(&library_id)?;
-    let scans = libraries::list_scans(&state, id).await?;
+    let scans = scanner.list_scans(id).await?;
     Ok(Json(scans.iter().map(scan_json).collect()))
 }
 
 async fn create(
-    State(state): State<AppState>,
+    State(scanner): State<Scanner>,
     auth: Auth,
     Path(library_id): Path<String>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     auth.require("library:manage")?;
     let id = params::id(&library_id)?;
-    let scan = libraries::start_scan(&state, id).await?;
+    let scan = scanner.start_scan(id).await?;
     Ok((StatusCode::ACCEPTED, Json(scan_json(&scan))))
 }
 
 async fn show(
-    State(state): State<AppState>,
+    State(scanner): State<Scanner>,
     auth: Auth,
     Path(scan_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     auth.require("library:read")?;
     let id = params::id(&scan_id)?;
-    let scan = libraries::get_scan(&state, id)
+    let scan = scanner
+        .get_scan(id)
         .await?
         .ok_or_else(ApiError::not_found)?;
     Ok(Json(scan_json(&scan)))
 }
 
-async fn events(State(state): State<AppState>, auth: Auth) -> ApiResult<Response> {
+async fn events(State(scanner): State<Scanner>, auth: Auth) -> ApiResult<Response> {
     auth.require("library:read")?;
     // Subscribed before the snapshot, so no change falls between the two.
-    let rx = state.events.subscribe();
-    let active = libraries::list_active_scans(&state).await?;
+    let rx = scanner.subscribe();
+    let active = scanner.list_active_scans().await?;
     let first: Vec<Bytes> = active.iter().map(event).collect();
     let stream = futures::stream::unfold(
         (first.into_iter(), rx),

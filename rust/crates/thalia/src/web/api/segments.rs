@@ -9,7 +9,8 @@ use axum::{Json, Router};
 use serde::Serialize;
 
 use crate::error::{ApiResult, OrNotFound};
-use crate::segments;
+use crate::media::Media;
+use crate::segments::Segments;
 use crate::state::AppState;
 use crate::web::auth::Auth;
 use crate::web::params;
@@ -28,14 +29,15 @@ struct SegmentJson {
 }
 
 async fn index(
-    State(state): State<AppState>,
+    State(media): State<Media>,
+    State(segments): State<Segments>,
     auth: Auth,
     Path(file_id): Path<String>,
 ) -> ApiResult<Json<Vec<SegmentJson>>> {
     auth.require("playback")?;
     let id = params::id(&file_id)?;
-    let file = state.media.get_file(id).await?.or_not_found()?;
-    let list = segments::list_for_file(state.db(), file.id).await?;
+    let file = media.get_file(id).await?.or_not_found()?;
+    let list = segments.list_for_file(file.id).await?;
     Ok(Json(
         list.into_iter()
             .map(|s| SegmentJson {

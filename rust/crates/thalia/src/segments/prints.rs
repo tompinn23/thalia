@@ -10,11 +10,10 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use regex::Regex;
-use tokio::sync::OnceCell;
 
+use crate::ffmpeg::Ffmpeg;
 use crate::ffmpeg::seconds;
 use crate::media::{MediaFile, StreamType};
-use crate::state::AppState;
 
 const WINDOW_MS: i64 = 600_000;
 const MIN_INTRO_WINDOW_MS: i64 = 300_000;
@@ -45,26 +44,10 @@ pub struct Print {
     pub offset_ms: i64,
 }
 
-/// Whether ffmpeg has the chromaprint muxer. Without it, segments are found from chapter titles
-/// only. Asked once, then remembered until the server restarts.
-pub async fn available(state: &AppState) -> bool {
-    static AVAILABLE: OnceCell<bool> = OnceCell::const_new();
-    *AVAILABLE
-        .get_or_init(|| async {
-            match chromaprint(state).await {
-                Ok(found) => found,
-                Err(e) => {
-                    tracing::warn!("could not list ffmpeg's muxers: {e}");
-                    false
-                }
-            }
-        })
-        .await
-}
-
-async fn chromaprint(state: &AppState) -> anyhow::Result<bool> {
+/// Whether ffmpeg has the chromaprint muxer (see `Segments::fingerprints_available`).
+pub(super) async fn chromaprint(ffmpeg: &Ffmpeg) -> anyhow::Result<bool> {
     static MUXER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\schromaprint\s").unwrap());
-    state.ffmpeg.clone()
+    ffmpeg
         .run(
             ["-hide_banner", "-muxers"],
             Duration::from_secs(30),
@@ -77,7 +60,8 @@ async fn chromaprint(state: &AppState) -> anyhow::Result<bool> {
 /// The region's fingerprint, made once and then kept. `Ok(None)` for a file too short to have
 /// one, or without audio.
 pub async fn of(
-    state: &AppState,
+    ffmpeg: &Ffmpeg,
+    data_dir: &std::path::Path,
     file: &MediaFile,
     region: Region,
 ) -> Result<Option<Print>, String> {
@@ -90,9 +74,9 @@ pub async fn of(
         return Ok(None);
     }
     let (start, length) = window(duration, region);
-    let path = path(state, file, region);
+    let path = path(data_dir, file, region);
     if !tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file()) {
-        extract(state, &file.path, start, length, &path).await?;
+        extract(ffmpeg, &file.path, start, length, &path).await?;
     }
     let items = tokio::fs::read(&path)
         .await
@@ -122,7 +106,7 @@ fn window(duration: i64, region: Region) -> (i64, i64) {
 
 /// Written aside, then renamed: a fingerprint cut short is never kept.
 async fn extract(
-    state: &AppState,
+    ffmpeg: &Ffmpeg,
     source: &str,
     start_ms: i64,
     length_ms: i64,
@@ -159,10 +143,7 @@ async fn extract(
     args.extend(["-f", "chromaprint", "-fp_format", "raw"].map(String::from));
     args.push(partial.to_string_lossy().into_owned());
 
-    match state.ffmpeg.clone()
-        .run(args, TIMEOUT, (), |_, ()| {})
-        .await
-    {
+    match ffmpeg.run(args, TIMEOUT, (), |_, ()| {}).await {
         Ok(()) => tokio::fs::rename(&partial, path)
             .await
             .map_err(|e| format!("could not fingerprint {source}: {e}")),
@@ -173,8 +154,8 @@ async fn extract(
     }
 }
 
-fn path(state: &AppState, file: &MediaFile, region: Region) -> PathBuf {
-    state.config.data_dir().join("fingerprints").join(format!(
+fn path(data_dir: &std::path::Path, file: &MediaFile, region: Region) -> PathBuf {
+    data_dir.join("fingerprints").join(format!(
         "{}-{}-{}-{}.fp",
         file.id,
         file.size_bytes,

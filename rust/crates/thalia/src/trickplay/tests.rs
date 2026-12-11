@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use super::*;
 use crate::db::Ts;
+use crate::state::AppState;
 use crate::testing::fixtures::library_fixture;
 use crate::testing::{self, TestApp};
 use crate::web::api::items::openapi_check::assert_schema;
@@ -172,9 +173,9 @@ async fn a_scanned_file_gets_thumbnails_served_by_the_api() {
     let mut rx = t.state.events.subscribe();
 
     // Scans queue nothing: the window opening does.
-    let status = t.state.services.trickplay.status(&t.state).await.unwrap();
+    let status = t.state.trickplay.status().await.unwrap();
     assert_eq!((status.queued, status.running.len()), (0, 0));
-    assert_eq!(queue_due(&t.state).await.unwrap(), 1);
+    assert_eq!(t.state.trickplay.queue_due().await.unwrap(), 1);
     let done = outcome(&mut rx).await;
     assert_eq!(done["fileId"], file.id);
     assert_eq!(done["outcome"], "made", "{done}");
@@ -224,9 +225,7 @@ async fn a_scanned_file_gets_thumbnails_served_by_the_api() {
 
     // Already made: queueing it again queues nothing.
     assert_eq!(
-        crate::libraries::queue_trickplay(&t.state, library.id)
-            .await
-            .unwrap(),
+        t.state.trickplay.queue_trickplay(library.id).await.unwrap(),
         0
     );
 }
@@ -244,8 +243,11 @@ async fn an_admin_queueing_a_library_makes_its_thumbnails_and_forgets_failures()
     let mut rx = t.state.events.subscribe();
 
     // Not an auto-trickplay library: the nightly queueing leaves it alone, the admin's doesn't.
-    assert_eq!(queue_due(&t.state).await.unwrap(), 0);
-    assert_eq!(enqueue_library(&t.state, library.id).await.unwrap(), 1);
+    assert_eq!(t.state.trickplay.queue_due().await.unwrap(), 0);
+    assert_eq!(
+        t.state.trickplay.enqueue_library(library.id).await.unwrap(),
+        1
+    );
     // Queued twice: counted once.
     let done = outcome(&mut rx).await;
     assert_eq!(done["outcome"], "made", "{done}");
@@ -255,11 +257,14 @@ async fn an_admin_queueing_a_library_makes_its_thumbnails_and_forgets_failures()
             .unwrap()
             .is_empty()
     );
-    assert!(ready(&t.state, &file));
-    let status = t.state.services.trickplay.status(&t.state).await.unwrap();
+    assert!(t.state.trickplay.ready(&file));
+    let status = t.state.trickplay.status().await.unwrap();
     assert_eq!(status.completed, 1);
     assert_eq!((status.batch_done, status.batch_total), (1, 1));
-    assert_eq!(enqueue_library(&t.state, library.id).await.unwrap(), 0);
+    assert_eq!(
+        t.state.trickplay.enqueue_library(library.id).await.unwrap(),
+        0
+    );
 }
 
 #[tokio::test]
@@ -271,7 +276,7 @@ async fn a_file_ffmpeg_fails_on_is_remembered_until_it_changes() {
     // The file's contents go bad after it was probed.
     std::fs::write(&file.path, b"not a video").unwrap();
     let mut rx = t.state.events.subscribe();
-    assert_eq!(queue_due(&t.state).await.unwrap(), 1);
+    assert_eq!(t.state.trickplay.queue_due().await.unwrap(), 1);
     let done = outcome(&mut rx).await;
     assert_eq!(done["outcome"], "failed");
 
@@ -279,7 +284,7 @@ async fn a_file_ffmpeg_fails_on_is_remembered_until_it_changes() {
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].file_id, file.id);
     // Not queued again at night while the file is as it was
-    assert_eq!(queue_due(&t.state).await.unwrap(), 0);
+    assert_eq!(t.state.trickplay.queue_due().await.unwrap(), 0);
 
     let res = testing::request(&t.state, Method::GET, "/api/v1/tasks", Some(&admin), None).await;
     assert_eq!(res.status, StatusCode::OK);
@@ -302,7 +307,7 @@ async fn a_file_ffmpeg_fails_on_is_remembered_until_it_changes() {
             .unwrap()
             .is_empty()
     );
-    assert_eq!(queue_due(&t.state).await.unwrap(), 1);
+    assert_eq!(t.state.trickplay.queue_due().await.unwrap(), 1);
     let _ = outcome(&mut rx).await;
 }
 
@@ -330,18 +335,18 @@ async fn clearing_drops_the_files_waiting_and_not_the_ones_being_made() {
         .unwrap();
     let ids: Vec<i64> = ids.into_iter().map(|r| r.0).collect();
     let mut rx = t.state.events.subscribe();
-    assert_eq!(t.state.services.trickplay.queue(&t.state, &ids), 3);
-    let status = t.state.services.trickplay.status(&t.state).await.unwrap();
+    assert_eq!(t.state.trickplay.queue(&ids), 3);
+    let status = t.state.trickplay.status().await.unwrap();
     assert_eq!(
         (status.workers, status.queued, status.running.len()),
         (1, 2, 1)
     );
     assert_eq!(status.next.len(), 2);
     assert_eq!(status.batch_total, 3);
-    assert_eq!(t.state.services.trickplay.clear(), 2);
+    assert_eq!(t.state.trickplay.clear(), 2);
     // Whatever was being made finishes; the rest never starts.
     let _ = outcome(&mut rx).await;
-    let status = t.state.services.trickplay.status(&t.state).await.unwrap();
+    let status = t.state.trickplay.status().await.unwrap();
     assert_eq!(
         (status.queued, status.running.len(), status.completed),
         (0, 0, 1)

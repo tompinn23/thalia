@@ -17,21 +17,48 @@ pub mod refresh;
 pub mod refresher;
 pub mod sonarr;
 
-use std::sync::LazyLock;
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use regex::Regex;
 use serde::Deserialize;
 use sqlx::types::Json;
 
-use crate::db::Ts;
 use crate::db::models::MetadataProvider;
+use crate::db::{Pool, Ts};
 use crate::error::ApiError;
-use crate::state::AppState;
+use crate::events::Events;
+use crate::media::Media;
 use crate::validation::FieldErrors;
 
 pub use info::Person;
 pub use provider::Kind;
-pub use refresher::Refresher;
+pub use refresher::{AlreadyRefreshing, FailedRefresh, RunningRefresh, Status};
+
+/// The chain of metadata providers, the refreshes that ask them (a scan's own, and the admins'
+/// "refresh metadata" in the background, see [`refresher`]) and the artwork they point at.
+/// Cheap to clone.
+#[derive(Clone)]
+pub struct Metadata {
+    db: Pool,
+    events: Events,
+    media: Media,
+    /// Where downloaded artwork is kept (`<data_dir>/metadata-images`).
+    data_dir: PathBuf,
+    refreshes: Arc<Mutex<refresher::Inner>>,
+}
+
+impl Metadata {
+    pub fn new(db: Pool, events: Events, media: Media, data_dir: PathBuf) -> Self {
+        Metadata {
+            db,
+            events,
+            media,
+            data_dir,
+            refreshes: Arc::default(),
+        }
+    }
+}
 
 static URL_FORMAT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^https?://[^\s/]+(/\S*)?$").unwrap());
@@ -108,11 +135,13 @@ pub enum RefreshError {
     Db(#[from] sqlx::Error),
 }
 
-/// Every provider, in chain order.
-pub async fn list_providers(state: &AppState) -> sqlx::Result<Vec<MetadataProvider>> {
-    sqlx::query_as("SELECT * FROM metadata_providers ORDER BY position, id")
-        .fetch_all(state.db())
-        .await
+impl Metadata {
+    /// Every provider, in chain order.
+    pub async fn list_providers(&self) -> sqlx::Result<Vec<MetadataProvider>> {
+        sqlx::query_as("SELECT * FROM metadata_providers ORDER BY position, id")
+            .fetch_all(&self.db)
+            .await
+    }
 }
 
 /// A pasted value often brings a space or newline along, which would end up in the request;
@@ -152,130 +181,133 @@ fn checked(
     Ok((name.unwrap_or_default(), url, api_key))
 }
 
-/// Adds a Sonarr, Radarr or fanart.tv at the end of the chain.
-pub async fn create_provider(
-    state: &AppState,
-    new: NewProvider,
-) -> Result<MetadataProvider, ProviderError> {
-    let kind = match new.kind {
-        NewKind::Sonarr => Kind::Sonarr,
-        NewKind::Radarr => Kind::Radarr,
-        NewKind::Fanart => Kind::Fanart,
-    };
-    let (name, url, api_key) = checked(
-        kind.as_str(),
-        clean(Some(&new.name)),
-        clean(new.url.as_deref()),
-        clean(new.api_key.as_deref()),
-    )?;
+impl Metadata {
+    /// Adds a Sonarr, Radarr or fanart.tv at the end of the chain.
+    pub async fn create_provider(
+        &self,
+        new: NewProvider,
+    ) -> Result<MetadataProvider, ProviderError> {
+        let kind = match new.kind {
+            NewKind::Sonarr => Kind::Sonarr,
+            NewKind::Radarr => Kind::Radarr,
+            NewKind::Fanart => Kind::Fanart,
+        };
+        let (name, url, api_key) = checked(
+            kind.as_str(),
+            clean(Some(&new.name)),
+            clean(new.url.as_deref()),
+            clean(new.api_key.as_deref()),
+        )?;
 
-    let position: Option<i64> = sqlx::query_scalar("SELECT MAX(position) FROM metadata_providers")
-        .fetch_one(state.db())
-        .await?;
-    let now = Ts::now();
-    let row = sqlx::query_as(
-        "INSERT INTO metadata_providers (kind, name, url, api_key, position, enabled, \
+        let position: Option<i64> =
+            sqlx::query_scalar("SELECT MAX(position) FROM metadata_providers")
+                .fetch_one(&self.db)
+                .await?;
+        let now = Ts::now();
+        let row = sqlx::query_as(
+            "INSERT INTO metadata_providers (kind, name, url, api_key, position, enabled, \
          inserted_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
-    )
-    .bind(kind.as_str())
-    .bind(name)
-    .bind(url)
-    .bind(api_key)
-    .bind(position.unwrap_or(-1) + 1)
-    .bind(new.enabled.unwrap_or(true))
-    .bind(now)
-    .bind(now)
-    .fetch_one(state.db())
-    .await?;
-    Ok(row)
-}
-
-async fn fetch_provider(state: &AppState, id: i64) -> Result<MetadataProvider, ProviderError> {
-    sqlx::query_as("SELECT * FROM metadata_providers WHERE id = ?")
-        .bind(id)
-        .fetch_optional(state.db())
-        .await?
-        .ok_or(ProviderError::NotFound)
-}
-
-/// Changes a provider's name, URL, key or whether it's used.
-pub async fn update_provider(
-    state: &AppState,
-    id: i64,
-    update: ProviderUpdate,
-) -> Result<MetadataProvider, ProviderError> {
-    let current = fetch_provider(state, id).await?;
-    let pick = |new: &Option<String>, old: &Option<String>| match new {
-        Some(v) => clean(Some(v)),
-        None => old.clone(),
-    };
-    let (name, url, api_key) = checked(
-        &current.kind,
-        pick(&update.name, &Some(current.name.clone())),
-        pick(&update.url, &current.url),
-        pick(&update.api_key, &current.api_key),
-    )?;
-    let enabled = update.enabled.unwrap_or(current.enabled);
-
-    if name == current.name
-        && url == current.url
-        && api_key == current.api_key
-        && enabled == current.enabled
-    {
-        return Ok(current);
-    }
-
-    let row = sqlx::query_as(
-        "UPDATE metadata_providers SET name = ?, url = ?, api_key = ?, enabled = ?, \
-         updated_at = ? WHERE id = ? RETURNING *",
-    )
-    .bind(name)
-    .bind(url)
-    .bind(api_key)
-    .bind(enabled)
-    .bind(Ts::now())
-    .bind(id)
-    .fetch_one(state.db())
-    .await?;
-    Ok(row)
-}
-
-/// Removes a Sonarr, Radarr or fanart.tv. The local provider stays: switch it off instead.
-pub async fn delete_provider(state: &AppState, id: i64) -> Result<MetadataProvider, ProviderError> {
-    let config = fetch_provider(state, id).await?;
-    if config.kind == "local" {
-        return Err(ProviderError::LocalProvider);
-    }
-    sqlx::query("DELETE FROM metadata_providers WHERE id = ?")
-        .bind(id)
-        .execute(state.db())
+        )
+        .bind(kind.as_str())
+        .bind(name)
+        .bind(url)
+        .bind(api_key)
+        .bind(position.unwrap_or(-1) + 1)
+        .bind(new.enabled.unwrap_or(true))
+        .bind(now)
+        .bind(now)
+        .fetch_one(&self.db)
         .await?;
-    Ok(config)
-}
-
-/// Puts the providers in this order. `ids` must be every provider's id, once; otherwise
-/// `Err(NotFound)`.
-pub async fn reorder_providers(state: &AppState, ids: &[i64]) -> Result<(), ProviderError> {
-    let mut existing: Vec<i64> = sqlx::query_scalar("SELECT id FROM metadata_providers")
-        .fetch_all(state.db())
-        .await?;
-    let mut wanted = ids.to_vec();
-    existing.sort_unstable();
-    wanted.sort_unstable();
-    if wanted != existing {
-        return Err(ProviderError::NotFound);
+        Ok(row)
     }
 
-    let mut tx = state.db().begin().await?;
-    for (position, id) in ids.iter().enumerate() {
-        sqlx::query("UPDATE metadata_providers SET position = ? WHERE id = ?")
-            .bind(position as i64)
+    async fn fetch_provider(&self, id: i64) -> Result<MetadataProvider, ProviderError> {
+        sqlx::query_as("SELECT * FROM metadata_providers WHERE id = ?")
             .bind(id)
-            .execute(&mut *tx)
-            .await?;
+            .fetch_optional(&self.db)
+            .await?
+            .ok_or(ProviderError::NotFound)
     }
-    tx.commit().await?;
-    Ok(())
+
+    /// Changes a provider's name, URL, key or whether it's used.
+    pub async fn update_provider(
+        &self,
+        id: i64,
+        update: ProviderUpdate,
+    ) -> Result<MetadataProvider, ProviderError> {
+        let current = self.fetch_provider(id).await?;
+        let pick = |new: &Option<String>, old: &Option<String>| match new {
+            Some(v) => clean(Some(v)),
+            None => old.clone(),
+        };
+        let (name, url, api_key) = checked(
+            &current.kind,
+            pick(&update.name, &Some(current.name.clone())),
+            pick(&update.url, &current.url),
+            pick(&update.api_key, &current.api_key),
+        )?;
+        let enabled = update.enabled.unwrap_or(current.enabled);
+
+        if name == current.name
+            && url == current.url
+            && api_key == current.api_key
+            && enabled == current.enabled
+        {
+            return Ok(current);
+        }
+
+        let row = sqlx::query_as(
+            "UPDATE metadata_providers SET name = ?, url = ?, api_key = ?, enabled = ?, \
+         updated_at = ? WHERE id = ? RETURNING *",
+        )
+        .bind(name)
+        .bind(url)
+        .bind(api_key)
+        .bind(enabled)
+        .bind(Ts::now())
+        .bind(id)
+        .fetch_one(&self.db)
+        .await?;
+        Ok(row)
+    }
+
+    /// Removes a Sonarr, Radarr or fanart.tv. The local provider stays: switch it off instead.
+    pub async fn delete_provider(&self, id: i64) -> Result<MetadataProvider, ProviderError> {
+        let config = self.fetch_provider(id).await?;
+        if config.kind == "local" {
+            return Err(ProviderError::LocalProvider);
+        }
+        sqlx::query("DELETE FROM metadata_providers WHERE id = ?")
+            .bind(id)
+            .execute(&self.db)
+            .await?;
+        Ok(config)
+    }
+
+    /// Puts the providers in this order. `ids` must be every provider's id, once; otherwise
+    /// `Err(NotFound)`.
+    pub async fn reorder_providers(&self, ids: &[i64]) -> Result<(), ProviderError> {
+        let mut existing: Vec<i64> = sqlx::query_scalar("SELECT id FROM metadata_providers")
+            .fetch_all(&self.db)
+            .await?;
+        let mut wanted = ids.to_vec();
+        existing.sort_unstable();
+        wanted.sort_unstable();
+        if wanted != existing {
+            return Err(ProviderError::NotFound);
+        }
+
+        let mut tx = self.db.begin().await?;
+        for (position, id) in ids.iter().enumerate() {
+            sqlx::query("UPDATE metadata_providers SET position = ? WHERE id = ?")
+                .bind(position as i64)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
 }
 
 /// Asks the provider for everything it lists, as a refresh would first: an error when it can't be
@@ -288,42 +320,35 @@ pub async fn test_provider(config: &MetadataProvider) -> Result<(), String> {
         .map(|_| ())
 }
 
-/// Starts refreshing every show and movie of the library in the background, however fresh (see
-/// [`Refresher`] for how to follow it).
-pub async fn refresh_library(state: &AppState, library_id: i64) -> Result<(), RefreshError> {
-    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM libraries WHERE id = ?")
-        .bind(library_id)
-        .fetch_optional(state.db())
-        .await?;
-    if exists.is_none() {
-        return Err(RefreshError::NotFound);
-    }
-    state
-        .services
-        .metadata_refresher
-        .start(state, library_id)
-        .map_err(|_| RefreshError::AlreadyRefreshing)
-}
-
-/// The libraries whose metadata is being refreshed.
-pub fn refreshing_libraries(state: &AppState) -> Vec<i64> {
-    state.services.metadata_refresher.running()
-}
-
-/// An item's cast and crew, as its last refresh found them; empty when none is known.
-pub async fn people(state: &AppState, item_id: i64) -> sqlx::Result<Vec<Person>> {
-    let row: Option<(Json<Vec<Person>>,)> =
-        sqlx::query_as("SELECT people FROM item_metadata WHERE item_id = ?")
-            .bind(item_id)
-            .fetch_optional(state.db())
+impl Metadata {
+    /// Starts refreshing every show and movie of the library in the background, however fresh (see
+    /// [`refresher`] for how to follow it).
+    pub async fn refresh_library(&self, library_id: i64) -> Result<(), RefreshError> {
+        let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM libraries WHERE id = ?")
+            .bind(library_id)
+            .fetch_optional(&self.db)
             .await?;
-    Ok(row.map(|(p,)| p.0).unwrap_or_default())
-}
+        if exists.is_none() {
+            return Err(RefreshError::NotFound);
+        }
+        self.start_refresh(library_id)
+            .map_err(|_| RefreshError::AlreadyRefreshing)
+    }
 
-/// Starts the background work (from `AppState::start`). The refresher runs its tasks on demand,
-/// so there is nothing to start.
-pub async fn start(_state: &AppState) -> anyhow::Result<()> {
-    Ok(())
+    /// The libraries whose metadata is being refreshed.
+    pub fn refreshing_libraries(&self) -> Vec<i64> {
+        self.running_refreshes()
+    }
+
+    /// An item's cast and crew, as its last refresh found them; empty when none is known.
+    pub async fn people(&self, item_id: i64) -> sqlx::Result<Vec<Person>> {
+        let row: Option<(Json<Vec<Person>>,)> =
+            sqlx::query_as("SELECT people FROM item_metadata WHERE item_id = ?")
+                .bind(item_id)
+                .fetch_optional(&self.db)
+                .await?;
+        Ok(row.map(|(p,)| p.0).unwrap_or_default())
+    }
 }
 
 #[cfg(test)]

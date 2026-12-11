@@ -12,11 +12,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::db::Ts;
 use crate::db::models::Item;
+use crate::db::{Pool, Ts};
 use crate::media::ItemType;
 use crate::scanner::organize::{ItemNode, Plan};
-use crate::state::AppState;
 
 /// What a sync changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,8 +57,8 @@ WHERE items.id = times.top_id
 
 /// Makes the library's items and links match `plan`. Errors, and rolls everything back, if a
 /// write fails.
-pub async fn sync(state: &AppState, library_id: i64, plan: &Plan) -> anyhow::Result<Counts> {
-    let mut tx = state.db().begin().await?;
+pub async fn sync(db: &Pool, library_id: i64, plan: &Plan) -> anyhow::Result<Counts> {
+    let mut tx = db.begin().await?;
 
     let stored: Vec<Item> = sqlx::query_as("SELECT * FROM items WHERE library_id = ?")
         .bind(library_id)

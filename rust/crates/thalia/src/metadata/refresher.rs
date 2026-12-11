@@ -10,17 +10,14 @@
 //!
 //! A refresh runs in its own task, supervised like a scan: one that crashes or errors is
 //! reported as failed. One may run alongside a scan's own refresh of the same library; both
-//! write the same answers. [`Refresher::status`] is what the Tasks page shows: what's running,
+//! write the same answers. [`Metadata::refresh_status`] is what the Tasks page shows: what's running,
 //! how far along, and the latest failures.
-
-use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use serde_json::json;
 
 use crate::db::TsUsec;
-use crate::metadata::refresh;
-use crate::state::AppState;
+use crate::metadata::{Metadata, refresh};
 
 pub const TOPIC: &str = "metadata_refreshes";
 pub const EVENT: &str = "metadata_refresh";
@@ -61,26 +58,16 @@ struct Entry {
 }
 
 #[derive(Default)]
-struct Inner {
+pub struct Inner {
     next_run: u64,
     running: Vec<Entry>,
     failed: Vec<FailedRefresh>,
 }
 
-/// Handle kept in `AppState::services`.
-#[derive(Clone, Default)]
-pub struct Refresher {
-    inner: Arc<Mutex<Inner>>,
-}
-
-impl Refresher {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
+impl Metadata {
     /// Starts refreshing the library. `Err(AlreadyRefreshing)` when it is.
-    pub fn start(&self, state: &AppState, library_id: i64) -> Result<(), AlreadyRefreshing> {
-        let mut inner = self.inner.lock().unwrap();
+    pub fn start_refresh(&self, library_id: i64) -> Result<(), AlreadyRefreshing> {
+        let mut inner = self.refreshes.lock().unwrap();
         if inner
             .running
             .iter()
@@ -92,21 +79,20 @@ impl Refresher {
         let run = inner.next_run;
 
         let work = {
-            let state = state.clone();
-            let handle = self.clone();
+            let metadata = self.clone();
             tokio::spawn(async move {
-                refresh::refresh_all(&state, library_id, |done, total| {
-                    handle.progress(run, done, total)
-                })
-                .await
+                metadata
+                    .refresh_all(library_id, |done, total| {
+                        metadata.refresh_progress(run, done, total)
+                    })
+                    .await
             })
         };
         let abort = work.abort_handle();
 
         // Reports how the refresh ended, unless it was cancelled meanwhile.
         {
-            let state = state.clone();
-            let handle = self.clone();
+            let metadata = self.clone();
             tokio::spawn(async move {
                 let outcome = match work.await {
                     Ok(Ok(result)) => Ok(result),
@@ -114,7 +100,7 @@ impl Refresher {
                     Err(e) if e.is_cancelled() => return,
                     Err(e) => Err(format!("the refresh crashed: {e}")),
                 };
-                handle.finished(&state, run, library_id, outcome);
+                metadata.refresh_finished(run, library_id, outcome);
             });
         }
 
@@ -130,7 +116,7 @@ impl Refresher {
         });
         drop(inner);
 
-        state.events.publish(
+        self.events.publish(
             TOPIC,
             EVENT,
             json!({"library_id": library_id, "status": "running"}),
@@ -139,8 +125,8 @@ impl Refresher {
     }
 
     /// Stops refreshing the library, if it is, without telling subscribers.
-    pub fn cancel(&self, library_id: i64) {
-        let mut inner = self.inner.lock().unwrap();
+    pub fn cancel_refresh(&self, library_id: i64) {
+        let mut inner = self.refreshes.lock().unwrap();
         if let Some(at) = inner
             .running
             .iter()
@@ -152,14 +138,14 @@ impl Refresher {
     }
 
     /// The libraries being refreshed.
-    pub fn running(&self) -> Vec<i64> {
-        let inner = self.inner.lock().unwrap();
+    pub(super) fn running_refreshes(&self) -> Vec<i64> {
+        let inner = self.refreshes.lock().unwrap();
         inner.running.iter().map(|e| e.info.library_id).collect()
     }
 
     /// The refreshes running, oldest first, and the latest failures, newest first.
-    pub fn status(&self) -> Status {
-        let inner = self.inner.lock().unwrap();
+    pub fn refresh_status(&self) -> Status {
+        let inner = self.refreshes.lock().unwrap();
         let mut running: Vec<RunningRefresh> =
             inner.running.iter().map(|e| e.info.clone()).collect();
         running.sort_by_key(|r| r.started_at);
@@ -169,23 +155,22 @@ impl Refresher {
         }
     }
 
-    fn progress(&self, run: u64, done: usize, total: usize) {
+    fn refresh_progress(&self, run: u64, done: usize, total: usize) {
         // A progress report can arrive after its refresh was cancelled: nothing to update.
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.refreshes.lock().unwrap();
         if let Some(entry) = inner.running.iter_mut().find(|e| e.run == run) {
             entry.info.done = done;
             entry.info.total = total;
         }
     }
 
-    fn finished(
+    fn refresh_finished(
         &self,
-        state: &AppState,
         run: u64,
         library_id: i64,
         outcome: Result<refresh::RefreshResult, String>,
     ) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.refreshes.lock().unwrap();
         let Some(at) = inner.running.iter().position(|e| e.run == run) else {
             return;
         };
@@ -208,6 +193,6 @@ impl Refresher {
             }
         };
         drop(inner);
-        state.events.publish(TOPIC, EVENT, payload);
+        self.events.publish(TOPIC, EVENT, payload);
     }
 }

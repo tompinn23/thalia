@@ -10,9 +10,6 @@
 //! A folder overlapping one a library already reads is 409, as is removing a library's only
 //! folder and queueing trickplay while it's turned off.
 //!
-//! Scans and trickplay aren't services yet: the handlers that queue them take the whole state
-//! for that ([`libraries::queue_scan`], [`libraries::queue_trickplay`]).
-//!
 
 use axum::Router;
 use axum::extract::{Path, State};
@@ -22,9 +19,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::{ApiResult, OrNotFound};
-use crate::libraries::{self, Libraries, LibrarySettings, NewLibrary};
-use crate::media::{Library, LibraryNaming};
+use crate::libraries::{Libraries, LibrarySettings, NewLibrary};
+use crate::media::{Library, LibraryNaming, Media};
+use crate::metadata::Metadata;
+use crate::scanner::Scanner;
+use crate::segments::Segments;
 use crate::state::AppState;
+use crate::trickplay::Trickplay;
 use crate::web::api::libraries::library_json;
 use crate::web::auth::Auth;
 use crate::web::extract::Json;
@@ -80,7 +81,7 @@ struct NewRoot {
 }
 
 async fn add_root(
-    State(state): State<AppState>,
+    State(scanner): State<Scanner>,
     State(libraries): State<Libraries>,
     auth: Auth,
     Path(library_id): Path<String>,
@@ -89,12 +90,12 @@ async fn add_root(
     auth.require("library:manage")?;
     let id = params::id(&library_id)?;
     let library = libraries.add_root(id, &root.path).await?;
-    let library = rescan(&state, &libraries, library.id).await?;
+    let library = rescan(&scanner, &libraries, library.id).await?;
     Ok((StatusCode::CREATED, Json(library_json(&library))))
 }
 
 async fn remove_root(
-    State(state): State<AppState>,
+    State(scanner): State<Scanner>,
     State(libraries): State<Libraries>,
     auth: Auth,
     Path((library_id, root_id)): Path<(String, String)>,
@@ -103,35 +104,42 @@ async fn remove_root(
     let id = params::id(&library_id)?;
     let root = params::id(&root_id)?;
     let library = libraries.remove_root(id, root).await?;
-    let library = rescan(&state, &libraries, library.id).await?;
+    let library = rescan(&scanner, &libraries, library.id).await?;
     Ok(Json(library_json(&library)))
 }
 
 /// Scans a library whose folders changed, and returns it with its folders now. A scan already
 /// queued or running is fine: the folders are saved either way.
-async fn rescan(state: &AppState, libraries: &Libraries, library_id: i64) -> ApiResult<Library> {
-    let _queued_or_running = libraries::queue_scan(state, library_id).await?;
+async fn rescan(scanner: &Scanner, libraries: &Libraries, library_id: i64) -> ApiResult<Library> {
+    let _queued_or_running = scanner.queue_scan(library_id).await?;
     Ok(libraries.fetch_library(library_id).await?)
 }
 
 /// Deletes a library: first stops its scan, metadata refresh and intro detection, so they don't
 /// write into a library that is going away, then [`Libraries::delete_library`]. No route
 /// deletes libraries yet; this is what one calls.
-pub async fn delete_library(state: &AppState, library_id: i64) -> ApiResult<Library> {
-    let library = state.media.load_library(library_id).await?.or_not_found()?;
-    crate::scanner::cancel_scan(state, library.id).await?;
-    state.services.metadata_refresher.cancel(library.id);
-    crate::segments::cancel(state, library.id);
-    Ok(state.libraries.delete_library(library.id).await?)
+pub async fn delete_library(
+    media: &Media,
+    libraries: &Libraries,
+    scanner: &Scanner,
+    metadata: &Metadata,
+    segments: &Segments,
+    library_id: i64,
+) -> ApiResult<Library> {
+    let library = media.load_library(library_id).await?.or_not_found()?;
+    scanner.cancel_scan(library.id).await?;
+    metadata.cancel_refresh(library.id);
+    segments.cancel(library.id);
+    Ok(libraries.delete_library(library.id).await?)
 }
 
 async fn trickplay(
-    State(state): State<AppState>,
+    State(trickplay): State<Trickplay>,
     auth: Auth,
     Path(library_id): Path<String>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     auth.require("library:manage")?;
     let id = params::id(&library_id)?;
-    let queued = libraries::queue_trickplay(&state, id).await?;
+    let queued = trickplay.queue_trickplay(id).await?;
     Ok((StatusCode::ACCEPTED, Json(json!({ "queued": queued }))))
 }

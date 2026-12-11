@@ -44,10 +44,10 @@ async fn a_movies_credits_from_its_chapter_titles_served_by_the_api() {
     assert_eq!(file.chapters[1].title.as_deref(), Some("End Credits"));
     assert_eq!(file.chapters[1].start_ms, 40_000);
 
-    let done = analyse(&t.state, library.id, quiet()).await.unwrap();
+    let done = t.state.segments.analyse(library.id, quiet()).await.unwrap();
     assert_eq!((done.files, done.segments), (1, 1));
     // Looked through: nothing to do the second time
-    let again = analyse(&t.state, library.id, quiet()).await.unwrap();
+    let again = t.state.segments.analyse(library.id, quiet()).await.unwrap();
     assert_eq!(again.files, 0);
     let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM segment_analysis")
         .fetch_one(t.state.db())
@@ -74,7 +74,12 @@ async fn a_movies_credits_from_its_chapter_titles_served_by_the_api() {
         .await
         .unwrap();
     assert_eq!(
-        analyse(&t.state, library.id, quiet()).await.unwrap().files,
+        t.state
+            .segments
+            .analyse(library.id, quiet())
+            .await
+            .unwrap()
+            .files,
         1
     );
 }
@@ -92,7 +97,7 @@ async fn a_manual_segment_is_never_replaced() {
     .execute(t.state.db())
     .await
     .unwrap();
-    let done = analyse(&t.state, library.id, quiet()).await.unwrap();
+    let done = t.state.segments.analyse(library.id, quiet()).await.unwrap();
     assert_eq!((done.files, done.segments), (1, 0));
     let (start, source): (i64, String) =
         sqlx::query_as("SELECT start_ms, source FROM media_segments WHERE file_id = ?")
@@ -129,7 +134,7 @@ async fn episodes_shared_intro_from_their_audio() {
     })
     .await;
 
-    let done = analyse(&t.state, library.id, quiet()).await.unwrap();
+    let done = t.state.segments.analyse(library.id, quiet()).await.unwrap();
     assert_eq!((done.files, done.seasons), (3, 1));
     let intros: Vec<(i64, i64, String, f64)> = sqlx::query_as(
         "SELECT start_ms, end_ms, source, CAST(confidence AS REAL) FROM media_segments \

@@ -11,7 +11,6 @@ use std::collections::HashMap;
 
 use crate::db::Ts;
 use crate::db::models::MetadataProvider;
-use crate::metadata::refresh;
 use crate::scanner::tests::{MEDIA, library, wait_for_completed};
 use crate::state::AppState;
 use crate::testing;
@@ -69,7 +68,7 @@ async fn add_provider(state: &AppState, kind: &str, url: Option<&str>, key: &str
         "kind": kind, "name": kind, "url": url, "api_key": key
     }))
     .unwrap();
-    crate::metadata::create_provider(state, new).await.unwrap();
+    state.metadata.create_provider(new).await.unwrap();
 }
 
 async fn meta(state: &AppState, item_id: i64) -> crate::db::models::ItemMetadata {
@@ -167,9 +166,7 @@ async fn sonarr_fills_a_show_its_seasons_and_episodes() {
     )
     .await;
 
-    let result = refresh::refresh_all(&t.state, lib, |_, _| {})
-        .await
-        .unwrap();
+    let result = t.state.metadata.refresh_all(lib, |_, _| {}).await.unwrap();
     assert_eq!((result.shows, result.seasons, result.episodes), (1, 1, 2));
     assert!(result.failures.is_empty(), "{:?}", result.failures);
 
@@ -200,7 +197,7 @@ async fn sonarr_fills_a_show_its_seasons_and_episodes() {
     assert_eq!(meta(&t.state, ep2).await.title, None);
 
     // Fresh now: a plain refresh leaves it, until the chain changes.
-    let again = refresh::refresh(&t.state, lib).await.unwrap();
+    let again = t.state.metadata.refresh(lib).await.unwrap();
     assert_eq!((again.shows, again.fresh), (0, 1));
 }
 
@@ -304,9 +301,7 @@ async fn radarr_and_fanart_fill_a_movie_and_a_bad_key_is_a_failure_not_a_crash()
     )
     .await;
 
-    let result = refresh::refresh_all(&t.state, lib, |_, _| {})
-        .await
-        .unwrap();
+    let result = t.state.metadata.refresh_all(lib, |_, _| {}).await.unwrap();
     assert_eq!(result.movies, 1);
     assert_eq!(result.failures.len(), 1, "{:?}", result.failures);
     assert!(
@@ -342,7 +337,7 @@ async fn radarr_and_fanart_fill_a_movie_and_a_bad_key_is_a_failure_not_a_crash()
         ]
     );
 
-    let people = crate::metadata::people(&t.state, movie).await.unwrap();
+    let people = t.state.metadata.people(movie).await.unwrap();
     let names: Vec<_> = people
         .iter()
         .map(|p| (p.name.as_str(), p.kind.as_str()))
@@ -371,7 +366,7 @@ async fn test_provider_reports_a_rejected_key() {
     let t = testing::app().await;
     add_provider(&t.state, "radarr", Some(&url), "secret").await;
     add_provider(&t.state, "radarr", Some(&url), "nope").await;
-    let all = crate::metadata::list_providers(&t.state).await.unwrap();
+    let all = t.state.metadata.list_providers().await.unwrap();
     let find = |k: &str| -> &MetadataProvider {
         all.iter()
             .find(|p| p.api_key.as_deref() == Some(k))
@@ -389,7 +384,7 @@ async fn provider_validation_follows_the_changeset() {
     let t = testing::app().await;
     let new = |body: serde_json::Value| serde_json::from_value(body).unwrap();
     let bad = |body| async {
-        match crate::metadata::create_provider(&t.state, new(body)).await {
+        match t.state.metadata.create_provider(new(body)).await {
             Err(crate::metadata::ProviderError::Invalid(e)) => e,
             other => panic!("{other:?}"),
         }
@@ -406,12 +401,14 @@ async fn provider_validation_follows_the_changeset() {
         .is_err()
     );
 
-    let ok = crate::metadata::create_provider(
-        &t.state,
-        new(json!({"kind": "fanart", "name": "F", "url": "http://ignored", "api_key": " key "})),
-    )
-    .await
-    .unwrap();
+    let ok = t
+        .state
+        .metadata
+        .create_provider(new(
+            json!({"kind": "fanart", "name": "F", "url": "http://ignored", "api_key": " key "}),
+        ))
+        .await
+        .unwrap();
     assert_eq!(
         (ok.url, ok.api_key.as_deref(), ok.position),
         (None, Some("key"), 1)
@@ -422,13 +419,18 @@ async fn provider_validation_follows_the_changeset() {
         .await
         .unwrap();
     assert!(matches!(
-        crate::metadata::delete_provider(&t.state, local).await,
+        t.state.metadata.delete_provider(local).await,
         Err(crate::metadata::ProviderError::LocalProvider)
     ));
-    crate::metadata::reorder_providers(&t.state, &[ok.id, local])
+    t.state
+        .metadata
+        .reorder_providers(&[ok.id, local])
         .await
         .unwrap();
-    let order: Vec<i64> = crate::metadata::list_providers(&t.state)
+    let order: Vec<i64> = t
+        .state
+        .metadata
+        .list_providers()
         .await
         .unwrap()
         .iter()
@@ -436,7 +438,7 @@ async fn provider_validation_follows_the_changeset() {
         .collect();
     assert_eq!(order, vec![ok.id, local]);
     assert!(matches!(
-        crate::metadata::reorder_providers(&t.state, &[local]).await,
+        t.state.metadata.reorder_providers(&[local]).await,
         Err(crate::metadata::ProviderError::NotFound)
     ));
 }
@@ -463,7 +465,7 @@ async fn a_scan_reads_nfo_and_artwork_beside_the_media_and_an_admin_refresh_runs
 
     let mut events = t.state.events.subscribe();
     let lib = library(&t.state, &dir, "Movies", "movies", None).await;
-    crate::libraries::start_scan(&t.state, lib).await.unwrap();
+    t.state.scanner.start_scan(lib).await.unwrap();
     wait_for_completed(&mut events, lib).await;
 
     let id: i64 = sqlx::query_scalar("SELECT id FROM items WHERE library_id = ?")
@@ -483,9 +485,7 @@ async fn a_scan_reads_nfo_and_artwork_beside_the_media_and_an_admin_refresh_runs
 
     // The admin's refresh: running, then done.
     let mut events = t.state.events.subscribe();
-    crate::metadata::refresh_library(&t.state, lib)
-        .await
-        .unwrap();
+    t.state.metadata.refresh_library(lib).await.unwrap();
     let mut seen = vec![];
     while seen.last().map(String::as_str) != Some("done") {
         let e = tokio::time::timeout(std::time::Duration::from_secs(30), events.recv())
@@ -501,10 +501,10 @@ async fn a_scan_reads_nfo_and_artwork_beside_the_media_and_an_admin_refresh_runs
         }
     }
     assert_eq!(seen, vec!["running", "done"]);
-    assert!(t.state.services.metadata_refresher.running().is_empty());
+    assert!(t.state.metadata.refreshing_libraries().is_empty());
 
     assert!(matches!(
-        crate::metadata::refresh_library(&t.state, 9999).await,
+        t.state.metadata.refresh_library(9999).await,
         Err(crate::metadata::RefreshError::NotFound)
     ));
 }

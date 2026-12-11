@@ -20,8 +20,8 @@ use axum::routing::get;
 use serde::Deserialize;
 
 use crate::error::{ApiError, ApiResult};
-use crate::image_resizer::{self, MAX_WIDTH};
-use crate::metadata::images;
+use crate::image_resizer::{ImageResizer, MAX_WIDTH};
+use crate::metadata::{Metadata, images};
 use crate::state::AppState;
 use crate::validation::FieldErrors;
 use crate::web::auth::Auth;
@@ -60,7 +60,8 @@ impl BoxQuery {
 }
 
 async fn show(
-    State(state): State<AppState>,
+    State(metadata): State<Metadata>,
+    State(resizer): State<ImageResizer>,
     auth: Auth,
     headers: HeaderMap,
     Path((item_id, kind)): Path<(String, String)>,
@@ -73,11 +74,13 @@ async fn show(
     if !KINDS.contains(&kind.as_str()) {
         return Err(ApiError::not_found());
     }
-    let source = images::source(&state, id, &kind)
+    let source = metadata
+        .image_source(id, &kind)
         .await?
         .ok_or_else(ApiError::not_found)?;
     send_source(
-        &state,
+        &metadata,
+        &resizer,
         &headers,
         &source,
         &format!("The {kind} image of item {id}"),
@@ -87,7 +90,8 @@ async fn show(
 }
 
 async fn person(
-    State(state): State<AppState>,
+    State(metadata): State<Metadata>,
+    State(resizer): State<ImageResizer>,
     auth: Auth,
     headers: HeaderMap,
     Path((item_id, index)): Path<(String, String)>,
@@ -103,11 +107,13 @@ async fn person(
     };
     let bounds = query.bounds()?;
 
-    let source = images::person_source(&state, id, index)
+    let source = metadata
+        .person_image_source(id, index)
         .await?
         .ok_or_else(ApiError::not_found)?;
     send_source(
-        &state,
+        &metadata,
+        &resizer,
         &headers,
         &source,
         &format!("The image of person {index} of item {id}"),
@@ -118,7 +124,8 @@ async fn person(
 
 /// `what` names the image in errors, e.g. "The poster image of item 42".
 async fn send_source(
-    state: &AppState,
+    metadata: &Metadata,
+    resizer: &ImageResizer,
     headers: &HeaderMap,
     source: &str,
     what: &str,
@@ -154,11 +161,12 @@ async fn send_source(
         tracing::warn!("{what} could not be sent: {reason}");
         ApiError::failed(format!("{what} could not be sent: {reason}"))
     };
-    let original = images::file(state, source).await.map_err(&fail)?;
+    let original = metadata.image_file(source).await.map_err(&fail)?;
     let path = if width.is_none() && height.is_none() {
         original
     } else {
-        image_resizer::resize(state, &original, (width, height))
+        resizer
+            .resize(&original, (width, height))
             .await
             .map_err(&fail)?
     };

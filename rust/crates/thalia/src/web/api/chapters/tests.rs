@@ -3,7 +3,6 @@
 
 use axum::http::{Method, StatusCode};
 
-use crate::chapter_images;
 use crate::testing;
 use crate::trickplay::tests::{ffmpeg_ok, first_file, scanned};
 use crate::web::api::items::openapi_check::assert_schema;
@@ -63,7 +62,9 @@ async fn a_files_chapters_in_order_with_pictures_once_made() {
     let t = testing::app().await;
     let admin = testing::user(&t.state, "admin", "admin").await;
     // The background queue is off here, so the pictures are made below.
-    t.state.settings.update(|s| s.chapter_images_enabled = false);
+    t.state
+        .settings
+        .update(|s| s.chapter_images_enabled = false);
     let file = clip(&t).await;
     let url = format!("/api/v1/files/{}/chapters?mediaTokens=true", file.id);
 
@@ -81,7 +82,7 @@ async fn a_files_chapters_in_order_with_pictures_once_made() {
     assert_eq!(chapters[1]["endMs"], 6000);
     assert!(chapters.iter().all(|c| c["image"].is_null()));
 
-    chapter_images::generate(&t.state, &file).await.unwrap();
+    t.state.chapter_images.generate(&file).await.unwrap();
 
     let body = t.get_ok(&admin, &url).await;
     assert_schema(&body, "Chapters");
@@ -118,7 +119,7 @@ async fn the_first_request_queues_the_pictures() {
     // The queue makes them in the background.
     let made = tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
-            if chapter_images::ready(&t.state, &file) {
+            if t.state.chapter_images.ready(&file) {
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;

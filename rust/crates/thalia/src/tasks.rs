@@ -5,9 +5,10 @@ use serde::Serialize;
 
 use crate::db::TsUsec;
 use crate::db::models::Scan;
-use crate::segments::{Failure, SegmentStatus};
-use crate::state::AppState;
-use crate::trickplay::TrickplayStatus;
+use crate::metadata::Metadata;
+use crate::scanner::Scanner;
+use crate::segments::{Failure, SegmentStatus, Segments};
+use crate::trickplay::{Trickplay, TrickplayStatus};
 
 /// A library's next timed scan.
 #[derive(Clone, Debug, Serialize)]
@@ -47,51 +48,79 @@ pub struct Overview {
     pub segments: SegmentStatus,
 }
 
-pub async fn overview(state: &AppState) -> anyhow::Result<Overview> {
-    Ok(Overview {
-        scans: crate::libraries::list_active_scans(state).await?,
-        timers: crate::scanner::timer::timers(state)
-            .await?
-            .iter()
-            .map(|t| Timer {
-                library_id: t.library_id,
-                next_scan_at: t.next_scan_at_iso8601(),
-            })
-            .collect(),
-        metadata: metadata_status(state),
-        trickplay: state.services.trickplay.status(state).await?,
-        segments: state.services.segments.status(state).await,
-    })
+/// Gathers what the scanner, metadata, trickplay and segment services are doing. Cheap to
+/// clone.
+#[derive(Clone)]
+pub struct Tasks {
+    scanner: Scanner,
+    metadata: Metadata,
+    trickplay: Trickplay,
+    segments: Segments,
 }
 
-/// Drops every file waiting for trickplay. Returns how many were dropped.
-pub fn clear_trickplay_queue(state: &AppState) -> usize {
-    state.services.trickplay.clear()
-}
+impl Tasks {
+    pub fn new(
+        scanner: Scanner,
+        metadata: Metadata,
+        trickplay: Trickplay,
+        segments: Segments,
+    ) -> Self {
+        Tasks {
+            scanner,
+            metadata,
+            trickplay,
+            segments,
+        }
+    }
 
-/// The metadata refresher's status.
-fn metadata_status(state: &AppState) -> MetadataStatus {
-    let status = state.services.metadata_refresher.status();
-    MetadataStatus {
-        running: status
-            .running
-            .into_iter()
-            .map(|r| MetadataRunning {
-                library_id: r.library_id,
-                started_at: r.started_at,
-                done: r.done as i64,
-                total: r.total as i64,
-            })
-            .collect(),
-        failed: status
-            .failed
-            .into_iter()
-            .map(|f| Failure {
-                library_id: f.library_id,
-                message: f.message,
-                at: f.at,
-            })
-            .collect(),
+    pub async fn overview(&self) -> anyhow::Result<Overview> {
+        Ok(Overview {
+            scans: self.scanner.list_active_scans().await?,
+            timers: self
+                .scanner
+                .timers()
+                .await?
+                .iter()
+                .map(|t| Timer {
+                    library_id: t.library_id,
+                    next_scan_at: t.next_scan_at_iso8601(),
+                })
+                .collect(),
+            metadata: self.metadata_status(),
+            trickplay: self.trickplay.status().await?,
+            segments: self.segments.status().await,
+        })
+    }
+
+    /// Drops every file waiting for trickplay. Returns how many were dropped.
+    pub fn clear_trickplay_queue(&self) -> usize {
+        self.trickplay.clear()
+    }
+
+    /// The metadata refresher's status.
+    fn metadata_status(&self) -> MetadataStatus {
+        let status = self.metadata.refresh_status();
+        MetadataStatus {
+            running: status
+                .running
+                .into_iter()
+                .map(|r| MetadataRunning {
+                    library_id: r.library_id,
+                    started_at: r.started_at,
+                    done: r.done as i64,
+                    total: r.total as i64,
+                })
+                .collect(),
+            failed: status
+                .failed
+                .into_iter()
+                .map(|f| Failure {
+                    library_id: f.library_id,
+                    message: f.message,
+                    at: f.at,
+                })
+                .collect(),
+        }
     }
 }
 

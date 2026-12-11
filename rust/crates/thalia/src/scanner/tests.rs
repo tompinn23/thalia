@@ -7,8 +7,10 @@ use serde_json::Value;
 use tokio::sync::broadcast::Receiver;
 
 use crate::db::models::Scan;
+use crate::error::ApiError;
 use crate::events::Event;
-use crate::libraries::{self, LibraryType, NewLibrary, SCANS_TOPIC};
+use crate::libraries::{LibraryType, NewLibrary};
+use crate::scanner::SCANS_TOPIC;
 use crate::state::AppState;
 use crate::testing;
 
@@ -73,7 +75,7 @@ pub async fn wait_for_completed(events: &mut Receiver<Event>, library_id: i64) -
 }
 
 async fn scan(state: &AppState, library_id: i64, events: &mut Receiver<Event>) -> Value {
-    libraries::start_scan(state, library_id).await.unwrap();
+    state.scanner.start_scan(library_id).await.unwrap();
     wait_for_completed(events, library_id).await
 }
 
@@ -181,7 +183,7 @@ async fn a_scan_of_a_missing_folder_fails_with_the_reason() {
     let id = library(&t.state, &dir, "Movies", "movies", None).await;
     std::fs::remove_dir_all(&dir).unwrap();
 
-    libraries::start_scan(&t.state, id).await.unwrap();
+    t.state.scanner.start_scan(id).await.unwrap();
     let scan = wait_for_status(&mut events, id, &["completed", "failed"]).await;
     assert_eq!(scan["status"], "failed");
     assert!(
@@ -205,17 +207,10 @@ async fn cancelling_a_queued_scan_drops_it() {
     let second = library(&t.state, &second_dir, "Second", "movies", None).await;
 
     // The second waits for the first: one scan at a time.
-    let first_scan = libraries::queue_scan(&t.state, first)
-        .await
-        .unwrap()
-        .unwrap();
-    let second_scan = libraries::queue_scan(&t.state, second)
-        .await
-        .unwrap()
-        .unwrap();
+    let first_scan = t.state.scanner.queue_scan(first).await.unwrap().unwrap();
+    let second_scan = t.state.scanner.queue_scan(second).await.unwrap().unwrap();
     for _ in 0..200 {
         if t.state
-            .services
             .scanner
             .live()
             .iter()
@@ -226,7 +221,7 @@ async fn cancelling_a_queued_scan_drops_it() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 
-    crate::scanner::cancel_scan(&t.state, second).await.unwrap();
+    t.state.scanner.cancel_scan(second).await.unwrap();
     let cancelled = wait_for_status(&mut events, second, &["cancelled", "completed"]).await;
     assert_eq!(cancelled["status"], "cancelled");
     assert_eq!(cancelled["error"], "Cancelled");
@@ -255,7 +250,7 @@ async fn scans_a_stop_left_behind_are_failed_when_the_server_starts() {
             .unwrap();
     }
 
-    crate::scanner::start(&t.state).await.unwrap();
+    t.state.scanner.start().await.unwrap();
 
     let scans: Vec<Scan> = sqlx::query_as("SELECT * FROM scans ORDER BY id")
         .fetch_all(t.state.db())
@@ -273,4 +268,37 @@ async fn scans_a_stop_left_behind_are_failed_when_the_server_starts() {
             ("completed", None),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_library_scans_once_at_a_time() {
+    let t = testing::app().await;
+    let dir = t.dir.path().join("TV");
+    let id = library(&t.state, &dir, "TV", "shows", None).await;
+    let mut events = t.state.events.subscribe();
+    let scan = t.state.scanner.start_scan(id).await.unwrap();
+    assert_eq!(scan.status, "queued");
+    let event = events.recv().await.unwrap();
+    assert_eq!(
+        (event.topic.as_str(), event.name.as_str()),
+        (SCANS_TOPIC, "scan")
+    );
+    assert_eq!(event.payload["id"], scan.id);
+
+    // The scan may well be running or done by now, so all that is asserted is what holds
+    // while one is queued or running: a second is refused with its id.
+    match t.state.scanner.start_scan(id).await {
+        Err(e) => {
+            let err = ApiError::from(e);
+            assert_eq!(err.status, axum::http::StatusCode::CONFLICT);
+            assert_eq!(err.details["scanId"], scan.id.to_string());
+        }
+        // Finished meanwhile: a new one was queued.
+        Ok(again) => assert_ne!(again.id, scan.id),
+    }
+
+    wait_for_completed(&mut events, id).await;
+    let listed = t.state.scanner.list_scans(id).await.unwrap();
+    assert_eq!(listed.first().map(|s| s.library_id), Some(id));
+    assert!(listed.iter().any(|s| s.id == scan.id));
 }

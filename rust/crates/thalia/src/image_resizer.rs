@@ -28,8 +28,6 @@ use image::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::state::AppState;
-
 /// The largest width or height that may be asked for.
 pub const MAX_WIDTH: u32 = 4096;
 
@@ -40,10 +38,21 @@ pub type BoxSize = (Option<u32>, Option<u32>);
 const THUMBNAIL_QUALITY: u8 = 75;
 const SHEET_QUALITY: u8 = 80;
 
-/// The image at `source` scaled down to fit `size`, made once and then kept under the server's
-/// data dir.
-pub async fn resize(state: &AppState, source: &Path, size: BoxSize) -> Result<PathBuf, String> {
-    resize_in(&state.config.data_dir(), source, size).await
+/// Scales artwork, keeping the results under the server's data dir. Cheap to clone.
+#[derive(Clone)]
+pub struct ImageResizer {
+    data_dir: PathBuf,
+}
+
+impl ImageResizer {
+    pub fn new(data_dir: PathBuf) -> Self {
+        ImageResizer { data_dir }
+    }
+
+    /// The image at `source` scaled down to fit `size`, made once and then kept.
+    pub async fn resize(&self, source: &Path, size: BoxSize) -> Result<PathBuf, String> {
+        resize_in(&self.data_dir, source, size).await
+    }
 }
 
 /// [`resize`], keeping results under `<data_dir>/image-cache`.

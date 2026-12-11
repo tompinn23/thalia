@@ -13,9 +13,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::error::ApiResult;
-use crate::libraries::scan_json;
+use crate::scanner::scan_json;
 use crate::state::AppState;
-use crate::tasks;
+use crate::tasks::{self, Tasks as Background};
 use crate::web::auth::Auth;
 
 pub fn routes() -> Router<AppState> {
@@ -38,9 +38,9 @@ struct Dropped {
     dropped: usize,
 }
 
-async fn index(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Tasks>> {
+async fn index(State(tasks): State<Background>, auth: Auth) -> ApiResult<Json<Tasks>> {
     auth.require("library:manage")?;
-    let overview = tasks::overview(&state).await?;
+    let overview = tasks.overview().await?;
     Ok(Json(Tasks {
         scans: overview.scans.iter().map(scan_json).collect(),
         timers: overview.timers,
@@ -50,8 +50,8 @@ async fn index(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Task
     }))
 }
 
-async fn clear_trickplay(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Dropped>> {
+async fn clear_trickplay(State(tasks): State<Background>, auth: Auth) -> ApiResult<Json<Dropped>> {
     auth.require("library:manage")?;
-    let dropped = tasks::clear_trickplay_queue(&state);
+    let dropped = tasks.clear_trickplay_queue();
     Ok(Json(Dropped { dropped }))
 }

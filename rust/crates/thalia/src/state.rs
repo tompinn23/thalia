@@ -33,6 +33,16 @@ pub struct Inner {
     pub health: crate::health::Health,
     pub discovery: crate::discovery::Discovery,
     // ---- end media, libraries, lists, preferences, server ----
+
+    // ---- scanner, metadata and background jobs ----
+    pub metadata: crate::metadata::Metadata,
+    pub scanner: crate::scanner::Scanner,
+    pub trickplay: crate::trickplay::Trickplay,
+    pub segments: crate::segments::Segments,
+    pub chapter_images: crate::chapter_images::ChapterImages,
+    pub image_resizer: crate::image_resizer::ImageResizer,
+    pub tasks: crate::tasks::Tasks,
+    // ---- end scanner, metadata and background jobs ----
     pub services: Services,
 
     // ---- accounts, auth and OAuth ----
@@ -50,11 +60,6 @@ pub struct Inner {
 
 /// One handle per long-running part. Each module owns its type and its `new`.
 pub struct Services {
-    pub scanner: crate::scanner::Scanner,
-    pub metadata_refresher: crate::metadata::Refresher,
-    pub trickplay: crate::trickplay::Queue,
-    pub segments: crate::segments::Queue,
-    pub chapter_images: crate::chapter_images::Queue,
     pub subtitles: crate::subtitles::Jobs,
     pub transcode: crate::transcode::Sessions,
     pub capabilities: crate::transcode::capabilities::Capabilities,
@@ -71,11 +76,6 @@ impl AppState {
     /// Builds the state; nothing is started yet (see [`AppState::start`]).
     pub fn new(config: Config, db: Pool) -> Self {
         let services = Services {
-            scanner: crate::scanner::Scanner::new(),
-            metadata_refresher: crate::metadata::Refresher::new(),
-            trickplay: crate::trickplay::Queue::new(),
-            segments: crate::segments::Queue::new(),
-            chapter_images: crate::chapter_images::Queue::new(),
             subtitles: crate::subtitles::Jobs::new(),
             transcode: crate::transcode::Sessions::new(),
             capabilities: crate::transcode::capabilities::Capabilities::new(),
@@ -84,7 +84,8 @@ impl AppState {
         let events = Events::default();
         let probe = crate::probe::Probe::new();
         let keyframes = crate::keyframes::Keyframes::new(db.clone(), probe.clone());
-        let ffmpeg = crate::ffmpeg::Ffmpeg::configured(config.ffmpeg_path.clone(), settings.clone());
+        let ffmpeg =
+            crate::ffmpeg::Ffmpeg::configured(config.ffmpeg_path.clone(), settings.clone());
 
         // ---- media, libraries, lists, preferences, server ----
         let media = crate::media::Media::new(db.clone());
@@ -108,6 +109,51 @@ impl AppState {
         let discovery =
             crate::discovery::Discovery::new(server_info.clone(), settings.clone(), config.port);
         // ---- end media, libraries, lists, preferences, server ----
+
+        // ---- scanner, metadata and background jobs ----
+        let data_dir = config.data_dir();
+        let metadata = crate::metadata::Metadata::new(
+            db.clone(),
+            events.clone(),
+            media.clone(),
+            data_dir.clone(),
+        );
+        let scanner = crate::scanner::Scanner::new(
+            db.clone(),
+            events.clone(),
+            probe.clone(),
+            media.clone(),
+            libraries.clone(),
+            keyframes.clone(),
+            metadata.clone(),
+        );
+        let trickplay = crate::trickplay::Trickplay::new(
+            db.clone(),
+            events.clone(),
+            ffmpeg.clone(),
+            media.clone(),
+            settings.clone(),
+            data_dir.clone(),
+        );
+        let segments = crate::segments::Segments::new(
+            db.clone(),
+            ffmpeg.clone(),
+            settings.clone(),
+            data_dir.clone(),
+        );
+        let chapter_images = crate::chapter_images::ChapterImages::new(
+            ffmpeg.clone(),
+            settings.clone(),
+            data_dir.clone(),
+        );
+        let image_resizer = crate::image_resizer::ImageResizer::new(data_dir);
+        let tasks = crate::tasks::Tasks::new(
+            scanner.clone(),
+            metadata.clone(),
+            trickplay.clone(),
+            segments.clone(),
+        );
+        // ---- end scanner, metadata and background jobs ----
 
         let accounts_area = AccountsArea::new(&config, &db);
         AppState(Arc::new(Inner {
@@ -138,6 +184,15 @@ impl AppState {
             server_info,
             health,
             discovery,
+            // ---- scanner, metadata and background jobs ----
+            metadata,
+            scanner,
+            trickplay,
+            segments,
+            chapter_images,
+            image_resizer,
+            tasks,
+            // ---- end scanner, metadata and background jobs ----
             services,
         }))
     }
@@ -157,11 +212,9 @@ impl AppState {
         self.apps.ensure_built_in_clients().await?;
         self.server_settings.apply_saved().await?;
         self.setup.start().await?;
-        crate::scanner::start(self).await?;
-        crate::metadata::start(self).await?;
-        crate::trickplay::start(self).await?;
-        crate::segments::start(self).await?;
-        crate::chapter_images::start(self).await?;
+        self.scanner.start().await?;
+        self.trickplay.spawn();
+        self.segments.spawn();
         crate::transcode::capabilities::start(self).await?;
         crate::subtitles::start(self).await?;
         Ok(())
@@ -231,6 +284,52 @@ impl axum::extract::FromRef<AppState> for crate::discovery::Discovery {
 }
 
 // ---- end media, libraries, lists, preferences, server ----
+
+// ---- scanner, metadata and background jobs ----
+
+impl axum::extract::FromRef<AppState> for crate::metadata::Metadata {
+    fn from_ref(state: &AppState) -> Self {
+        state.metadata.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::scanner::Scanner {
+    fn from_ref(state: &AppState) -> Self {
+        state.scanner.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::trickplay::Trickplay {
+    fn from_ref(state: &AppState) -> Self {
+        state.trickplay.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::segments::Segments {
+    fn from_ref(state: &AppState) -> Self {
+        state.segments.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::chapter_images::ChapterImages {
+    fn from_ref(state: &AppState) -> Self {
+        state.chapter_images.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::image_resizer::ImageResizer {
+    fn from_ref(state: &AppState) -> Self {
+        state.image_resizer.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::tasks::Tasks {
+    fn from_ref(state: &AppState) -> Self {
+        state.tasks.clone()
+    }
+}
+
+// ---- end scanner, metadata and background jobs ----
 
 // ---- accounts, auth and OAuth ----
 

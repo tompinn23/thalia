@@ -1,7 +1,7 @@
 //! Fills `item_metadata` for a library by asking the
 //! enabled providers, in chain order, about each show (with its seasons and episodes) and each
 //! movie. [`refresh`] runs after every scan; [`refresh_all`] is an admin's "refresh metadata"
-//! (see [`crate::metadata::Refresher`]).
+//! (see [`crate::metadata::refresher`]).
 //!
 //! * Items refreshed within 30 days by the same chain are skipped; adding, removing, reordering
 //!   or switching a provider makes everything stale, and so does one that was down at the last
@@ -22,11 +22,12 @@ use chrono::{Duration, Utc};
 use serde::Serialize;
 use sqlx::types::Json;
 
+use crate::db::Pool;
 use crate::db::Ts;
 use crate::db::models::MetadataProvider;
+use crate::metadata::Metadata;
 use crate::metadata::info::Info;
 use crate::metadata::provider::{self, Kind, Loaded, MovieRef, SeasonRef, ShowRef};
-use crate::state::AppState;
 
 const MAX_AGE_DAYS: i64 = 30;
 /// Failures kept per provider for the result; the rest are only counted in the log.
@@ -113,104 +114,106 @@ type Failures = Vec<(String, String)>;
 type Files = HashMap<i64, Vec<String>>;
 type Children = HashMap<Option<i64>, Vec<Row>>;
 
-/// Refreshes the library's stale shows and movies.
-pub async fn refresh(state: &AppState, library_id: i64) -> anyhow::Result<RefreshResult> {
-    run(state, library_id, false, |_, _| {}).await
-}
-
-/// Refreshes every show and movie of the library, however fresh. `progress` is called with how
-/// many of them are done and how many there are: once before the first, then after each.
-pub async fn refresh_all(
-    state: &AppState,
-    library_id: i64,
-    progress: impl FnMut(usize, usize),
-) -> anyhow::Result<RefreshResult> {
-    run(state, library_id, true, progress).await
-}
-
-async fn run(
-    state: &AppState,
-    library_id: i64,
-    all: bool,
-    mut progress: impl FnMut(usize, usize),
-) -> anyhow::Result<RefreshResult> {
-    let library = state
-        .media
-        .load_library(library_id)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("library {library_id} not found"))?;
-    let (chain, load_failures) = load_chain(enabled_providers(state).await?).await;
-    // Only the providers that loaded: one that was down makes its items stale again later.
-    let asked: Vec<String> = chain.iter().map(|l| l.key.clone()).collect();
-
-    let rows = rows(state, library_id).await?;
-    let mut children: Children = HashMap::new();
-    for row in rows {
-        children.entry(row.parent_id).or_default().push(row);
+impl Metadata {
+    /// Refreshes the library's stale shows and movies.
+    pub async fn refresh(&self, library_id: i64) -> anyhow::Result<RefreshResult> {
+        self.run_refresh(library_id, false, |_, _| {}).await
     }
-    let files = files(state, library_id).await?;
-    let roots: Vec<String> = library.roots.iter().map(|r| r.path.clone()).collect();
-    let stale_before = Ts::from(Utc::now() - Duration::days(MAX_AGE_DAYS));
 
-    let top = children.get(&None).cloned().unwrap_or_default();
-    let (stale, fresh): (Vec<Row>, Vec<Row>) = top
-        .into_iter()
-        .partition(|row| all || is_stale(row, &asked, &stale_before));
+    /// Refreshes every show and movie of the library, however fresh. `progress` is called with how
+    /// many of them are done and how many there are: once before the first, then after each.
+    pub async fn refresh_all(
+        &self,
+        library_id: i64,
+        progress: impl FnMut(usize, usize),
+    ) -> anyhow::Result<RefreshResult> {
+        self.run_refresh(library_id, true, progress).await
+    }
 
-    let total = stale.len();
-    progress(0, total);
+    async fn run_refresh(
+        &self,
+        library_id: i64,
+        all: bool,
+        mut progress: impl FnMut(usize, usize),
+    ) -> anyhow::Result<RefreshResult> {
+        let library = self
+            .media
+            .load_library(library_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("library {library_id} not found"))?;
+        let (chain, load_failures) = load_chain(enabled_providers(&self.db).await?).await;
+        // Only the providers that loaded: one that was down makes its items stale again later.
+        let asked: Vec<String> = chain.iter().map(|l| l.key.clone()).collect();
 
-    let mut result = RefreshResult::default();
-    let mut failures: Failures = load_failures;
-    for (index, row) in stale.iter().enumerate() {
-        match row.item_type.as_str() {
-            "show" => {
-                let results =
-                    show_tree(&chain, row, &children, &files, &roots, &mut failures).await;
-                save(state, results, &asked).await?;
-                let seasons = children
-                    .get(&Some(row.id))
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                result.shows += 1;
-                result.seasons += seasons.len();
-                result.episodes += seasons
-                    .iter()
-                    .map(|s| children.get(&Some(s.id)).map_or(0, Vec::len))
-                    .sum::<usize>();
-            }
-            "movie" => {
-                let item_files = files.get(&row.id).cloned().unwrap_or_default();
-                let results = movie(&chain, row, item_files, &roots, &mut failures).await;
-                save(state, results, &asked).await?;
-                result.movies += 1;
-            }
-            _ => {}
+        let rows = rows(&self.db, library_id).await?;
+        let mut children: Children = HashMap::new();
+        for row in rows {
+            children.entry(row.parent_id).or_default().push(row);
         }
-        progress(index + 1, total);
-    }
+        let files = files(&self.db, library_id).await?;
+        let roots: Vec<String> = library.roots.iter().map(|r| r.path.clone()).collect();
+        let stale_before = Ts::from(Utc::now() - Duration::days(MAX_AGE_DAYS));
 
-    result.fresh = fresh.len();
-    result.failures = kept_failures(&failures);
+        let top = children.get(&None).cloned().unwrap_or_default();
+        let (stale, fresh): (Vec<Row>, Vec<Row>) = top
+            .into_iter()
+            .partition(|row| all || is_stale(row, &asked, &stale_before));
 
-    tracing::info!(
-        "Metadata for library {:?} via {:?}: {} shows ({} seasons, {} episodes), {} movies \
+        let total = stale.len();
+        progress(0, total);
+
+        let mut result = RefreshResult::default();
+        let mut failures: Failures = load_failures;
+        for (index, row) in stale.iter().enumerate() {
+            match row.item_type.as_str() {
+                "show" => {
+                    let results =
+                        show_tree(&chain, row, &children, &files, &roots, &mut failures).await;
+                    save(&self.db, results, &asked).await?;
+                    let seasons = children
+                        .get(&Some(row.id))
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    result.shows += 1;
+                    result.seasons += seasons.len();
+                    result.episodes += seasons
+                        .iter()
+                        .map(|s| children.get(&Some(s.id)).map_or(0, Vec::len))
+                        .sum::<usize>();
+                }
+                "movie" => {
+                    let item_files = files.get(&row.id).cloned().unwrap_or_default();
+                    let results = movie(&chain, row, item_files, &roots, &mut failures).await;
+                    save(&self.db, results, &asked).await?;
+                    result.movies += 1;
+                }
+                _ => {}
+            }
+            progress(index + 1, total);
+        }
+
+        result.fresh = fresh.len();
+        result.failures = kept_failures(&failures);
+
+        tracing::info!(
+            "Metadata for library {:?} via {:?}: {} shows ({} seasons, {} episodes), {} movies \
          refreshed, {} still fresh, {} provider errors",
-        library.name,
-        chain.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
-        result.shows,
-        result.seasons,
-        result.episodes,
-        result.movies,
-        result.fresh,
-        failures.len()
-    );
-    Ok(result)
+            library.name,
+            chain.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
+            result.shows,
+            result.seasons,
+            result.episodes,
+            result.movies,
+            result.fresh,
+            failures.len()
+        );
+        Ok(result)
+    }
 }
 
-async fn enabled_providers(state: &AppState) -> sqlx::Result<Vec<MetadataProvider>> {
+async fn enabled_providers(db: &Pool) -> sqlx::Result<Vec<MetadataProvider>> {
     sqlx::query_as("SELECT * FROM metadata_providers WHERE enabled = 1 ORDER BY position, id")
-        .fetch_all(state.db())
+        .fetch_all(db)
         .await
 }
 
@@ -434,13 +437,9 @@ const UPSERT: &str = "INSERT INTO item_metadata (item_id, title, overview, genre
     fetched_at = excluded.fetched_at";
 
 /// Writes every item some provider answered for; keeps what nobody could answer.
-async fn save(
-    state: &AppState,
-    results: HashMap<i64, Merged>,
-    asked: &[String],
-) -> sqlx::Result<()> {
+async fn save(db: &Pool, results: HashMap<i64, Merged>, asked: &[String]) -> sqlx::Result<()> {
     let now = Ts::now();
-    let mut tx = state.db().begin().await?;
+    let mut tx = db.begin().await?;
     for (item_id, merged) in results {
         if !merged.answered {
             continue;
@@ -475,7 +474,7 @@ async fn save(
     tx.commit().await
 }
 
-async fn rows(state: &AppState, library_id: i64) -> sqlx::Result<Vec<Row>> {
+async fn rows(db: &Pool, library_id: i64) -> sqlx::Result<Vec<Row>> {
     let raw: Vec<RawRow> = sqlx::query_as(
         "SELECT i.id, i.parent_id, i.type, i.title, i.year, i.season_number, i.episode_number, \
          COALESCE(i.imdb_id, m.imdb_id) AS imdb, COALESCE(i.tmdb_id, m.tmdb_id) AS tmdb, \
@@ -484,7 +483,7 @@ async fn rows(state: &AppState, library_id: i64) -> sqlx::Result<Vec<Row>> {
          WHERE i.library_id = ? ORDER BY i.sort_title, i.season_number, i.episode_number",
     )
     .bind(library_id)
-    .fetch_all(state.db())
+    .fetch_all(db)
     .await?;
 
     Ok(raw
@@ -513,7 +512,7 @@ async fn rows(state: &AppState, library_id: i64) -> sqlx::Result<Vec<Row>> {
 }
 
 /// Each item's file paths, sorted
-async fn files(state: &AppState, library_id: i64) -> sqlx::Result<Files> {
+async fn files(db: &Pool, library_id: i64) -> sqlx::Result<Files> {
     let rows: Vec<(i64, String)> = sqlx::query_as(
         "SELECT l.item_id, f.path FROM item_files l \
          JOIN media_files f ON f.id = l.file_id \
@@ -521,7 +520,7 @@ async fn files(state: &AppState, library_id: i64) -> sqlx::Result<Files> {
          WHERE i.library_id = ? ORDER BY f.path",
     )
     .bind(library_id)
-    .fetch_all(state.db())
+    .fetch_all(db)
     .await?;
     let mut files: Files = HashMap::new();
     for (item_id, path) in rows {
