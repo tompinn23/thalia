@@ -3487,6 +3487,7 @@ dependencies = [
  "chrono",
  "clap",
  "dashmap",
+ "fancy-regex",
  "fast_image_resize",
  "futures",
  "hex",

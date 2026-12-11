@@ -342,6 +342,10 @@ pub async fn delete_library(
 ) -> ApiResult<Library> {
     let db = state.db();
     let library = fetch_library(db, library_id).await?;
+    // Stop the library's scan, metadata refresh and intro detection first, so they don't
+    // write into a library that is going away.
+    crate::scanner::cancel_scan(state, library.id).await?;
+    state.services.metadata_refresher.cancel(library.id);
     crate::segments::cancel(state, library.id);
     sqlx::query("DELETE FROM libraries WHERE id = ?")
         .bind(library.id)
