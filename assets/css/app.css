@@ -2,20 +2,18 @@
    https://tailwindcss.com/docs/configuration */
 
 @import "tailwindcss" source(none);
-@import "phoenix-colocated/thalia/colocated.css";
 @import "./player.css";
 @source "../css";
 @source "../js";
-@source "../../lib/thalia_web";
-/* Required for Tailwind to automatically pick up changes in colocated CSS files in dev */
-@source "../../_build/dev/phoenix-colocated/thalia/*/";
+@source "../../src";
+@source "../../templates";
 
 /* A Tailwind plugin that makes "hero-#{ICON}" classes available.
    The heroicons installation itself is managed by your mix.exs */
 @plugin "../vendor/heroicons";
 
 /* ---------------------------------------------------------------- fonts
-   Copied from @fontsource into priv/static/fonts (latin subset only). */
+   Copied from @fontsource into assets/static/fonts (latin subset only). */
 
 @font-face {
   font-family: "IBM Plex Sans Condensed";

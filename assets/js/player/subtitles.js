@@ -9,6 +9,9 @@ import defaultFontUrl from "jassub/dist/default.woff2"
 import {toAss} from "./ass"
 
 const WORKER_URL = "/assets/js/jassub-worker.js"
+/** libass's thread scripts, copied beside it by build.rs: the bundle has no import.meta.url to find them by. */
+const WASM_WORKER_URL = "/assets/js/wasm/jassub-worker.js"
+const MODERN_WASM_WORKER_URL = "/assets/js/wasm/jassub-worker-modern.js"
 
 /** JASSUB needs WebAssembly, a worker and an OffscreenCanvas to draw into. */
 export const canRenderSubtitles = () =>
@@ -56,6 +59,8 @@ export class SubtitleRenderer {
         workerUrl: WORKER_URL,
         wasmUrl: absolute(wasmUrl),
         modernWasmUrl: absolute(modernWasmUrl),
+        wasmWorkerUrl: absolute(WASM_WORKER_URL),
+        modernWasmWorkerUrl: absolute(MODERN_WASM_WORKER_URL),
         // Loaded before the first frame, so styled lines don't flash in the fallback font.
         fonts: newFonts,
         availableFonts: {"liberation sans": absolute(defaultFontUrl)},
