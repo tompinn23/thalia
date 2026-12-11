@@ -69,10 +69,30 @@ pub fn clear_trickplay_queue(state: &AppState, _scope: &Scope) -> usize {
     state.services.trickplay.clear()
 }
 
-/// The metadata refresher's status. It belongs to the scanner/metadata agent's `Refresher`,
-/// which has none yet: until the integrator joins them this is empty.
-fn metadata_status(_state: &AppState) -> MetadataStatus {
-    MetadataStatus::default()
+/// The metadata refresher's status (Thalia.Metadata.Refresher.status/0).
+fn metadata_status(state: &AppState) -> MetadataStatus {
+    let status = state.services.metadata_refresher.status();
+    MetadataStatus {
+        running: status
+            .running
+            .into_iter()
+            .map(|r| MetadataRunning {
+                library_id: r.library_id,
+                started_at: r.started_at,
+                done: r.done as i64,
+                total: r.total as i64,
+            })
+            .collect(),
+        failed: status
+            .failed
+            .into_iter()
+            .map(|f| Failure {
+                library_id: f.library_id,
+                message: f.message,
+                at: f.at,
+            })
+            .collect(),
+    }
 }
 
 #[derive(FromRow)]
