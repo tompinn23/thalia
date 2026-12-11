@@ -1,5 +1,3 @@
-//! Port of lib/thalia/trickplay/failure.ex.
-//!
 //! A file ffmpeg could not make trickplay thumbnails for, kept across restarts: a file that
 //! failed hasn't changed because the server restarted. A failure is of the file as it was
 //! (`size_bytes` and `mtime`); once the file changes it no longer counts.

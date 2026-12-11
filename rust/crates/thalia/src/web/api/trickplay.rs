@@ -18,8 +18,7 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
 use regex::Regex;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 
 use crate::error::{ApiError, ApiResult, OrNotFound};
 use crate::media::{self, MediaFile};
@@ -41,12 +40,24 @@ struct ShowQuery {
     media_tokens: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Trickplay {
+    width: u32,
+    height: u32,
+    tile_columns: u32,
+    tile_rows: u32,
+    thumbnail_count: i64,
+    interval_ms: i64,
+    sheets: Vec<String>,
+}
+
 async fn show(
     State(state): State<AppState>,
     auth: Auth,
     Path(file_id): Path<String>,
     Query(query): Query<ShowQuery>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<Trickplay>> {
     auth.require("playback")?;
     let file = file(&state, &auth, &file_id).await?;
     let layout = trickplay::made_layout(&state, &file)
@@ -68,15 +79,15 @@ async fn show(
     let sheets: Vec<String> = (0..layout.sheets())
         .map(|n| format!("/api/v1/files/{}/trickplay/{n}.jpg{suffix}", file.id))
         .collect();
-    Ok(Json(json!({
-        "width": layout.width,
-        "height": layout.height,
-        "tileColumns": layout.columns,
-        "tileRows": layout.rows,
-        "thumbnailCount": layout.thumbnail_count,
-        "intervalMs": layout.interval_ms,
-        "sheets": sheets,
-    })))
+    Ok(Json(Trickplay {
+        width: layout.width,
+        height: layout.height,
+        tile_columns: layout.columns,
+        tile_rows: layout.rows,
+        thumbnail_count: layout.thumbnail_count,
+        interval_ms: layout.interval_ms,
+        sheets,
+    }))
 }
 
 async fn sheet(

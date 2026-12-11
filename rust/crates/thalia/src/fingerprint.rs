@@ -1,11 +1,9 @@
-//! Port of c_src/thalia_fingerprint.c and lib/thalia/segments/matcher.ex's use of it.
-//!
 //! Compares chromaprint fingerprints: 32-bit items, one per [`item_ms`] of audio, little-endian,
 //! as ffmpeg's chromaprint muxer writes them raw (`-f chromaprint -fp_format raw`). Two
 //! episodes' intros are the longest stretch their fingerprints share.
 //!
-//! [`longest_shared`] is the inner loop that would take seconds per pair of episodes in Elixir
-//! (the NIF); it's CPU-bound, so callers on the async runtime should run it with
+//! [`longest_shared`] is the inner loop that would take seconds per pair of episodes in a
+//! scripting language; it's CPU-bound, so callers on the async runtime should run it with
 //! `tokio::task::spawn_blocking`.
 
 /// An item that matches nothing: [`without_silence`] puts it where the audio is silent.

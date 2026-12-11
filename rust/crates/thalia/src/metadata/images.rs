@@ -1,4 +1,4 @@
-//! Port of lib/thalia/metadata/images.ex: item artwork, from `item_metadata.images`: the absolute
+//! Item artwork, from `item_metadata.images`: the absolute
 //! path of an image file beside the media (see [`crate::metadata::local`]), or a provider's URL.
 //! A URL's image is downloaded the first time it's asked for and kept under
 //! `<data_dir>/metadata-images`. Provider image URLs are content-addressed (a new image gets a

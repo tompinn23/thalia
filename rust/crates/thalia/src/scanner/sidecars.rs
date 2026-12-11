@@ -1,4 +1,4 @@
-//! Port of lib/thalia/scanner/sidecars.ex: pairs subtitle files with the video they belong to,
+//! Pairs subtitle files with the video they belong to,
 //! and reads what their names say. Understood:
 //!
 //! * `Movie (2001).srt`, `Movie (2001).en.srt`, `Movie (2001).English.forced.srt`,
@@ -245,7 +245,6 @@ fn codec(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    //! test/thalia/scanner/sidecars_test.exs (the scan part is in `scanner::tests`).
     use super::*;
 
     fn movie() -> HashMap<String, i64> {
@@ -272,21 +271,60 @@ mod tests {
         let cases = [
             ("srt", "subrip", None, false, false, None),
             ("fr.forced.ass", "ass", Some("fre"), true, false, None),
-            ("German.default.srt", "subrip", Some("ger"), false, true, None),
+            (
+                "German.default.srt",
+                "subrip",
+                Some("ger"),
+                false,
+                true,
+                None,
+            ),
             ("deu.srt", "subrip", Some("ger"), false, false, None),
             ("eng.vtt", "webvtt", Some("eng"), false, false, None),
             ("pt-BR.srt", "subrip", Some("por"), false, false, None),
-            ("en.sdh.srt", "subrip", Some("eng"), false, false, Some("SDH")),
+            (
+                "en.sdh.srt",
+                "subrip",
+                Some("eng"),
+                false,
+                false,
+                Some("SDH"),
+            ),
             // Bazarr's: hi after a language
-            ("en.hi.srt", "subrip", Some("eng"), false, false, Some("SDH")),
+            (
+                "en.hi.srt",
+                "subrip",
+                Some("eng"),
+                false,
+                false,
+                Some("SDH"),
+            ),
             // Alone, hi is Hindi
             ("hi.srt", "subrip", Some("hin"), false, false, None),
-            ("en.Director's Commentary.srt", "subrip", Some("eng"), false, false, Some("Director's Commentary")),
+            (
+                "en.Director's Commentary.srt",
+                "subrip",
+                Some("eng"),
+                false,
+                false,
+                Some("Director's Commentary"),
+            ),
         ];
         for (suffix, codec, language, forced, default, title) in cases {
             let s = only(&movie(), &format!("Amélie (2001)/Amélie (2001).{suffix}"));
-            let got = (s.file_id, s.codec.as_str(), s.language.as_deref(), s.forced, s.default, s.title.as_deref());
-            assert_eq!(got, (7, codec, language, forced, default, title), "{suffix}");
+            let got = (
+                s.file_id,
+                s.codec.as_str(),
+                s.language.as_deref(),
+                s.forced,
+                s.default,
+                s.title.as_deref(),
+            );
+            assert_eq!(
+                got,
+                (7, codec, language, forced, default, title),
+                "{suffix}"
+            );
         }
     }
 

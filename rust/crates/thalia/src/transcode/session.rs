@@ -1,4 +1,4 @@
-//! One device streaming one file over HLS (Thalia.Transcode.Session): a tokio task owning the
+//! One device streaming one file over HLS: a tokio task owning the
 //! playlists and the ffmpeg run writing the segments. Started by [`super::start_session`], found
 //! by id in [`super::Sessions`].
 //!
@@ -608,7 +608,7 @@ impl Session {
         let process = match ffmpeg::open(&self.state, &args) {
             Ok(p) => p,
             Err(e) => {
-                self.fail(e);
+                self.fail(e.to_string());
                 return;
             }
         };

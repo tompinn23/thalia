@@ -1,4 +1,4 @@
-//! Decides how a device plays an item (Thalia.Playback.Decider): direct play if it opens one of
+//! Decides how a device plays an item: direct play if it opens one of
 //! the item's files as stored, else remux (copy the streams into HLS segments), else transcode
 //! the streams it can't take. The answer is a [`Decision`].
 //!
@@ -467,7 +467,7 @@ fn limit_reasons(what: &str, s: &MediaStream, limits: &Map<String, Value>) -> Ve
             reasons.push(match (max_rate.and_then(Value::as_f64), s.frame_rate) {
                 (Some(max), Some(rate)) if rate > max * 1.001 => Some(format!(
                     "{what} frame rate {} is over {}",
-                    elixir_float(rate),
+                    float_text(rate),
                     max_rate.unwrap()
                 )),
                 _ => None,
@@ -630,12 +630,12 @@ fn copied(s: &MediaStream) -> Track {
     }
 }
 
-fn mbps(bits_per_second: i64) -> String {
+pub(super) fn mbps(bits_per_second: i64) -> String {
     format!("{:.1} Mb/s", bits_per_second as f64 / 1_000_000.0)
 }
 
-/// A float as Elixir's `to_string` writes it: shortest form, always with a decimal point.
-fn elixir_float(x: f64) -> String {
+/// A float in its shortest form, always with a decimal point.
+fn float_text(x: f64) -> String {
     let s = format!("{x}");
     if s.contains('.') || s.contains('e') {
         s

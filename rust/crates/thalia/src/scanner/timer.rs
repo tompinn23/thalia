@@ -1,4 +1,4 @@
-//! Port of lib/thalia/scanner/timer.ex: scans libraries on a timer, for those with a
+//! Scans libraries on a timer, for those with a
 //! `scan_interval_minutes`. A library's next timed scan is due one interval after its latest
 //! scan was queued, whatever started that one (an admin, a folder change, this timer), or after
 //! the library was added if it never was. So nothing needs saving: a restart picks up where it
@@ -24,7 +24,7 @@ pub struct Timer {
     pub library_id: i64,
     pub next_scan_at: DateTime<Utc>,
     /// Counted from a scan's queue time (microseconds) rather than the library's creation
-    /// (seconds); the API prints the two the way Elixir's `DateTime` would.
+    /// (seconds).
     pub from_scan: bool,
 }
 
@@ -100,7 +100,6 @@ pub fn start(state: &AppState) {
 
 #[cfg(test)]
 mod tests {
-    //! test/thalia/scanner/timer_test.exs
     use super::*;
     use crate::scanner::tests::library;
     use crate::testing;

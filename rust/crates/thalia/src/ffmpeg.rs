@@ -1,4 +1,4 @@
-//! Port of lib/thalia/ffmpeg.ex (running the ffmpeg program).
+//! Running the ffmpeg command-line tool.
 //!
 //! Runs the ffmpeg command-line tool, for the work that may: trickplay thumbnails, intro and
 //! credits detection, transcoding (`transcode`) and subtitles (`subtitles`). Everything else uses
@@ -8,13 +8,12 @@
 //! (it has chromaprint, which intro and credits detection needs). On Unix it runs under `nice`
 //! (`settings.ffmpeg_nice`, 1 to 19, 0 for normal priority); on Windows at normal priority.
 //!
-//! stdout and stderr are read together, line by line, as the Elixir port's `stderr_to_stdout`
-//! had them. A run that is cut short (a timeout, or its caller going away) kills ffmpeg: the
+//! stdout and stderr are read together, line by line, as one stream. A run that is cut short (a timeout, or its caller going away) kills ffmpeg: the
 //! child is killed when its handle is dropped.
 //!
-//! Unlike the Elixir module, an ffmpeg without `ffmpeg-cli.properties` beside it is run anyway
+//! An ffmpeg without `ffmpeg-cli.properties` beside it is run anyway
 //! (with a warning, once), so a system ffmpeg works for development and tests; one whose
-//! properties name a different sha256 is refused, as before.
+//! properties name a different sha256 is refused.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -22,6 +21,7 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
+use anyhow::{anyhow, bail};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
@@ -34,6 +34,11 @@ use crate::state::AppState;
 static PROGRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z_0-9]+=").unwrap());
 const KEPT_LINES: usize = 20;
 const FETCH: &str = "run native/ffmpeg/cli/fetch-cli.sh <platform>";
+
+/// A time in ms as the seconds ffmpeg's options and playlists take: `1.500`.
+pub fn seconds(ms: i64) -> String {
+    format!("{:.3}", ms as f64 / 1000.0)
+}
 
 /// Whether a line ffmpeg wrote is `-progress` output (`key=value`), not a message.
 pub fn progress_line(line: &str) -> bool {
@@ -67,9 +72,9 @@ impl Ffmpeg {
     /// ffmpeg's absolute path. The first time for a path it's checked to be the build its
     /// `ffmpeg-cli.properties` (beside it) describes, by sha256, so nothing runs a different
     /// ffmpeg than the one pinned. Fails when it isn't there, or isn't that build.
-    pub fn executable(&self) -> Result<PathBuf, String> {
+    pub fn executable(&self) -> anyhow::Result<PathBuf> {
         let path = resolve(&self.path).ok_or_else(|| {
-            format!(
+            anyhow!(
                 "ffmpeg (FFMPEG_PATH) is not at {}: {FETCH}",
                 self.path.display()
             )
@@ -84,18 +89,18 @@ impl Ffmpeg {
     }
 
     /// The pinned build's ffmpeg version (`ffmpeg.version=` in its `ffmpeg-cli.properties`).
-    pub fn version(&self) -> Result<String, String> {
+    pub fn version(&self) -> anyhow::Result<String> {
         let exe = self.executable()?;
         let properties = properties_path(&exe);
         let text = std::fs::read_to_string(&properties)
-            .map_err(|e| format!("{}: {e}: {FETCH}", properties.display()))?;
+            .map_err(|e| anyhow!("{}: {e}: {FETCH}", properties.display()))?;
         static VERSION: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(?m)^ffmpeg\.version=(\S+)\s*$").unwrap());
         VERSION
             .captures(&text)
             .map(|c| c[1].to_string())
             .ok_or_else(|| {
-                format!(
+                anyhow!(
                     "{} has no ffmpeg.version= line: {FETCH}",
                     properties.display()
                 )
@@ -103,14 +108,15 @@ impl Ffmpeg {
     }
 
     /// The program and arguments to start: `nice -n <n> ffmpeg args` or `ffmpeg args`.
-    fn command<I, S>(&self, args: I) -> Result<Command, String>
+    fn command<I, S>(&self, args: I) -> anyhow::Result<Command>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
         let ffmpeg = self.executable()?;
         let mut command = if cfg!(unix) && (1..=19).contains(&self.nice) {
-            let nice = resolve(Path::new("nice")).ok_or("nice was not found on the PATH")?;
+            let nice = resolve(Path::new("nice"))
+                .ok_or_else(|| anyhow!("nice was not found on the PATH"))?;
             let mut c = Command::new(nice);
             c.arg("-n").arg(self.nice.to_string()).arg(&ffmpeg);
             c
@@ -125,7 +131,7 @@ impl Ffmpeg {
             .kill_on_drop(true);
         #[cfg(windows)]
         {
-            // The port's :hide: no console window.
+            // No console window.
             command.creation_flags(0x0800_0000);
         }
         Ok(command)
@@ -140,7 +146,7 @@ impl Ffmpeg {
         timeout: Duration,
         acc: A,
         mut on_line: impl FnMut(&str, A) -> A,
-    ) -> Result<A, String>
+    ) -> anyhow::Result<A>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
@@ -163,24 +169,21 @@ impl Ffmpeg {
         };
         match tokio::time::timeout(timeout, work).await {
             Ok(Ok((status, acc))) if status.success() => Ok(acc),
-            Ok(Ok((status, _))) => Err(format!(
+            Ok(Ok((status, _))) => bail!(
                 "ffmpeg exited with status {}: {}",
                 exit_code(status),
                 kept.iter().cloned().collect::<Vec<_>>().join("\n")
-            )),
-            Ok(Err(e)) => Err(format!("ffmpeg could not be waited for: {e}")),
+            ),
+            Ok(Err(e)) => bail!("ffmpeg could not be waited for: {e}"),
             // Dropping the process kills ffmpeg.
-            Err(_) => Err(format!(
-                "ffmpeg did not finish within {}s",
-                timeout.as_secs()
-            )),
+            Err(_) => bail!("ffmpeg did not finish within {}s", timeout.as_secs()),
         }
     }
 
     /// Starts ffmpeg with `args` (without the program). Its output comes line by line (stdout
     /// and stderr together) from [`FfmpegProcess::next_line`]; it's killed when the handle is
     /// dropped.
-    pub fn open<I, S>(&self, args: I) -> Result<FfmpegProcess, String>
+    pub fn open<I, S>(&self, args: I) -> anyhow::Result<FfmpegProcess>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
@@ -188,7 +191,7 @@ impl Ffmpeg {
         let mut command = self.command(args)?;
         let mut child = command
             .spawn()
-            .map_err(|e| format!("ffmpeg could not be started: {e}"))?;
+            .map_err(|e| anyhow!("ffmpeg could not be started: {e}"))?;
         let (tx, rx) = mpsc::channel(256);
         if let Some(stdout) = child.stdout.take() {
             tokio::spawn(forward_lines(stdout, tx.clone()));
@@ -207,7 +210,7 @@ pub async fn run<I, S, A>(
     timeout: Duration,
     acc: A,
     on_line: impl FnMut(&str, A) -> A,
-) -> Result<A, String>
+) -> anyhow::Result<A>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -218,7 +221,7 @@ where
 }
 
 /// Starts the server's ffmpeg (see [`Ffmpeg::open`]).
-pub fn open<I, S>(state: &AppState, args: I) -> Result<FfmpegProcess, String>
+pub fn open<I, S>(state: &AppState, args: I) -> anyhow::Result<FfmpegProcess>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -254,7 +257,7 @@ impl FfmpegProcess {
     }
 }
 
-/// The exit status as the Erlang port reported it: the code, or 128 + the signal.
+/// The exit code, or 128 + the signal (as a shell shows it).
 pub fn exit_code(status: ExitStatus) -> i32 {
     if let Some(code) = status.code() {
         return code;
@@ -293,7 +296,7 @@ async fn forward_lines(pipe: impl AsyncRead + Unpin, tx: mpsc::Sender<String>) {
 }
 
 /// An absolute path for `program`: as given when it has a directory part, else found on the
-/// PATH (as System.find_executable did).
+/// PATH (like a shell would).
 fn resolve(program: &Path) -> Option<PathBuf> {
     if program.components().count() > 1 || program.is_absolute() {
         return program
@@ -322,7 +325,7 @@ fn properties_path(exe: &Path) -> PathBuf {
         .join("ffmpeg-cli.properties")
 }
 
-fn verify(path: &Path) -> Result<(), String> {
+fn verify(path: &Path) -> anyhow::Result<()> {
     let properties = properties_path(path);
     let text = match std::fs::read_to_string(&properties) {
         Ok(text) => text,
@@ -335,10 +338,10 @@ fn verify(path: &Path) -> Result<(), String> {
             return Ok(());
         }
         Err(e) => {
-            return Err(format!(
+            bail!(
                 "{} has no ffmpeg-cli.properties beside it ({e}), so it isn't the pinned build: {FETCH}",
                 path.display()
-            ));
+            );
         }
     };
     static SHA: LazyLock<Regex> =
@@ -347,17 +350,17 @@ fn verify(path: &Path) -> Result<(), String> {
         .captures(&text)
         .map(|c| c[1].to_string())
         .ok_or_else(|| {
-            format!(
+            anyhow!(
                 "{} has no sha256= line for ffmpeg: {FETCH}",
                 properties.display()
             )
         })?;
-    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut file = std::fs::File::open(path).map_err(|e| anyhow!("{}: {e}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 2 * 1024 * 1024];
     loop {
         let n = std::io::Read::read(&mut file, &mut buf)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+            .map_err(|e| anyhow!("{}: {e}", path.display()))?;
         if n == 0 {
             break;
         }
@@ -365,10 +368,10 @@ fn verify(path: &Path) -> Result<(), String> {
     }
     let actual = hex::encode(hasher.finalize());
     if actual != expected {
-        return Err(format!(
+        bail!(
             "{} isn't the build ffmpeg-cli.properties describes (sha256 {actual}, expected {expected}): {FETCH}",
             path.display()
-        ));
+        );
     }
     Ok(())
 }
@@ -379,6 +382,12 @@ mod tests {
 
     fn ffmpeg() -> Ffmpeg {
         Ffmpeg::new("ffmpeg", 10)
+    }
+
+    #[test]
+    fn seconds_has_three_decimals() {
+        assert_eq!(seconds(1500), "1.500");
+        assert_eq!(seconds(0), "0.000");
     }
 
     #[test]
@@ -410,7 +419,8 @@ mod tests {
                 |_, acc| acc,
             )
             .await
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(err.starts_with("ffmpeg exited with status "), "{err}");
         assert!(err.contains("/nonexistent/file.mkv"), "{err}");
     }
@@ -435,7 +445,8 @@ mod tests {
                 |_, acc| acc,
             )
             .await
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert_eq!(err, "ffmpeg did not finish within 0s");
     }
 
@@ -452,7 +463,8 @@ mod tests {
     fn a_missing_ffmpeg() {
         let err = Ffmpeg::new("/nonexistent/ffmpeg", 0)
             .executable()
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("is not at /nonexistent/ffmpeg"), "{err}");
     }
 }

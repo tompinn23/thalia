@@ -1,5 +1,5 @@
 //! Chooses a file's audio and subtitle tracks for a user who hasn't picked any, from their
-//! preferences (Thalia.Playback.TrackPicker). Languages match whatever way they're written
+//! preferences. Languages match whatever way they're written
 //! (`en`, `eng`, `fre`, `fra`), via `preferences::languages`.
 
 use crate::media::{MediaStream, StreamType};

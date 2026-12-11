@@ -1,4 +1,4 @@
-//! Port of lib/thalia/scanner/item_sync.ex: writes an `organize::Plan` to a library's `items`
+//! Writes an `organize::Plan` to a library's `items`
 //! and `item_files`, so the database ends up holding exactly the plan.
 //!
 //! Items are matched to stored rows by `key`: new keys are inserted, changed items are updated,

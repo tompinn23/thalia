@@ -1,4 +1,4 @@
-//! Port of lib/thalia/metadata/{info,person,rating}.ex: what one provider knows about an item.
+//! What one provider knows about an item.
 //! May be incomplete.
 //!
 //! * `content_rating`: the certification, e.g. "PG-13" or "TV-MA"

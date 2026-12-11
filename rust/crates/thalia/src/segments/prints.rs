@@ -1,5 +1,3 @@
-//! Port of lib/thalia/segments/fingerprint.ex.
-//!
 //! Chromaprint fingerprints of where an episode's intro or credits would be: the first part of
 //! it (up to 10 minutes, less for short episodes) or the last 10 minutes, but never its first
 //! half. Made by ffmpeg's chromaprint muxer from the first audio stream, and kept under
@@ -14,7 +12,7 @@ use std::time::Duration;
 use regex::Regex;
 use tokio::sync::OnceCell;
 
-use crate::ffmpeg::Ffmpeg;
+use crate::ffmpeg::{Ffmpeg, seconds};
 use crate::media::{MediaFile, StreamType};
 use crate::state::AppState;
 
@@ -55,8 +53,8 @@ pub async fn available(state: &AppState) -> bool {
         .get_or_init(|| async {
             match chromaprint(state).await {
                 Ok(found) => found,
-                Err(message) => {
-                    tracing::warn!("could not list ffmpeg's muxers: {message}");
+                Err(e) => {
+                    tracing::warn!("could not list ffmpeg's muxers: {e}");
                     false
                 }
             }
@@ -64,7 +62,7 @@ pub async fn available(state: &AppState) -> bool {
         .await
 }
 
-async fn chromaprint(state: &AppState) -> Result<bool, String> {
+async fn chromaprint(state: &AppState) -> anyhow::Result<bool> {
     static MUXER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\schromaprint\s").unwrap());
     Ffmpeg::from_state(state)
         .run(
@@ -168,15 +166,11 @@ async fn extract(
         Ok(()) => tokio::fs::rename(&partial, path)
             .await
             .map_err(|e| format!("could not fingerprint {source}: {e}")),
-        Err(message) => {
+        Err(e) => {
             let _ = tokio::fs::remove_file(&partial).await;
-            Err(format!("could not fingerprint {source}: {message}"))
+            Err(format!("could not fingerprint {source}: {e}"))
         }
     }
-}
-
-fn seconds(ms: i64) -> String {
-    format!("{:.3}", ms as f64 / 1000.0)
 }
 
 fn path(state: &AppState, file: &MediaFile, region: Region) -> PathBuf {
@@ -201,6 +195,5 @@ mod tests {
         // an hour: the first 10 minutes, the last 10
         assert_eq!(window(3_600_000, Region::Intro), (0, 600_000));
         assert_eq!(window(3_600_000, Region::Credits), (3_000_000, 600_000));
-        assert_eq!(seconds(1500), "1.500");
     }
 }

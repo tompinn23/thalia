@@ -1,5 +1,3 @@
-//! Port of lib/thalia/probe/matroska.ex.
-//!
 //! Whether a Matroska file has Cues (its keyframe index), found where FFmpeg's demuxer looks for
 //! them: listed in a SeekHead (following SeekHeads that list others), or the Cues element itself
 //! before the first Cluster. Reads element headers and SeekHeads, a few KB, not the Cues.

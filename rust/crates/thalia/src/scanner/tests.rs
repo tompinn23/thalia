@@ -1,6 +1,4 @@
-//! Scans end to end: test/thalia/scanner_test.exs's scan runs and the DB scan test of
-//! test/thalia/scanner/sidecars_test.exs. Scans run in the app-wide scanner, so tests wait for
-//! the `"scans"` events, as the Elixir tests wait for `{:scan, ...}` messages.
+//! Scans end to end. Scans run in the app-wide scanner, so tests wait for the `"scans"` events.
 
 use std::path::Path;
 use std::time::Duration;

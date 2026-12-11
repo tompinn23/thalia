@@ -1,5 +1,3 @@
-//! Port of lib/thalia/scanner.ex, scanner/*.ex.
-//!
 //! Runs library scans, one at a time (a queue, oldest first). `libraries::queue_scan` makes the
 //! `scans` row (`queued`) and hands its id to [`enqueue`]; the scanner takes it to `running`
 //! (with `started_at`), runs [`run::run`] and ends it `completed`, `failed` (with the error) or

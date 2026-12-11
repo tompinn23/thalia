@@ -1,5 +1,3 @@
-//! Port of lib/thalia/segments/detector.ex, analysis.ex and matcher.ex.
-//!
 //! Finds a library's intros, credits and recaps, in the files not looked through yet (or changed
 //! since, or looked through by an older version):
 //!

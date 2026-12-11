@@ -1,4 +1,4 @@
-//! Port of lib/thalia/metadata/local.ex: the local layer: Kodi .nfo files, as
+//! The local layer: Kodi .nfo files, as
 //! Sonarr/Radarr/Kodi/Jellyfin write them:
 //!
 //! ```text
@@ -385,7 +385,13 @@ fn read(path: &Path, root: &str) -> Result<Vec<Element>, String> {
     let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(e) => return Err(format!("{}: {}", path.display(), reason(&e))),
+        Err(e) => {
+            return Err(format!(
+                "{}: {}",
+                path.display(),
+                crate::probe::io_reason(&e)
+            ));
+        }
     };
     if meta.len() > MAX_NFO_BYTES {
         return Err(format!(
@@ -396,7 +402,11 @@ fn read(path: &Path, root: &str) -> Result<Vec<Element>, String> {
     }
     match std::fs::read(path) {
         Ok(bytes) => roots(path, &String::from_utf8_lossy(&bytes), root),
-        Err(e) => Err(format!("{}: {}", path.display(), reason(&e))),
+        Err(e) => Err(format!(
+            "{}: {}",
+            path.display(),
+            crate::probe::io_reason(&e)
+        )),
     }
 }
 
@@ -460,14 +470,6 @@ fn basename_root(file: &str) -> String {
         .unwrap_or_default()
 }
 
-fn reason(e: &std::io::Error) -> String {
-    match e.kind() {
-        std::io::ErrorKind::NotFound => "no such file or directory".into(),
-        std::io::ErrorKind::PermissionDenied => "permission denied".into(),
-        _ => e.to_string().to_lowercase(),
-    }
-}
-
 /// The images in `dir`: lower-case name without extension => path.
 fn images(dir: Option<&str>) -> Result<Images, String> {
     let Some(dir) = dir else {
@@ -476,7 +478,7 @@ fn images(dir: Option<&str>) -> Result<Images, String> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
-        Err(e) => return Err(format!("{dir}: {}", reason(&e))),
+        Err(e) => return Err(format!("{dir}: {}", crate::probe::io_reason(&e))),
     };
     let mut names: Vec<String> = entries
         .filter_map(|e| e.ok())
@@ -544,7 +546,6 @@ fn child_value<'a>(root: &'a Element, child: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
-    //! test/thalia/metadata/local_test.exs
     use super::*;
     use std::path::PathBuf;
 
@@ -569,15 +570,34 @@ mod tests {
     }
 
     fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     fn alien(dir: Option<String>, files: Vec<String>) -> MovieRef {
-        MovieRef { item_id: 3, title: "Alien".into(), year: Some(1979), ids: BTreeMap::new(), dir, files }
+        MovieRef {
+            item_id: 3,
+            title: "Alien".into(),
+            year: Some(1979),
+            ids: BTreeMap::new(),
+            dir,
+            files,
+        }
     }
 
-    fn season_ref(number: i64, dir: Option<PathBuf>, episode_files: &[(i64, Vec<String>)]) -> SeasonRef {
-        SeasonRef { item_id: 2, number, dir: dir.map(s), episode_files: episode_files.iter().cloned().collect() }
+    fn season_ref(
+        number: i64,
+        dir: Option<PathBuf>,
+        episode_files: &[(i64, Vec<String>)],
+    ) -> SeasonRef {
+        SeasonRef {
+            item_id: 2,
+            number,
+            dir: dir.map(s),
+            episode_files: episode_files.iter().cloned().collect(),
+        }
     }
 
     #[test]
@@ -654,15 +674,34 @@ mod tests {
             "<episodedetails><title>Bushwhacked</title></episodedetails>",
         );
 
-        let files = [(1, vec![double.clone()]), (2, vec![double]), (3, vec![single]), (4, vec![])];
-        let answer = season(&show_ref(Some(dir)), &season_ref(1, Some(season_dir), &files)).unwrap();
+        let files = [
+            (1, vec![double.clone()]),
+            (2, vec![double]),
+            (3, vec![single]),
+            (4, vec![]),
+        ];
+        let answer = season(
+            &show_ref(Some(dir)),
+            &season_ref(1, Some(season_dir), &files),
+        )
+        .unwrap();
         assert_eq!(answer.season.title.as_deref(), Some("Season 1"));
-        assert_eq!(answer.episodes.keys().copied().collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(
+            answer.episodes.keys().copied().collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
         let episode = |n: i64| {
             let e = &answer.episodes[&n];
             (e.title.as_deref(), e.air_date, e.rating)
         };
-        assert_eq!(episode(1), (Some("Serenity"), NaiveDate::from_ymd_opt(2002, 12, 20), None));
+        assert_eq!(
+            episode(1),
+            (
+                Some("Serenity"),
+                NaiveDate::from_ymd_opt(2002, 12, 20),
+                None
+            )
+        );
         assert_eq!(episode(2), (Some("Serenity, part 2"), None, Some(8.9)));
         assert_eq!(episode(3).0, Some("Bushwhacked"));
     }
@@ -686,12 +725,18 @@ mod tests {
         let thumb = image("Season 01/Firefly - S01E01-thumb.jpg");
 
         let info = show(&show_ref(Some(dir))).unwrap();
-        assert_eq!(info.images, map(&[("poster", &poster), ("backdrop", &fanart), ("logo", &logo)]));
+        assert_eq!(
+            info.images,
+            map(&[("poster", &poster), ("backdrop", &fanart), ("logo", &logo)])
+        );
 
         let one = season_ref(1, Some(season_dir), &[(1, vec![episode])]);
         let answer = season(&show_ref(Some(dir)), &one).unwrap();
         // season01-poster.jpg in the show's folder before the season folder's own
-        assert_eq!(answer.season.images, map(&[("poster", &season_poster), ("backdrop", &season_fanart)]));
+        assert_eq!(
+            answer.season.images,
+            map(&[("poster", &season_poster), ("backdrop", &season_fanart)])
+        );
         assert_eq!(answer.episodes[&1].images["thumb"], thumb);
 
         let answer = season(&show_ref(Some(dir)), &season_ref(0, None, &[])).unwrap();
@@ -712,7 +757,11 @@ mod tests {
         assert_eq!(info.images["backdrop"], fanart);
 
         // In a library root, the folder's fanart.jpg isn't this movie's
-        let info = movie(&MovieRef { dir: None, ..movie_ref }).unwrap();
+        let info = movie(&MovieRef {
+            dir: None,
+            ..movie_ref
+        })
+        .unwrap();
         assert_eq!(info.images, map(&[("poster", &named)]));
     }
 

@@ -1,4 +1,3 @@
-//! test/thalia/segments/detector_test.exs: segment detection end to end, with files made by
 //! ffmpeg, "scanned" (probed), looked through, and served by the API. Needs an ffmpeg with
 //! chromaprint.
 
@@ -28,9 +27,11 @@ async fn alien_with_credits_chapter(t: &testing::TestApp) -> crate::db::models::
     .unwrap();
     let extra = format!("-i {} -map 0:v -map_chapters 1", chapters.display());
     let paths = ["Alien (1979)/Alien (1979).mkv"];
-    scanned(t, "movies", &paths, |_, target| black_video(target, 60, &extra))
-        .await
-        .0
+    scanned(t, "movies", &paths, |_, target| {
+        black_video(target, 60, &extra)
+    })
+    .await
+    .0
 }
 
 #[tokio::test]
@@ -120,7 +121,11 @@ async fn episodes_shared_intro_from_their_audio() {
             200 + 100 * n,
             3 + n
         );
-        black_video(target, 150, &format!("-filter_complex {audio} -map [out] -c:a aac -shortest"));
+        black_video(
+            target,
+            150,
+            &format!("-filter_complex {audio} -map [out] -c:a aac -shortest"),
+        );
     })
     .await;
 

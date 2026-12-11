@@ -1,8 +1,6 @@
-//! Port of lib/thalia/segments.ex, segments/*.ex (intro/credits detection).
-//!
 //! Intros, credits and recaps, where players show a skip button. Found in the background by
-//! [`Queue`], nightly, with [`detector::analyse`]. The `segment_analysis` table (Analysis in
-//! Elixir: a file looked through as it was, by which version) is kept by the detector.
+//! [`Queue`], nightly, with [`detector::analyse`]. The `segment_analysis` table (a file looked through as it was, by
+//! which version) is kept by the detector.
 //!
 //! The queue runs the detector one library at a time, as nightly maintenance:
 //!
@@ -30,7 +28,6 @@ use sqlx::FromRow;
 use tokio::task::AbortHandle;
 
 use crate::db::{Numeric, Pool, TsUsec};
-use crate::scope::Scope;
 use crate::state::AppState;
 use detector::Phase;
 
@@ -56,7 +53,7 @@ pub struct Segment {
 }
 
 /// The file's segments, by start. Empty until it's been looked through.
-pub async fn list_for_file(db: &Pool, _scope: &Scope, file_id: i64) -> sqlx::Result<Vec<Segment>> {
+pub async fn list_for_file(db: &Pool, file_id: i64) -> sqlx::Result<Vec<Segment>> {
     sqlx::query_as("SELECT * FROM media_segments WHERE file_id = ? ORDER BY start_ms, id")
         .bind(file_id)
         .fetch_all(db)

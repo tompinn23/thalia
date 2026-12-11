@@ -1,24 +1,22 @@
-//! Port of lib/thalia/tasks.ex (what the background queues are doing).
-//!
 //! What the server is doing in the background: scans, scheduled scans, metadata refreshes,
 //! trickplay thumbnails, and intro/credit detection. The overview is the API's `Tasks` schema.
 
 use serde::Serialize;
 
-use crate::db::models::Scan;
 use crate::db::TsUsec;
+use crate::db::models::Scan;
 use crate::scope::Scope;
 use crate::segments::{Failure, SegmentStatus};
 use crate::state::AppState;
 use crate::trickplay::TrickplayStatus;
 
-/// A library's next timed scan (Thalia.Scanner.Timer.timer).
+/// A library's next timed scan.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Timer {
     pub library_id: i64,
-    /// ISO 8601, with microseconds when it counts from a scan's queue time (as the Elixir
-    /// `DateTime` would print), without when it counts from the library's creation.
+    /// ISO 8601, with microseconds when it counts from a scan's queue time, without when it
+    /// counts from the library's creation.
     pub next_scan_at: String,
 }
 
@@ -70,11 +68,11 @@ pub async fn overview(state: &AppState, scope: &Scope) -> anyhow::Result<Overvie
 }
 
 /// Drops every file waiting for trickplay. Returns how many were dropped.
-pub fn clear_trickplay_queue(state: &AppState, _scope: &Scope) -> usize {
+pub fn clear_trickplay_queue(state: &AppState) -> usize {
     state.services.trickplay.clear()
 }
 
-/// The metadata refresher's status (Thalia.Metadata.Refresher.status/0).
+/// The metadata refresher's status.
 fn metadata_status(state: &AppState) -> MetadataStatus {
     let status = state.services.metadata_refresher.status();
     MetadataStatus {

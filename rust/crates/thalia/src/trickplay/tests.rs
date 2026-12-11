@@ -1,4 +1,3 @@
-//! test/thalia_web/controllers/api/trickplay_controller_test.exs (and the queue's own behaviour),
 //! with helpers the other background-job tests share: real files made with ffmpeg, "scanned" into
 //! the tables (probed, as a scan would) so the code under test reads real streams.
 

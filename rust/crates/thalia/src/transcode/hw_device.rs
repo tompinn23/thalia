@@ -1,4 +1,4 @@
-//! A GPU that frames can live on between decoding and encoding (Thalia.Transcode.HwDevice). The
+//! A GPU that frames can live on between decoding and encoding. The
 //! ffmpeg device is always named `gpu`, so filters and `-filter_hw_device` refer to it the same
 //! way for each.
 

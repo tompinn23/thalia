@@ -1,5 +1,3 @@
-//! Port of lib/thalia/trickplay.ex.
-//!
 //! Trickplay: the small preview frames a player shows while the viewer drags the scrub bar. One
 //! frame is taken every interval, scaled to a fixed width and packed into JPEG sprite sheets of
 //! columns x rows frames, row by row, as Jellyfin lays them out. They're kept under
@@ -75,8 +73,8 @@ pub struct Params {
     pub keyframes_only: bool,
 }
 
-/// The settings as they are now, kept to what the code can work with (the Elixir module raised
-/// for a value out of range; the settings' own validation keeps them in range anyway).
+/// The settings as they are now, kept to what the code can work with; the settings' own
+/// validation keeps them in range anyway.
 pub fn params(state: &AppState) -> Params {
     let s = state.settings();
     let width = s.trickplay_width.max(16);
@@ -280,7 +278,7 @@ async fn run(
             }
         })
         .await
-        .map_err(MakeError::Failed)
+        .map_err(|e| MakeError::Failed(e.to_string()))
 }
 
 /// Packs t0.jpg, t1.jpg ... into 0.jpg, 1.jpg ..., columns x rows frames each, and returns how

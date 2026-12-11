@@ -1,4 +1,4 @@
-//! Port of lib/thalia/metadata/arr.ex: what Sonarr and Radarr have in common: the v3 API with an
+//! What Sonarr and Radarr have in common: the v3 API with an
 //! `X-Api-Key` header, one request listing everything they manage, and those items matched to
 //! ours by id, folder name, or title and year. Folders match by name only, since the mount point
 //! usually differs: Sonarr's `/tv/Firefly` is our `E:/TV/Firefly`.
@@ -234,7 +234,6 @@ fn normalize(title: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    //! test/thalia/metadata/arr_test.exs
     use super::*;
     use serde_json::json;
 

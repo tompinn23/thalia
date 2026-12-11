@@ -1,4 +1,4 @@
-//! Port of lib/thalia/metadata/sonarr.ex: a Sonarr: what it already fetched for the shows it
+//! A Sonarr: what it already fetched for the shows it
 //! manages, numbered exactly as its files are named. [`load`] lists every series once per
 //! refresh; each season then asks for its own episodes.
 

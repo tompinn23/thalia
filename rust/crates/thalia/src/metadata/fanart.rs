@@ -1,4 +1,4 @@
-//! Port of lib/thalia/metadata/fanart.ex: fanart.tv: artwork only, chiefly the logos Radarr never
+//! Fanart.tv: artwork only, chiefly the logos Radarr never
 //! has. A movie is looked up by the TMDB or IMDb id, a show by the TVDB id, which local NFOs,
 //! Sonarr or Radarr found first, so put it after them in the chain. Seasons and episodes get
 //! nothing.

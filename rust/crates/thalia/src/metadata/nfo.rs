@@ -1,4 +1,4 @@
-//! Port of lib/thalia/metadata/nfo.ex: Kodi .nfo text as plain element maps. Parsed with
+//! Kodi .nfo text as plain element maps. Parsed with
 //! quick-xml, which keeps tag names as strings and never loads entities or DTDs (no XXE): a
 //! DOCTYPE is refused.
 

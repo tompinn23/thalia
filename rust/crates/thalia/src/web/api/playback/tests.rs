@@ -1,4 +1,4 @@
-//! playback_controller_test.exs: direct play end to end, a movie, a device that plays it as
+//! Direct play end to end, a movie, a device that plays it as
 //! stored, the playback decision, then the file served by range.
 
 use axum::http::{Method, StatusCode};

@@ -1,5 +1,3 @@
-//! Port of lib/thalia/image_resizer.ex and c_src/thalia_image.c, in pure Rust (image + fast_image_resize).
-//!
 //! Scales artwork down to fit a box (a width, a height, or both), keeping its aspect ratio and
 //! never scaling up. Results are kept under `<data_dir>/image-cache`, named after the source
 //! file's path, size and mtime and the box, so one made before the source changed isn't used
@@ -92,8 +90,13 @@ async fn blocking<T: Send + 'static>(
 }
 
 fn target(data_dir: &Path, source: &Path, (width, height): BoxSize) -> Result<PathBuf, String> {
-    let meta = std::fs::metadata(source)
-        .map_err(|e| format!("{} could not be read: {}", source.display(), posix(&e)))?;
+    let meta = std::fs::metadata(source).map_err(|e| {
+        format!(
+            "{} could not be read: {}",
+            source.display(),
+            crate::probe::io_reason(&e)
+        )
+    })?;
     let mtime = meta
         .modified()
         .ok()
@@ -117,15 +120,6 @@ fn target(data_dir: &Path, source: &Path, (width, height): BoxSize) -> Result<Pa
     Ok(data_dir
         .join("image-cache")
         .join(format!("{name}.{extension}")))
-}
-
-/// Erlang's `:file.format_error/1` text for the common cases.
-fn posix(e: &std::io::Error) -> String {
-    match e.kind() {
-        std::io::ErrorKind::NotFound => "no such file or directory".into(),
-        std::io::ErrorKind::PermissionDenied => "permission denied".into(),
-        _ => e.to_string(),
-    }
 }
 
 static UNIQUE: AtomicU64 = AtomicU64::new(1);
@@ -174,7 +168,8 @@ struct Loaded {
 /// Decodes a JPEG, PNG or WebP file (by its content, not its name); refuses anything else.
 /// The EXIF orientation is applied.
 fn load(path: &Path) -> Result<Loaded, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {}", path.display(), posix(&e)))?;
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("{}: {}", path.display(), crate::probe::io_reason(&e)))?;
     let format = image::guess_format(&bytes)
         .ok()
         .filter(|f| matches!(f, ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP))
@@ -415,19 +410,42 @@ mod tests {
     async fn scales_down_keeping_the_aspect_ratio_and_the_format_and_keeps_the_result() {
         let dir = tempfile::tempdir().unwrap();
         let source = image(dir.path(), "800x400.jpg");
-        let scaled = resize_in(dir.path(), &source, (Some(200), None)).await.unwrap();
-        assert_eq!((scaled.extension().unwrap(), size(&scaled), format_of(&scaled)), ("jpg".as_ref(), (200, 100), ImageFormat::Jpeg));
+        let scaled = resize_in(dir.path(), &source, (Some(200), None))
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                scaled.extension().unwrap(),
+                size(&scaled),
+                format_of(&scaled)
+            ),
+            ("jpg".as_ref(), (200, 100), ImageFormat::Jpeg)
+        );
 
         // Kept: asking again doesn't scale it again.
         let made = std::fs::metadata(&scaled).unwrap().modified().unwrap();
-        let again = resize_in(dir.path(), &source, (Some(200), None)).await.unwrap();
+        let again = resize_in(dir.path(), &source, (Some(200), None))
+            .await
+            .unwrap();
         assert_eq!(again, scaled);
-        assert_eq!(std::fs::metadata(&scaled).unwrap().modified().unwrap(), made);
+        assert_eq!(
+            std::fs::metadata(&scaled).unwrap().modified().unwrap(),
+            made
+        );
 
         // Never up; a PNG stays one.
         let png = image(dir.path(), "100x50.png");
-        let scaled = resize_in(dir.path(), &png, (Some(400), None)).await.unwrap();
-        assert_eq!((scaled.extension().unwrap(), size(&scaled), format_of(&scaled)), ("png".as_ref(), (100, 50), ImageFormat::Png));
+        let scaled = resize_in(dir.path(), &png, (Some(400), None))
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                scaled.extension().unwrap(),
+                size(&scaled),
+                format_of(&scaled)
+            ),
+            ("png".as_ref(), (100, 50), ImageFormat::Png)
+        );
     }
 
     #[tokio::test]
@@ -435,9 +453,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let source = image(dir.path(), "680x1000.jpg");
         // What the iOS app asks for a poster: 600x900, of which the width bounds this one.
-        let scaled = resize_in(dir.path(), &source, (Some(600), Some(900))).await.unwrap();
+        let scaled = resize_in(dir.path(), &source, (Some(600), Some(900)))
+            .await
+            .unwrap();
         assert_eq!(size(&scaled), (600, 882));
-        let tall = resize_in(dir.path(), &source, (None, Some(500))).await.unwrap();
+        let tall = resize_in(dir.path(), &source, (None, Some(500)))
+            .await
+            .unwrap();
         assert_eq!(size(&tall).1, 500);
     }
 

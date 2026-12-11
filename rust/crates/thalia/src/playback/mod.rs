@@ -1,5 +1,4 @@
-//! Port of lib/thalia/playback/*.ex (decider, decision, track picker) and of
-//! Thalia.Media.start_playback/3, which decides how to play an item on a device and delivers it:
+//! Deciding how to play an item on a device (decider, decision, track picker) and delivering it:
 //! the file's URL for direct play, an HLS session for a remux or transcode.
 
 pub mod decider;
@@ -341,7 +340,7 @@ async fn burn_text(
     Ok(Some(files))
 }
 
-// `{:error, {:failed, message}}` from Thalia.Subtitles: a 500 with the message.
+// A subtitle conversion that failed: a 500 with the message.
 fn subtitle_error(error: subtitles::Error) -> ApiError {
     ApiError::failed(match error {
         subtitles::Error::ImageSubtitle => "image_subtitle".to_string(),

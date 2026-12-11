@@ -1,5 +1,5 @@
 //! The smallest level a stream needs, from its size, frame rate and bitrate
-//! (Thalia.Transcode.CodecLevels). Levels are counted in tenths (41 is level 4.1) for both
+//!. Levels are counted in tenths (41 is level 4.1) for both
 //! codecs; HEVC's raw level_idc is three times that (123).
 
 // H.264 Table A-1: level, MaxMBPS (macroblocks/s), MaxFS (macroblocks), MaxBR (kbit/s, Baseline/Main).

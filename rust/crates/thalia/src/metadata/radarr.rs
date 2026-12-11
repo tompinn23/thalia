@@ -1,4 +1,4 @@
-//! Port of lib/thalia/metadata/radarr.ex: a Radarr: what it already fetched for the movies it
+//! A Radarr: what it already fetched for the movies it
 //! manages. [`load`] lists every movie once per refresh; each matched movie then asks for its
 //! cast and crew. A movie of a franchise also gets its TMDB collection's id and name in `ids`,
 //! under `"collection"` and `"collection-name"`.

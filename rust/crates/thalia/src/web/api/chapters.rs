@@ -15,8 +15,7 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
 use regex::Regex;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 
 use super::trickplay::send_file;
 use crate::chapter_images;
@@ -39,12 +38,29 @@ struct IndexQuery {
     media_tokens: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Chapters {
+    image_width: u32,
+    chapters: Vec<ChapterEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChapterEntry {
+    index: usize,
+    title: Option<String>,
+    start_ms: i64,
+    end_ms: i64,
+    image: Option<String>,
+}
+
 async fn index(
     State(state): State<AppState>,
     auth: Auth,
     Path(file_id): Path<String>,
     Query(query): Query<IndexQuery>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<Chapters>> {
     auth.require("playback")?;
     let file = file(&state, &auth, &file_id).await?;
     state.services.chapter_images.ensure(&state, &file);
@@ -59,24 +75,24 @@ async fn index(
     } else {
         String::new()
     };
-    let chapters: Vec<Value> = chapter_images::chapters(&file)
+    let chapters: Vec<ChapterEntry> = chapter_images::chapters(&file)
         .into_iter()
         .map(|(index, chapter)| {
             let image = (ready && chapter_images::image(&state, &file, index).is_some())
                 .then(|| format!("/api/v1/files/{}/chapters/{index}.jpg{suffix}", file.id));
-            json!({
-                "index": index,
-                "title": chapter.title,
-                "startMs": chapter.start_ms,
-                "endMs": chapter.end_ms,
-                "image": image,
-            })
+            ChapterEntry {
+                index,
+                title: chapter.title,
+                start_ms: chapter.start_ms,
+                end_ms: chapter.end_ms,
+                image,
+            }
         })
         .collect();
-    Ok(Json(json!({
-        "imageWidth": chapter_images::width(&state),
-        "chapters": chapters,
-    })))
+    Ok(Json(Chapters {
+        image_width: chapter_images::width(&state),
+        chapters,
+    }))
 }
 
 async fn image(

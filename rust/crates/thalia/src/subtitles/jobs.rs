@@ -1,5 +1,3 @@
-//! Port of lib/thalia/subtitles/jobs.ex.
-//!
 //! Runs subtitle work one job per cache directory at a time. A caller asking for a directory
 //! already being worked on waits for that job's result instead of starting another, which would
 //! run ffmpeg twice to write the same files.

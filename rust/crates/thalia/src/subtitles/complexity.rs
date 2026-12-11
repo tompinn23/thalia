@@ -1,5 +1,3 @@
-//! Port of lib/thalia/subtitles/complexity.ex.
-//!
 //! How much an ASS script asks of whatever draws it, from its events' override tags, how many
 //! there are a minute and how many are on screen at once. Pure.
 //!
