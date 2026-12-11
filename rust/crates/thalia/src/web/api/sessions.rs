@@ -25,7 +25,7 @@ use regex::Regex;
 
 use crate::error::{ApiError, ApiResult, OrNotFound};
 use crate::state::AppState;
-use crate::transcode::{self, session::SessionHandle, session::WaitError};
+use crate::transcode::{Transcoder, session::SessionHandle, session::WaitError};
 use crate::web::auth::{Auth, MediaToken};
 
 pub fn routes() -> Router<AppState> {
@@ -40,27 +40,25 @@ const M3U8: &str = "application/vnd.apple.mpegurl";
 static SEGMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A(\d{1,9})\.(m4s|ts)\z").unwrap());
 
 async fn show(
-    State(state): State<AppState>,
+    State(transcoder): State<Transcoder>,
     auth: Auth,
     token: Option<Extension<MediaToken>>,
     Path((id, name)): Path<(String, String)>,
 ) -> ApiResult<Response> {
     auth.require("playback")?;
-    let session = transcode::get_session(&state, &auth, &id).or_not_found()?;
+    let session = transcoder.get_session(&auth, &id).or_not_found()?;
     // The player came with a media token: hand it on in every URI, so it sends it back.
     let query = token.map_or(String::new(), |Extension(MediaToken(t))| format!("?t={t}"));
     serve(&session, &name, &query).await
 }
 
 async fn remove(
-    State(state): State<AppState>,
+    State(transcoder): State<Transcoder>,
     auth: Auth,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     auth.require("playback")?;
-    transcode::close_session(&state, &auth, &id)
-        .await
-        .or_not_found()?;
+    transcoder.close_session(&auth, &id).await.or_not_found()?;
     Ok(StatusCode::NO_CONTENT)
 }
 

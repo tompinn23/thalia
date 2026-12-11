@@ -122,10 +122,9 @@ async fn pictures_can_only_be_burned_in() {
 async fn concurrent_requests_share_one_extraction() {
     let s = setup().await;
     let file = s.file.clone();
-    let source = s.t.state.media.subtitle_source(file.id, 3).await.unwrap();
+    let source = s.t.state.subtitles.source(file.id, 3).await.unwrap();
     let results = futures::future::join_all((0..4).map(|_| {
-        crate::subtitles::subtitle(
-            &s.t.state,
+        s.t.state.subtitles.subtitle(
             &source.file,
             &source.stream,
             source.sidecar.as_ref(),

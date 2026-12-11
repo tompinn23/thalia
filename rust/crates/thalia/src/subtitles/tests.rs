@@ -74,10 +74,20 @@ async fn an_ass_track_is_measured_and_burned_from_its_ass_form() {
         .clone();
     assert_eq!(stream.codec.as_deref(), Some("ass"));
 
-    let level = complexity(&t.state, &file, &stream, None).await.unwrap();
+    let level = t
+        .state
+        .subtitles
+        .complexity(&file, &stream, None)
+        .await
+        .unwrap();
     assert_eq!(level, Complexity::Typeset);
 
-    let burn = burn_files(&t.state, &file, &stream, None).await.unwrap();
+    let burn = t
+        .state
+        .subtitles
+        .burn_files(&file, &stream, None)
+        .await
+        .unwrap();
     assert!(burn.ass.is_file());
     assert_eq!(burn.fonts, None);
 
@@ -85,12 +95,12 @@ async fn an_ass_track_is_measured_and_burned_from_its_ass_form() {
     let mut srt = stream.clone();
     srt.codec = Some("subrip".into());
     assert_eq!(
-        complexity(&t.state, &file, &srt, None).await,
+        t.state.subtitles.complexity(&file, &srt, None).await,
         Ok(Complexity::Plain)
     );
     srt.codec = Some("dvd_subtitle".into());
     assert_eq!(
-        complexity(&t.state, &file, &srt, None).await,
+        t.state.subtitles.complexity(&file, &srt, None).await,
         Err(Error::ImageSubtitle)
     );
 }

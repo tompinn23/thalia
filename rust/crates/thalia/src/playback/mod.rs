@@ -3,57 +3,24 @@
 
 pub mod decider;
 pub mod decision;
-use crate::subtitles;
 pub mod track_picker;
 
 use std::time::Instant;
 
 use crate::error::{ApiError, ApiResult};
 use crate::media::{
-    MediaFile, MediaStream, Playback, PlaybackRequest, SubtitlePolicy, SubtitleTrack,
+    Media, MediaFile, MediaStream, Playback as PlaybackResponse, PlaybackRequest, SubtitlePolicy,
+    SubtitleTrack,
 };
-use crate::media_tokens::Grant;
-use crate::probe::{FailKind, ProbeError};
+use crate::media_tokens::{Grant, MediaTokens};
+use crate::now_playing::NowPlaying;
+use crate::preferences::Preferences;
+use crate::probe::{FailKind, Probe, ProbeError};
 use crate::scope::Scope;
-use crate::state::AppState;
-use crate::transcode::{self, BurnText};
+use crate::subtitles::{self, Subtitles};
+use crate::transcode::{BurnText, Transcoder};
 
 pub use decision::{Decision, Delivery, Method, Subtitle, Track};
-
-/// Decides how to play a movie or episode on the requesting device: picks the file and tracks,
-/// then the cheapest delivery (direct play, remux, or transcode). A remux or transcode starts an
-/// HLS session.
-///
-/// An item nothing can play on this device is `Ok` with method `unplayable`, not an error:
-/// `reasons` says why.
-pub async fn start_playback(
-    state: &AppState,
-    scope: &Scope,
-    item_id: i64,
-    request: &PlaybackRequest,
-) -> ApiResult<Playback> {
-    log_request(scope, item_id, request);
-    let started = Instant::now();
-    let result = decide_and_deliver(state, scope, item_id, request).await;
-    let took = started.elapsed().as_millis();
-    match &result {
-        Ok(playback) => tracing::info!(
-            "Item {item_id}: {} ready in {took} ms{}",
-            playback.method,
-            playback
-                .session
-                .as_ref()
-                .map(|s| format!(", session {}", &s[..8.min(s.len())]))
-                .unwrap_or_default()
-        ),
-        Err(e) => tracing::warn!(
-            "Item {item_id}: playback failed after {took} ms: {} {}",
-            e.status.as_u16(),
-            e.title
-        ),
-    }
-    result
-}
 
 fn log_request(scope: &Scope, item_id: i64, request: &PlaybackRequest) {
     let device = &request.device;
@@ -88,75 +55,6 @@ fn or(value: Option<i64>, otherwise: &str) -> String {
         .unwrap_or_else(|| otherwise.into())
 }
 
-async fn decide_and_deliver(
-    state: &AppState,
-    scope: &Scope,
-    item_id: i64,
-    request: &PlaybackRequest,
-) -> ApiResult<Playback> {
-    let prefs = state.preferences.get_playback(scope).await?;
-    let capabilities = transcode::capabilities(state).await;
-    let decide = |files: &[MediaFile]| {
-        decider::decide(files, request, &prefs, &capabilities).map_err(|_| ApiError::not_found())
-    };
-
-    let info = state
-        .media
-        .get_watch_info(scope, item_id)
-        .await?
-        .ok_or_else(ApiError::not_found)?;
-    let files = state.media.with_sidecars(info.files).await?;
-    let decision = decide(&files)?;
-    let (files, decision) = with_complexity(state, files, decision, request, &decide).await?;
-    let files = with_canvas(state, files, &decision).await?;
-    let burn_text = burn_text(state, &decision).await?;
-    let file = files
-        .iter()
-        .find(|f| f.id == decision.file_id)
-        .ok_or_else(ApiError::not_found)?;
-
-    tracing::info!(
-        "Item {item_id} on {}: {}: {}; reasons: {:?}",
-        request.device.name.as_deref().unwrap_or(""),
-        file.path,
-        decision.describe(),
-        decision.reasons
-    );
-
-    // The query each URL gets: a media token for what it opens, when the client wants them.
-    let tokens = state.media_tokens.clone();
-    let user_id = scope.user_id();
-    let media_tokens = request.media_tokens;
-    let query = move |grant: Grant| -> String {
-        if media_tokens {
-            format!("?t={}", tokens.issue(&grant, user_id))
-        } else {
-            String::new()
-        }
-    };
-
-    let playback = deliver(
-        state,
-        scope,
-        file,
-        &decision,
-        burn_text,
-        request.start_ms.unwrap_or(0),
-        &query,
-    )
-    .await?;
-    if playback.method != "unplayable" {
-        state.now_playing.started(
-            user_id,
-            item_id,
-            request.device.name.clone(),
-            now_playing_decision(&decision),
-            playback.session.clone(),
-        );
-    }
-    Ok(playback)
-}
-
 fn now_playing_decision(d: &Decision) -> crate::now_playing::Decision {
     let track = |t: &Option<Track>| {
         t.as_ref().map(|t| crate::now_playing::Track {
@@ -176,56 +74,6 @@ fn now_playing_decision(d: &Decision) -> crate::now_playing::Decision {
 
 type Decide<'a> = dyn Fn(&[MediaFile]) -> ApiResult<Decision> + Sync + 'a;
 
-// The device burns text subtitles in from some complexity, which the chosen track hasn't been
-// measured for yet: it's measured (which can mean extracting the file's subtitles), and the
-// files decided on again with it.
-async fn with_complexity(
-    state: &AppState,
-    files: Vec<MediaFile>,
-    decision: Decision,
-    request: &PlaybackRequest,
-    decide: &Decide<'_>,
-) -> ApiResult<(Vec<MediaFile>, Decision)> {
-    let Some(index) = decision.subtitle.as_ref().map(|s| s.stream_index) else {
-        return Ok((files, decision));
-    };
-    let default = SubtitlePolicy::default();
-    let policy = request.device.subtitles.as_ref().unwrap_or(&default);
-    let Some(file) = files.iter().find(|f| f.id == decision.file_id) else {
-        return Ok((files, decision));
-    };
-    let Some(stream) = file.streams.iter().find(|s| s.stream_index == index) else {
-        return Ok((files, decision));
-    };
-    if !(policy.burn
-        && policy.burn_text != crate::media::device::BurnText::None
-        && stream.complexity.is_none()
-        && decider::text_subtitle(stream.codec.as_deref()))
-    {
-        return Ok((files, decision));
-    }
-    let started = Instant::now();
-    let source = state.media.subtitle_source(file.id, index).await?;
-    let level = subtitles::complexity(state, &source.file, &source.stream, source.sidecar.as_ref())
-        .await
-        .map_err(subtitle_error)?;
-    tracing::info!(
-        "Subtitle {index} ({}) of {} is {}, measured in {} ms; the device burns {} and above",
-        stream.codec.as_deref().unwrap_or(""),
-        file.path,
-        level.as_str(),
-        started.elapsed().as_millis(),
-        policy.burn_text
-    );
-    let file_id = file.id;
-    let files: Vec<MediaFile> = files
-        .into_iter()
-        .map(|f| put_stream(f, file_id, index, |s| s.complexity = Some(level)))
-        .collect();
-    let decision = decide(&files)?;
-    Ok((files, decision))
-}
-
 fn put_stream(
     mut file: MediaFile,
     file_id: i64,
@@ -240,107 +88,6 @@ fn put_stream(
     file
 }
 
-// A PGS subtitle burned in is drawn on a canvas of its own size, which ffmpeg only learns from
-// its first picture: not measured yet, it's read from the file (through its index) and saved
-// with the stream, so the transcode can be told it up front.
-async fn with_canvas(
-    state: &AppState,
-    files: Vec<MediaFile>,
-    decision: &Decision,
-) -> ApiResult<Vec<MediaFile>> {
-    let Some(sub) = decision
-        .subtitle
-        .as_ref()
-        .filter(|s| s.delivery == Delivery::Burn)
-    else {
-        return Ok(files);
-    };
-    let index = sub.stream_index;
-    let Some(file) = files.iter().find(|f| f.id == decision.file_id) else {
-        return Ok(files);
-    };
-    let Some(stream) = file.streams.iter().find(|s| s.stream_index == index) else {
-        return Ok(files);
-    };
-    if !(stream.codec.as_deref() == Some("hdmv_pgs_subtitle")
-        && !stream.external
-        && stream.width.is_none())
-    {
-        return Ok(files);
-    }
-    let (file_id, path) = (file.id, file.path.clone());
-    match state.probe.pgs_canvas(std::path::Path::new(&path), index as i32).await {
-        Ok((width, height)) => {
-            tracing::info!("Subtitle {index} of {path} is drawn on {width}x{height}");
-            let (w, h) = (width as i64, height as i64);
-            state
-                .media
-                .save_stream(file_id, index, |s| {
-                    s.width = Some(w);
-                    s.height = Some(h);
-                })
-                .await?;
-            Ok(files
-                .into_iter()
-                .map(|f| {
-                    put_stream(f, file_id, index, |s| {
-                        s.width = Some(w);
-                        s.height = Some(h);
-                    })
-                })
-                .collect())
-        }
-        Err(ProbeError::Failed {
-            kind: FailKind::NoIndex | FailKind::NoPacket | FailKind::NoCanvas,
-            message,
-        }) => {
-            tracing::info!(
-                "Subtitle {index} of {path}: its canvas size isn't known ({message}), so it's \
-                 burned in on the CPU"
-            );
-            Ok(files)
-        }
-        Err(e) => Err(e.into()),
-    }
-}
-
-// The files libass paints a burned-in text subtitle from; None for a picture subtitle or none.
-async fn burn_text(state: &AppState, decision: &Decision) -> ApiResult<Option<BurnText>> {
-    let Some(sub) = decision
-        .subtitle
-        .as_ref()
-        .filter(|s| s.delivery == Delivery::Burn)
-    else {
-        return Ok(None);
-    };
-    let source = state
-        .media
-        .subtitle_source(decision.file_id, sub.stream_index)
-        .await?;
-    if !decider::text_subtitle(source.stream.codec.as_deref()) {
-        return Ok(None);
-    }
-    let files = subtitles::burn_files(state, &source.file, &source.stream, source.sidecar.as_ref())
-        .await
-        .map_err(subtitle_error)?;
-    let files = BurnText {
-        ass: files.ass.to_string_lossy().into_owned(),
-        fonts: files.fonts.map(|f| f.to_string_lossy().into_owned()),
-    };
-    tracing::info!(
-        "Burning text subtitle {} of {} in from {}{}",
-        sub.stream_index,
-        source.file.path,
-        files.ass,
-        files
-            .fonts
-            .as_ref()
-            .map(|f| format!(", fonts in {f}"))
-            .unwrap_or_else(|| ", no embedded fonts".into())
-    );
-    Ok(Some(files))
-}
-
 // A subtitle conversion that failed: a 500 with the message.
 fn subtitle_error(error: subtitles::Error) -> ApiError {
     ApiError::failed(match error {
@@ -350,50 +97,14 @@ fn subtitle_error(error: subtitles::Error) -> ApiError {
     })
 }
 
-async fn deliver(
-    state: &AppState,
-    scope: &Scope,
-    file: &MediaFile,
-    decision: &Decision,
-    burn_text: Option<BurnText>,
-    start_ms: i64,
-    query: &(dyn Fn(Grant) -> String + Sync),
-) -> ApiResult<Playback> {
-    match decision.method {
-        Method::Unplayable => Ok(Playback {
-            method: "unplayable".into(),
-            file_id: Some(decision.file_id),
-            reasons: decision.reasons.clone(),
-            ..Default::default()
-        }),
-        Method::Direct => {
-            let url = format!(
-                "/api/v1/files/{}/stream{}",
-                file.id,
-                query(Grant::File(file.id))
-            );
-            Ok(playback(file, decision, url, None, query))
-        }
-        Method::Remux | Method::Transcode => {
-            let session =
-                transcode::start_session(state, scope, file, decision, burn_text, start_ms).await?;
-            let url = format!(
-                "/api/v1/sessions/{session}/master.m3u8{}",
-                query(Grant::Session(session.clone()))
-            );
-            Ok(playback(file, decision, url, Some(session), query))
-        }
-    }
-}
-
 fn playback(
     file: &MediaFile,
     decision: &Decision,
     url: String,
     session: Option<String>,
     query: &(dyn Fn(Grant) -> String + Sync),
-) -> Playback {
-    Playback {
+) -> PlaybackResponse {
+    PlaybackResponse {
         method: decision.method.as_str().into(),
         file_id: Some(decision.file_id),
         url: Some(url),
@@ -452,5 +163,343 @@ fn subtitle_track(
             delivery: subtitle.delivery.as_str().into(),
             ..Default::default()
         },
+    }
+}
+
+/// How to play an item on a device, and starting what that takes (a transcode session, the
+/// subtitle files a burn needs).
+#[derive(Clone)]
+pub struct Playback {
+    media: Media,
+    preferences: Preferences,
+    transcoder: Transcoder,
+    subtitles: Subtitles,
+    now_playing: NowPlaying,
+    media_tokens: MediaTokens,
+    probe: Probe,
+}
+
+impl Playback {
+    pub fn new(
+        media: Media,
+        preferences: Preferences,
+        transcoder: Transcoder,
+        subtitles: Subtitles,
+        now_playing: NowPlaying,
+        media_tokens: MediaTokens,
+        probe: Probe,
+    ) -> Self {
+        Playback {
+            media,
+            preferences,
+            transcoder,
+            subtitles,
+            now_playing,
+            media_tokens,
+            probe,
+        }
+    }
+
+    /// Decides how to play a movie or episode on the requesting device: picks the file and tracks,
+    /// then the cheapest delivery (direct play, remux, or transcode). A remux or transcode starts an
+    /// HLS session.
+    ///
+    /// An item nothing can play on this device is `Ok` with method `unplayable`, not an error:
+    /// `reasons` says why.
+    pub async fn start_playback(
+        &self,
+        scope: &Scope,
+        item_id: i64,
+        request: &PlaybackRequest,
+    ) -> ApiResult<PlaybackResponse> {
+        log_request(scope, item_id, request);
+        let started = Instant::now();
+        let result = self.decide_and_deliver(scope, item_id, request).await;
+        let took = started.elapsed().as_millis();
+        match &result {
+            Ok(playback) => tracing::info!(
+                "Item {item_id}: {} ready in {took} ms{}",
+                playback.method,
+                playback
+                    .session
+                    .as_ref()
+                    .map(|s| format!(", session {}", &s[..8.min(s.len())]))
+                    .unwrap_or_default()
+            ),
+            Err(e) => tracing::warn!(
+                "Item {item_id}: playback failed after {took} ms: {} {}",
+                e.status.as_u16(),
+                e.title
+            ),
+        }
+        result
+    }
+
+    async fn decide_and_deliver(
+        &self,
+        scope: &Scope,
+        item_id: i64,
+        request: &PlaybackRequest,
+    ) -> ApiResult<PlaybackResponse> {
+        let prefs = self.preferences.get_playback(scope).await?;
+        let capabilities = self.transcoder.capabilities().await;
+        let decide = |files: &[MediaFile]| {
+            decider::decide(files, request, &prefs, &capabilities)
+                .map_err(|_| ApiError::not_found())
+        };
+
+        let info = self
+            .media
+            .get_watch_info(scope, item_id)
+            .await?
+            .ok_or_else(ApiError::not_found)?;
+        let files = self.media.with_sidecars(info.files).await?;
+        let decision = decide(&files)?;
+        let (files, decision) = self
+            .with_complexity(files, decision, request, &decide)
+            .await?;
+        let files = self.with_canvas(files, &decision).await?;
+        let burn_text = self.burn_text(&decision).await?;
+        let file = files
+            .iter()
+            .find(|f| f.id == decision.file_id)
+            .ok_or_else(ApiError::not_found)?;
+
+        tracing::info!(
+            "Item {item_id} on {}: {}: {}; reasons: {:?}",
+            request.device.name.as_deref().unwrap_or(""),
+            file.path,
+            decision.describe(),
+            decision.reasons
+        );
+
+        // The query each URL gets: a media token for what it opens, when the client wants them.
+        let tokens = self.media_tokens.clone();
+        let user_id = scope.user_id();
+        let media_tokens = request.media_tokens;
+        let query = move |grant: Grant| -> String {
+            if media_tokens {
+                format!("?t={}", tokens.issue(&grant, user_id))
+            } else {
+                String::new()
+            }
+        };
+
+        let playback = self
+            .deliver(
+                scope,
+                file,
+                &decision,
+                burn_text,
+                request.start_ms.unwrap_or(0),
+                &query,
+            )
+            .await?;
+        if playback.method != "unplayable" {
+            self.now_playing.started(
+                user_id,
+                item_id,
+                request.device.name.clone(),
+                now_playing_decision(&decision),
+                playback.session.clone(),
+            );
+        }
+        Ok(playback)
+    }
+
+    // The device burns text subtitles in from some complexity, which the chosen track hasn't been
+    // measured for yet: it's measured (which can mean extracting the file's subtitles), and the
+    // files decided on again with it.
+    async fn with_complexity(
+        &self,
+        files: Vec<MediaFile>,
+        decision: Decision,
+        request: &PlaybackRequest,
+        decide: &Decide<'_>,
+    ) -> ApiResult<(Vec<MediaFile>, Decision)> {
+        let Some(index) = decision.subtitle.as_ref().map(|s| s.stream_index) else {
+            return Ok((files, decision));
+        };
+        let default = SubtitlePolicy::default();
+        let policy = request.device.subtitles.as_ref().unwrap_or(&default);
+        let Some(file) = files.iter().find(|f| f.id == decision.file_id) else {
+            return Ok((files, decision));
+        };
+        let Some(stream) = file.streams.iter().find(|s| s.stream_index == index) else {
+            return Ok((files, decision));
+        };
+        if !(policy.burn
+            && policy.burn_text != crate::media::device::BurnText::None
+            && stream.complexity.is_none()
+            && decider::text_subtitle(stream.codec.as_deref()))
+        {
+            return Ok((files, decision));
+        }
+        let started = Instant::now();
+        let source = self.subtitles.source(file.id, index).await?;
+        let level = self
+            .subtitles
+            .complexity(&source.file, &source.stream, source.sidecar.as_ref())
+            .await
+            .map_err(subtitle_error)?;
+        tracing::info!(
+            "Subtitle {index} ({}) of {} is {}, measured in {} ms; the device burns {} and above",
+            stream.codec.as_deref().unwrap_or(""),
+            file.path,
+            level.as_str(),
+            started.elapsed().as_millis(),
+            policy.burn_text
+        );
+        let file_id = file.id;
+        let files: Vec<MediaFile> = files
+            .into_iter()
+            .map(|f| put_stream(f, file_id, index, |s| s.complexity = Some(level)))
+            .collect();
+        let decision = decide(&files)?;
+        Ok((files, decision))
+    }
+
+    // A PGS subtitle burned in is drawn on a canvas of its own size, which ffmpeg only learns from
+    // its first picture: not measured yet, it's read from the file (through its index) and saved
+    // with the stream, so the transcode can be told it up front.
+    async fn with_canvas(
+        &self,
+        files: Vec<MediaFile>,
+        decision: &Decision,
+    ) -> ApiResult<Vec<MediaFile>> {
+        let Some(sub) = decision
+            .subtitle
+            .as_ref()
+            .filter(|s| s.delivery == Delivery::Burn)
+        else {
+            return Ok(files);
+        };
+        let index = sub.stream_index;
+        let Some(file) = files.iter().find(|f| f.id == decision.file_id) else {
+            return Ok(files);
+        };
+        let Some(stream) = file.streams.iter().find(|s| s.stream_index == index) else {
+            return Ok(files);
+        };
+        if !(stream.codec.as_deref() == Some("hdmv_pgs_subtitle")
+            && !stream.external
+            && stream.width.is_none())
+        {
+            return Ok(files);
+        }
+        let (file_id, path) = (file.id, file.path.clone());
+        match self
+            .probe
+            .pgs_canvas(std::path::Path::new(&path), index as i32)
+            .await
+        {
+            Ok((width, height)) => {
+                tracing::info!("Subtitle {index} of {path} is drawn on {width}x{height}");
+                let (w, h) = (width as i64, height as i64);
+                self.media
+                    .save_stream(file_id, index, |s| {
+                        s.width = Some(w);
+                        s.height = Some(h);
+                    })
+                    .await?;
+                Ok(files
+                    .into_iter()
+                    .map(|f| {
+                        put_stream(f, file_id, index, |s| {
+                            s.width = Some(w);
+                            s.height = Some(h);
+                        })
+                    })
+                    .collect())
+            }
+            Err(ProbeError::Failed {
+                kind: FailKind::NoIndex | FailKind::NoPacket | FailKind::NoCanvas,
+                message,
+            }) => {
+                tracing::info!(
+                    "Subtitle {index} of {path}: its canvas size isn't known ({message}), so it's \
+                     burned in on the CPU"
+                );
+                Ok(files)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    // The files libass paints a burned-in text subtitle from; None for a picture subtitle or none.
+    async fn burn_text(&self, decision: &Decision) -> ApiResult<Option<BurnText>> {
+        let Some(sub) = decision
+            .subtitle
+            .as_ref()
+            .filter(|s| s.delivery == Delivery::Burn)
+        else {
+            return Ok(None);
+        };
+        let source = self
+            .subtitles
+            .source(decision.file_id, sub.stream_index)
+            .await?;
+        if !decider::text_subtitle(source.stream.codec.as_deref()) {
+            return Ok(None);
+        }
+        let files = self
+            .subtitles
+            .burn_files(&source.file, &source.stream, source.sidecar.as_ref())
+            .await
+            .map_err(subtitle_error)?;
+        let files = BurnText {
+            ass: files.ass.to_string_lossy().into_owned(),
+            fonts: files.fonts.map(|f| f.to_string_lossy().into_owned()),
+        };
+        tracing::info!(
+            "Burning text subtitle {} of {} in from {}{}",
+            sub.stream_index,
+            source.file.path,
+            files.ass,
+            files
+                .fonts
+                .as_ref()
+                .map(|f| format!(", fonts in {f}"))
+                .unwrap_or_else(|| ", no embedded fonts".into())
+        );
+        Ok(Some(files))
+    }
+
+    async fn deliver(
+        &self,
+        scope: &Scope,
+        file: &MediaFile,
+        decision: &Decision,
+        burn_text: Option<BurnText>,
+        start_ms: i64,
+        query: &(dyn Fn(Grant) -> String + Sync),
+    ) -> ApiResult<PlaybackResponse> {
+        match decision.method {
+            Method::Unplayable => Ok(PlaybackResponse {
+                method: "unplayable".into(),
+                file_id: Some(decision.file_id),
+                reasons: decision.reasons.clone(),
+                ..Default::default()
+            }),
+            Method::Direct => {
+                let url = format!(
+                    "/api/v1/files/{}/stream{}",
+                    file.id,
+                    query(Grant::File(file.id))
+                );
+                Ok(playback(file, decision, url, None, query))
+            }
+            Method::Remux | Method::Transcode => {
+                let session = self
+                    .transcoder
+                    .start_session(scope, file, decision, burn_text, start_ms)
+                    .await?;
+                let url = format!(
+                    "/api/v1/sessions/{session}/master.m3u8{}",
+                    query(Grant::Session(session.clone()))
+                );
+                Ok(playback(file, decision, url, Some(session), query))
+            }
+        }
     }
 }

@@ -27,6 +27,7 @@ use chrono::{DateTime, NaiveDateTime};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use crate::error::{ApiError, ApiResult};
+use crate::media::Media;
 use crate::state::AppState;
 use crate::web::auth::Auth;
 use crate::web::byte_range::{self, ByteRange};
@@ -56,7 +57,7 @@ const CONTENT_TYPES: &[(&str, &str)] = &[
 ];
 
 async fn show(
-    State(state): State<AppState>,
+    State(media): State<Media>,
     auth: Auth,
     method: Method,
     Path(file_id): Path<String>,
@@ -64,7 +65,7 @@ async fn show(
 ) -> ApiResult<Response> {
     auth.require("playback")?;
     let id = params::id(&file_id)?;
-    let path = state.media.file_path(id).await?;
+    let path = media.file_path(id).await?;
     let (size, mtime) = stat(&path)?;
     let etag = format!("\"{size:X}-{mtime:X}\"");
 

@@ -43,7 +43,13 @@ pub struct Inner {
     pub image_resizer: crate::image_resizer::ImageResizer,
     pub tasks: crate::tasks::Tasks,
     // ---- end scanner, metadata and background jobs ----
-    pub services: Services,
+
+    // ---- subtitles, transcode and playback ----
+    pub subtitles: crate::subtitles::Subtitles,
+    pub capabilities: crate::transcode::Capabilities,
+    pub transcoder: crate::transcode::Transcoder,
+    pub playback: crate::playback::Playback,
+    // ---- end subtitles, transcode and playback ----
 
     // ---- accounts, auth and OAuth ----
     pub media_tokens: crate::media_tokens::MediaTokens,
@@ -58,13 +64,6 @@ pub struct Inner {
     // ---- end accounts, auth and OAuth ----
 }
 
-/// One handle per long-running part. Each module owns its type and its `new`.
-pub struct Services {
-    pub subtitles: crate::subtitles::Jobs,
-    pub transcode: crate::transcode::Sessions,
-    pub capabilities: crate::transcode::capabilities::Capabilities,
-}
-
 impl std::ops::Deref for AppState {
     type Target = Inner;
     fn deref(&self) -> &Inner {
@@ -75,11 +74,6 @@ impl std::ops::Deref for AppState {
 impl AppState {
     /// Builds the state; nothing is started yet (see [`AppState::start`]).
     pub fn new(config: Config, db: Pool) -> Self {
-        let services = Services {
-            subtitles: crate::subtitles::Jobs::new(),
-            transcode: crate::transcode::Sessions::new(),
-            capabilities: crate::transcode::capabilities::Capabilities::new(),
-        };
         let settings = SharedSettings::default();
         let events = Events::default();
         let probe = crate::probe::Probe::new();
@@ -156,6 +150,31 @@ impl AppState {
         // ---- end scanner, metadata and background jobs ----
 
         let accounts_area = AccountsArea::new(&config, &db);
+
+        // ---- subtitles, transcode and playback ----
+        let subtitles = crate::subtitles::Subtitles::new(
+            ffmpeg.clone(),
+            media.clone(),
+            config.data_dir().join("subtitles"),
+        );
+        let capabilities = crate::transcode::Capabilities::new(ffmpeg.clone(), settings.clone());
+        let transcoder = crate::transcode::Transcoder::new(
+            ffmpeg.clone(),
+            keyframes.clone(),
+            capabilities.clone(),
+            config.data_dir().join("transcodes"),
+        );
+        let playback = crate::playback::Playback::new(
+            media.clone(),
+            preferences.clone(),
+            transcoder.clone(),
+            subtitles.clone(),
+            now_playing.clone(),
+            accounts_area.media_tokens.clone(),
+            probe.clone(),
+        );
+        // ---- end subtitles, transcode and playback ----
+
         AppState(Arc::new(Inner {
             // ---- accounts, auth and OAuth ----
             media_tokens: accounts_area.media_tokens,
@@ -193,7 +212,12 @@ impl AppState {
             image_resizer,
             tasks,
             // ---- end scanner, metadata and background jobs ----
-            services,
+            // ---- subtitles, transcode and playback ----
+            subtitles,
+            capabilities,
+            transcoder,
+            playback,
+            // ---- end subtitles, transcode and playback ----
         }))
     }
 
@@ -208,15 +232,15 @@ impl AppState {
 
     /// Starts the background work, in Thalia.Application's order. Call once, after migrating.
     pub async fn start(&self) -> anyhow::Result<()> {
-        crate::transcode::sweep(self).await;
+        self.transcoder.sweep().await;
         self.apps.ensure_built_in_clients().await?;
         self.server_settings.apply_saved().await?;
         self.setup.start().await?;
         self.scanner.start().await?;
         self.trickplay.spawn();
         self.segments.spawn();
-        crate::transcode::capabilities::start(self).await?;
-        crate::subtitles::start(self).await?;
+        self.capabilities.spawn();
+        self.subtitles.start().await?;
         Ok(())
     }
 
@@ -330,6 +354,34 @@ impl axum::extract::FromRef<AppState> for crate::tasks::Tasks {
 }
 
 // ---- end scanner, metadata and background jobs ----
+
+// ---- subtitles, transcode and playback ----
+
+impl axum::extract::FromRef<AppState> for crate::subtitles::Subtitles {
+    fn from_ref(s: &AppState) -> Self {
+        s.subtitles.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::transcode::Capabilities {
+    fn from_ref(s: &AppState) -> Self {
+        s.capabilities.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::transcode::Transcoder {
+    fn from_ref(s: &AppState) -> Self {
+        s.transcoder.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::playback::Playback {
+    fn from_ref(s: &AppState) -> Self {
+        s.playback.clone()
+    }
+}
+
+// ---- end subtitles, transcode and playback ----
 
 // ---- accounts, auth and OAuth ----
 

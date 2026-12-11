@@ -1,5 +1,5 @@
 //! PlaybackController: `POST /items/{itemId}/playback` (`startPlayback`): how to play a movie or
-//! episode on the device that asks, and from where ([`crate::playback::start_playback`]). An
+//! episode on the device that asks, and from where ([`crate::playback::Playback::start_playback`]). An
 //! item nothing on the device can play is 422, with the reasons.
 //!
 //! The body is the spec's camelCase `PlaybackRequest`; the response its `PlaybackResponse`
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::error::ApiResult;
 use crate::media::{Playback, PlaybackRequest, SubtitleTrack};
-use crate::playback;
+use crate::playback::Playback as PlaybackService;
 use crate::state::AppState;
 use crate::web::auth::Auth;
 use crate::web::extract;
@@ -26,7 +26,7 @@ pub fn routes() -> Router<AppState> {
 }
 
 async fn start(
-    State(state): State<AppState>,
+    State(playback): State<PlaybackService>,
     auth: Auth,
     Path(item_id): Path<String>,
     extract::Json(request): extract::Json<PlaybackRequest>,
@@ -34,13 +34,13 @@ async fn start(
     auth.require("playback")?;
     request.validate()?;
     let id = params::id(&item_id)?;
-    let playback = playback::start_playback(&state, &auth, id, &request).await?;
-    let status = if playback.method == "unplayable" {
+    let started = playback.start_playback(&auth, id, &request).await?;
+    let status = if started.method == "unplayable" {
         StatusCode::UNPROCESSABLE_ENTITY
     } else {
         StatusCode::OK
     };
-    Ok((status, Json(playback_json(&playback))).into_response())
+    Ok((status, Json(playback_json(&started))).into_response())
 }
 
 /// `Playback` as the spec's `PlaybackResponse`.

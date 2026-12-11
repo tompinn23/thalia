@@ -23,7 +23,7 @@ use regex::Regex;
 use super::trickplay::send_file;
 use crate::error::{ApiError, ApiResult, OrNotFound};
 use crate::state::AppState;
-use crate::subtitles::{self, Error};
+use crate::subtitles::{self, Error, Subtitles};
 use crate::web::auth::Auth;
 use crate::web::params;
 
@@ -43,7 +43,7 @@ fn failure(e: Error) -> ApiError {
 }
 
 async fn show(
-    State(state): State<AppState>,
+    State(subtitles): State<Subtitles>,
     auth: Auth,
     Path((file_id, name)): Path<(String, String)>,
 ) -> ApiResult<Response> {
@@ -53,29 +53,29 @@ async fn show(
     let captures = NAME.captures(&name).or_not_found()?;
     let index: i64 = captures[1].parse().map_err(|_| ApiError::not_found())?;
     let format = subtitles::format_of_extension(&captures[2]).or_not_found()?;
-    let source = state.media.subtitle_source(id, index).await?;
-    let path = subtitles::subtitle(
-        &state,
-        &source.file,
-        &source.stream,
-        source.sidecar.as_ref(),
-        format,
-    )
-    .await
-    .map_err(|e| match e {
-        Error::ImageSubtitle => ApiError::unavailable(format!(
-            "Subtitle {} ({}) is pictures; it can only be burned into the video",
-            source.stream.stream_index,
-            source.stream.codec.as_deref().unwrap_or("")
-        )),
-        other => failure(other),
-    })?;
+    let source = subtitles.source(id, index).await?;
+    let path = subtitles
+        .subtitle(
+            &source.file,
+            &source.stream,
+            source.sidecar.as_ref(),
+            format,
+        )
+        .await
+        .map_err(|e| match e {
+            Error::ImageSubtitle => ApiError::unavailable(format!(
+                "Subtitle {} ({}) is pictures; it can only be burned into the video",
+                source.stream.stream_index,
+                source.stream.codec.as_deref().unwrap_or("")
+            )),
+            other => failure(other),
+        })?;
     // Changes only when the file does, and then its cache entry (and stream list) with it.
     send_file(&path, &subtitles::content_type(format)).await
 }
 
 async fn font(
-    State(state): State<AppState>,
+    State(subtitles): State<Subtitles>,
     auth: Auth,
     Path((file_id, stream_index)): Path<(String, String)>,
 ) -> ApiResult<Response> {
@@ -85,10 +85,8 @@ async fn font(
         Ok(n) if n >= 0 => n,
         _ => return Err(ApiError::not_found()),
     };
-    let file = state.media.get_file(id).await?.or_not_found()?;
-    let path = subtitles::font(&state, &file, index)
-        .await
-        .map_err(failure)?;
+    let file = subtitles.file(id).await?.or_not_found()?;
+    let path = subtitles.font(&file, index).await.map_err(failure)?;
     let content_type = subtitles::fonts(&file)
         .get(&index)
         .copied()

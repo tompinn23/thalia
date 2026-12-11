@@ -6,44 +6,39 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::oneshot;
 
 use super::Error;
-use crate::state::AppState;
 
 type Waiting = Vec<oneshot::Sender<Result<(), Error>>>;
 
-/// Handle kept in `AppState::services`.
+/// The jobs running, shared by the clones of a service.
+#[derive(Clone)]
 pub struct Jobs {
     /// key => the callers waiting for the job running for it.
-    running: Mutex<HashMap<String, Waiting>>,
+    running: Arc<Mutex<HashMap<String, Waiting>>>,
 }
 
 impl Jobs {
     pub fn new() -> Self {
         Jobs {
-            running: Mutex::new(HashMap::new()),
+            running: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     /// Runs `job` for `key`, or waits for the job already running for it, and returns its
     /// result. A job that panics is `Error::Failed` for everyone waiting. Gives up waiting after
     /// `timeout` (the job carries on).
-    pub async fn run<F>(
-        state: &AppState,
-        key: String,
-        job: F,
-        timeout: Duration,
-    ) -> Result<(), Error>
+    pub async fn run<F>(&self, key: String, job: F, timeout: Duration) -> Result<(), Error>
     where
         F: Future<Output = Result<(), Error>> + Send + 'static,
     {
         let (tx, rx) = oneshot::channel();
         let starts = {
-            let mut running = state.services.subtitles.running.lock().unwrap();
+            let mut running = self.running.lock().unwrap();
             match running.get_mut(&key) {
                 Some(waiting) => {
                     waiting.push(tx);
@@ -56,15 +51,13 @@ impl Jobs {
             }
         };
         if starts {
-            let state = state.clone();
+            let jobs = self.clone();
             tokio::spawn(async move {
                 let result = match tokio::spawn(job).await {
                     Ok(result) => result,
                     Err(e) => Err(Error::Failed(e.to_string())),
                 };
-                let waiting = state
-                    .services
-                    .subtitles
+                let waiting = jobs
                     .running
                     .lock()
                     .unwrap()
