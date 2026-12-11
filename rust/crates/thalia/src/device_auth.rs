@@ -1,14 +1,12 @@
-//! Port of lib/thalia/device_auth.ex.
+//! Port of lib/thalia/device_auth.ex: signing in a TV or other device with a code (the OAuth
+//! device flow, RFC 8628). The device shows a code; the user types it on `/connect`, sees which
+//! app is asking for what, and allows or denies it. The protocol side (making codes, polling)
+//! is in `oauth`; this is the person's side.
 //!
-//! Signing in a TV or other device with a code (the OAuth device flow, RFC 8628). The device
-//! shows a code; the user types it on `/connect`, sees which app is asking for what, and allows
-//! or denies it. The protocol side (making codes, polling) is in `oauth`; this is the person's
-//! side.
-//!
-//! Not done yet (as in the Elixir code): counting wrong codes per account (RFC 8628 §5.1).
-//! Codes are 8 of 20 letters and last 10 minutes, and guessing needs a signed-in account.
-//!
+//! Not done yet: counting wrong codes per account (RFC 8628 §5.1). Codes are 8 of 20 letters
+//! and last 10 minutes, and guessing needs a signed-in account.
 
+use crate::db::models::User;
 use crate::db::{Pool, Ts};
 use crate::oauth::{self, DecideError};
 use crate::scope::Scope;
@@ -24,11 +22,11 @@ pub struct Asked {
 }
 
 /// The pending request for a typed code; None when there's none.
-pub async fn lookup(db: &Pool, scope: &Scope, user_code: &str) -> sqlx::Result<Option<Asked>> {
+pub async fn lookup(db: &Pool, user: &User, user_code: &str) -> sqlx::Result<Option<Asked>> {
     Ok(oauth::get_pending_device(db, user_code)
         .await?
         .map(|(device, client)| Asked {
-            grants: oauth::describe_scopes(&device.scopes.0, &scope.user),
+            grants: oauth::describe_scopes(&device.scopes.0, user),
             user_code: device.user_code,
             client: client.name,
         }))

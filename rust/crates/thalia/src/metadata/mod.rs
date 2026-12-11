@@ -22,11 +22,11 @@ use std::sync::LazyLock;
 use regex::Regex;
 use sqlx::types::Json;
 
-use crate::accounts::changeset::Errors;
 use crate::db::Ts;
 use crate::db::models::MetadataProvider;
 use crate::scope::Scope;
 use crate::state::AppState;
+use crate::validation::FieldErrors as Errors;
 
 pub use info::Person;
 pub use provider::Kind;

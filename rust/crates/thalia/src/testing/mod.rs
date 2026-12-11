@@ -75,6 +75,26 @@ pub async fn user(state: &AppState, username: &str, role: &str) -> User {
     .unwrap()
 }
 
+/// The password [`user_with_password`] gives.
+pub const PASSWORD: &str = "hello world!";
+
+/// [`user`] with [`PASSWORD`], for signing in through the pages or checking passwords.
+pub async fn user_with_password(state: &AppState, username: &str, role: &str) -> User {
+    let now = Ts::now();
+    sqlx::query_as::<_, User>(
+        "INSERT INTO users (username, hashed_password, role, inserted_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?) RETURNING *",
+    )
+    .bind(username)
+    .bind(crate::accounts::password::hash_pwd_salt(PASSWORD))
+    .bind(role)
+    .bind(now)
+    .bind(now)
+    .fetch_one(state.db())
+    .await
+    .unwrap()
+}
+
 pub struct TestResponse {
     pub status: StatusCode,
     pub headers: axum::http::HeaderMap,

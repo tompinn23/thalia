@@ -1,6 +1,4 @@
-//! Port of lib/thalia/setup.ex (the first-run setup token).
-//!
-//! First run: creating the first admin on a server that has no accounts yet.
+//! Port of lib/thalia/setup.ex: creating the first admin on a server that has no accounts yet.
 //!
 //! With no accounts there's no one to sign in as, so when the server starts without any it
 //! makes a one-time setup token and prints it to the log. Whoever can read the log, whoever runs
@@ -12,27 +10,20 @@
 //! request uses it no other can (it's claimed until the admin is made or that fails), so two
 //! can't both make an admin. 10 wrong tokens within 15 minutes close setup until the oldest of
 //! them is 15 minutes old.
-//!
-//! **Validation follows thalia's sign-in rules, not calliope's spec**: the admin's username and
-//! password must pass `accounts::registration_changeset` (3-30 of `a-z 0-9 _`, passwords of 10
-//! or more).
-//!
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
-
-use crate::accounts::changeset::{Attrs, Errors};
 use crate::accounts::secret::{random_token, secure_compare};
-use crate::accounts::{self, ChangeError};
-use crate::apps::{self, AppsError, Client};
+use crate::apps::{self, AppsError, Client, NewClient};
 use crate::db::Pool;
 use crate::db::models::User;
 use crate::error::ApiError;
 use crate::scope::Scope;
 use crate::security::{self, Record};
 use crate::state::AppState;
+use crate::users::{self, NewAccount, Role, UsersError};
+use crate::validation::FieldErrors;
 
 const ATTEMPTS: usize = 10;
 const ATTEMPTS_WINDOW: Duration = Duration::from_secs(15 * 60);
@@ -58,7 +49,7 @@ impl Setup {
         }
     }
 
-    fn claim(&self, presented: Option<&str>) -> Result<(), SetupError> {
+    fn claim(&self, presented: &str) -> Result<(), SetupError> {
         let mut s = self.inner.lock().unwrap();
         let now = Instant::now();
         s.failures
@@ -69,15 +60,12 @@ impl Setup {
         if s.failures.len() >= ATTEMPTS {
             return Err(SetupError::TooManyAttempts);
         }
-        match presented {
-            Some(p) if secure_compare(p, &token) => {
-                s.claimed = true;
-                Ok(())
-            }
-            _ => {
-                s.failures.push(now);
-                Err(SetupError::WrongToken)
-            }
+        if secure_compare(presented, &token) {
+            s.claimed = true;
+            Ok(())
+        } else {
+            s.failures.push(now);
+            Err(SetupError::WrongToken)
         }
     }
 
@@ -151,19 +139,18 @@ pub async fn open(state: &AppState) -> sqlx::Result<bool> {
     Ok(!any_users(state.db()).await? && state.services.setup.has_token())
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum SetupError {
+    #[error("This server is already set up.")]
     AlreadySetUp,
+    #[error("That setup token is wrong.")]
     WrongToken,
+    #[error("Too many attempts. Wait a while and try again.")]
     TooManyAttempts,
-    Invalid(Errors),
-    Db(sqlx::Error),
-}
-
-impl From<sqlx::Error> for SetupError {
-    fn from(e: sqlx::Error) -> Self {
-        SetupError::Db(e)
-    }
+    #[error("{0}")]
+    Invalid(#[from] FieldErrors),
+    #[error("Something went wrong.")]
+    Db(#[from] sqlx::Error),
 }
 
 impl From<SetupError> for ApiError {
@@ -178,15 +165,25 @@ impl From<SetupError> for ApiError {
     }
 }
 
-impl SetupError {
-    /// What the setup page says (ThaliaWeb.MediaHelpers.error_message/1).
-    pub fn message(&self) -> String {
-        match self {
-            SetupError::AlreadySetUp => "This server is already set up.".into(),
-            SetupError::WrongToken => "That setup token is wrong.".into(),
-            SetupError::TooManyAttempts => "Too many attempts. Wait a while and try again.".into(),
-            SetupError::Invalid(errors) => errors.to_sentence(),
-            SetupError::Db(_) => "Something went wrong.".into(),
+impl From<UsersError> for SetupError {
+    fn from(e: UsersError) -> Self {
+        match e {
+            UsersError::Invalid(errors) => SetupError::Invalid(errors),
+            UsersError::Db(e) => SetupError::Db(e),
+            // Only an insert can fail here, and a taken username means there's an account.
+            _ => SetupError::AlreadySetUp,
+        }
+    }
+}
+
+impl From<AppsError> for SetupError {
+    fn from(e: AppsError) -> Self {
+        match e {
+            AppsError::Invalid(errors) => SetupError::Invalid(errors),
+            AppsError::Db(e) => SetupError::Db(e),
+            AppsError::NotFound | AppsError::BuiltIn => {
+                unreachable!("creating a client doesn't look one up")
+            }
         }
     }
 }
@@ -198,13 +195,14 @@ pub struct Created {
     pub client: Option<Client>,
 }
 
-/// Creates the first admin if "token" is the setup token. `attrs` also has "username" and
-/// "password", and optionally "client": an application to register along with the admin
-/// (`apps::create_client`'s attrs), made or not together with it. After an invalid admin or
-/// client the token still works. `ip` is the client's address, for the audit log.
+/// Creates the first admin if `token` is the setup token, and `client`, an app to register
+/// along with it, both or neither. After an invalid admin or client the token still works.
+/// `ip` is the client's address, for the audit log.
 pub async fn create_admin(
     state: &AppState,
-    attrs: &Attrs,
+    token: &str,
+    account: &NewAccount,
+    client: Option<&NewClient>,
     ip: Option<&str>,
 ) -> Result<Created, SetupError> {
     let db = state.db();
@@ -212,35 +210,32 @@ pub async fn create_admin(
         return Err(SetupError::AlreadySetUp);
     }
     let setup = &state.services.setup;
-    setup.claim(attrs.get("token").and_then(Value::as_str))?;
+    setup.claim(token)?;
     let mut claim = Claim { setup, done: false };
-    let created = make(db, attrs, ip).await?;
+    let created = make(db, account, client, ip).await?;
     claim.done = true;
     Ok(created)
 }
 
-async fn make(db: &Pool, attrs: &Attrs, ip: Option<&str>) -> Result<Created, SetupError> {
+async fn make(
+    db: &Pool,
+    account: &NewAccount,
+    client: Option<&NewClient>,
+    ip: Option<&str>,
+) -> Result<Created, SetupError> {
+    // Both checked first, so the answer lists everything wrong.
+    let mut errors = account.validate().err().unwrap_or_default();
+    if let Some(Err(e)) = client.map(NewClient::validate) {
+        errors.extend(e);
+    }
+    errors.into_result()?;
+
     let mut tx = db.begin().await?;
-    let mut errors = Errors::default();
-    let Some(new) = accounts::registration_changeset(&mut tx, attrs, &mut errors).await? else {
-        return Err(SetupError::Invalid(errors));
-    };
-    let admin = accounts::insert_user(&mut tx, &new, "admin")
-        .await
-        .map_err(|e| match e {
-            ChangeError::Invalid(e) => SetupError::Invalid(e),
-            ChangeError::Db(e) => SetupError::Db(e),
-        })?;
+    let admin = users::insert_user(&mut tx, account, Role::Admin).await?;
     let scope = Scope::for_user(admin.clone()).with_ip(ip.map(String::from));
-    let client = match attrs.get("client").and_then(Value::as_object) {
+    let client = match client {
+        Some(new) => Some(apps::create_client(&mut tx, &scope, new).await?),
         None => None,
-        Some(client) => Some(apps::create_client(&mut tx, &scope, client).await.map_err(
-            |e| match e {
-                AppsError::Invalid(e) => SetupError::Invalid(e),
-                AppsError::Db(e) => SetupError::Db(e),
-                other => SetupError::Db(sqlx::Error::Protocol(format!("{other:?}"))),
-            },
-        )?),
     };
     security::record(
         &mut tx,
@@ -259,7 +254,13 @@ async fn make(db: &Pool, attrs: &Attrs, ip: Option<&str>) -> Result<Created, Set
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    fn account(username: &str, password: &str) -> NewAccount {
+        NewAccount {
+            username: username.into(),
+            password: password.into(),
+        }
+    }
 
     #[tokio::test]
     async fn the_setup_token_makes_the_first_admin_once() {
@@ -268,31 +269,38 @@ mod tests {
         assert!(open(&t.state).await.unwrap());
         t.state.services.setup.set_token_for_test("tok");
 
-        let body = |token: &str, username: &str, password: &str| {
-            json!({"token": token, "username": username, "password": password})
-                .as_object()
-                .unwrap()
-                .clone()
-        };
+        let good = account("zoe", "a long password");
         assert!(matches!(
-            create_admin(&t.state, &body("guess", "zoe", "a long password"), None).await,
+            create_admin(&t.state, "guess", &good, None, None).await,
             Err(SetupError::WrongToken)
         ));
-        assert!(matches!(
-            create_admin(&t.state, &body("tok", "zoe", "short"), None).await,
-            Err(SetupError::Invalid(_))
-        ));
-        let created = create_admin(
+        let bad_client = NewClient::default();
+        let Err(SetupError::Invalid(e)) = create_admin(
             &t.state,
-            &body("tok", "zoe", "a long password"),
-            Some("1.2.3.4"),
+            "tok",
+            &account("zoe", "short"),
+            Some(&bad_client),
+            None,
         )
         .await
-        .unwrap();
+        else {
+            panic!()
+        };
+        assert!(e.has("password") && e.has("name"));
+        let created = create_admin(&t.state, "tok", &good, None, Some("1.2.3.4"))
+            .await
+            .unwrap();
         assert_eq!(created.admin.role, "admin");
         assert!(!open(&t.state).await.unwrap());
         assert!(matches!(
-            create_admin(&t.state, &body("tok", "mal", "a long password"), None).await,
+            create_admin(
+                &t.state,
+                "tok",
+                &account("mal", "a long password"),
+                None,
+                None
+            )
+            .await,
             Err(SetupError::AlreadySetUp)
         ));
     }
@@ -301,16 +309,16 @@ mod tests {
     async fn too_many_wrong_tokens_close_setup_for_a_while() {
         let t = crate::testing::app().await;
         t.state.services.setup.set_token_for_test("tok");
-        let attrs = json!({"token": "guess"}).as_object().unwrap().clone();
+        let blank = NewAccount::default();
         for _ in 0..10 {
             assert!(matches!(
-                create_admin(&t.state, &attrs, None).await,
+                create_admin(&t.state, "guess", &blank, None, None).await,
                 Err(SetupError::WrongToken)
             ));
         }
-        let ok = json!({"token": "tok", "username": "zoe", "password": "a long password"});
+        let good = account("zoe", "a long password");
         assert!(matches!(
-            create_admin(&t.state, ok.as_object().unwrap(), None).await,
+            create_admin(&t.state, "tok", &good, None, None).await,
             Err(SetupError::TooManyAttempts)
         ));
     }

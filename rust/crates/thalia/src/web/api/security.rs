@@ -1,15 +1,15 @@
-//! SecurityController: /audit, /keys, /keys/rotate, for admins (Thalia.Security).
+//! `/audit`, `/keys` and `/keys/rotate`, for admins.
 
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
 use crate::security;
 use crate::state::AppState;
-use crate::web::api::me::body_params;
 use crate::web::auth::Auth;
 use crate::web::params::PageQuery;
 
@@ -27,7 +27,7 @@ async fn audit(
     Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<Value>> {
     scope.require_admin()?;
-    let page = security::list_audit_events(state.db(), &scope, q.page()?).await?;
+    let page = security::list_audit_events(state.db(), q.page()?).await?;
     let items: Vec<Value> = page
         .items
         .iter()
@@ -55,7 +55,7 @@ async fn audit(
 /// The API's `KeyInfo`s.
 async fn keys(State(state): State<AppState>, Auth(scope): Auth) -> ApiResult<Json<Value>> {
     scope.require_admin()?;
-    let keys = security::list_keys(state.db(), &scope).await?;
+    let keys = security::list_keys(state.db()).await?;
     Ok(Json(Value::Array(
         keys.iter()
             .map(|k| {
@@ -71,19 +71,26 @@ async fn keys(State(state): State<AppState>, Auth(scope): Auth) -> ApiResult<Jso
     )))
 }
 
-/// `{"immediate": true}` for a key that got out.
+#[derive(Default, Deserialize)]
+struct Rotate {
+    #[serde(default)]
+    immediate: Option<bool>,
+}
+
+/// `{"immediate": true}` for a key that got out. The body may be left out.
 async fn rotate(
     State(state): State<AppState>,
     Auth(scope): Auth,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     scope.require_admin()?;
-    let params = body_params(&body)?;
-    let immediate = match params.get("immediate") {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(_) => return Err(ApiError::bad_request("immediate must be true or false")),
+    let req: Rotate = if body.iter().all(u8::is_ascii_whitespace) {
+        Rotate::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| ApiError::invalid_field("body", &e.to_string()))?
     };
+    let immediate = req.immediate.unwrap_or(false);
     let kid = security::rotate_keys(state.db(), &scope, immediate)
         .await
         .map_err(|e| {

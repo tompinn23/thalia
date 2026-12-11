@@ -23,11 +23,11 @@ use sha2::{Sha256, Sha512};
 
 use super::secret::{random_bytes, secure_compare};
 
-/// pbkdf2_elixir's default for SHA-512. Tests use 1, as config/test.exs does (`:rounds, 1`).
+/// pbkdf2_elixir's default for SHA-512; 1 in tests, for speed.
 pub const DEFAULT_ROUNDS: u32 = if cfg!(test) { 1 } else { 160_000 };
 const SALT_LEN: usize = 16;
 
-/// `Pbkdf2.hash_pwd_salt/1`: a new hash with a random salt.
+/// A new hash with a random salt.
 pub fn hash_pwd_salt(password: &str) -> String {
     hash_with_salt(password, &random_bytes(SALT_LEN), DEFAULT_ROUNDS)
 }
@@ -42,7 +42,7 @@ pub fn hash_with_salt(password: &str, salt: &[u8], rounds: u32) -> String {
     )
 }
 
-/// `Pbkdf2.verify_pass/2`. False for anything that isn't a hash it knows.
+/// Whether `password` matches `stored`; false for anything that isn't a hash it knows.
 pub fn verify_pass(password: &str, stored: &str) -> bool {
     let parts: Vec<&str> = stored.split('$').filter(|s| !s.is_empty()).collect();
     let [alg, rounds, salt, hash] = parts.as_slice() else {
@@ -73,7 +73,7 @@ pub fn verify_pass(password: &str, stored: &str) -> bool {
     }
 }
 
-/// `Pbkdf2.no_user_verify/0`: as long as checking a password, so a missing account doesn't
+/// Takes as long as checking a password, so a missing account doesn't
 /// answer faster than a wrong password. Always false.
 pub fn no_user_verify() -> bool {
     let _ = hash_pwd_salt("no user, no password");
@@ -101,7 +101,7 @@ fn pbkdf2(password: &[u8], salt: &[u8], digest: Digest, rounds: u32) -> Vec<u8> 
     }
 }
 
-/// Pbkdf2.Base64.encode: standard base64, `.` for `+`, no padding.
+/// Standard base64, `.` for `+`, no padding.
 fn ab64_encode(bytes: &[u8]) -> String {
     STANDARD_NO_PAD.encode(bytes).replace('+', ".")
 }
