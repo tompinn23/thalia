@@ -3,7 +3,6 @@
 //! Answers the admin's `User`, and with a `client` (a `createClient` body) also `client` and
 //! `clientSecret` (always null). 403 for a wrong token, 409 once set up, 429 after too many
 //! wrong ones.
-//! OWNER: wave-1 auth agent
 
 use std::net::SocketAddr;
 

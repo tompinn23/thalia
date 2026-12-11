@@ -1,5 +1,4 @@
 //! UserController: /users and /users/{userId}/..., for admins (Thalia.Users).
-//! OWNER: wave-1 auth agent
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};

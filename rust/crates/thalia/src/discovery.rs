@@ -6,7 +6,6 @@
 //!
 //! `Settings::discovery_enabled` false turns it off (it is off on Windows by default).
 //!
-//! OWNER: wave-1 media-core agent.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;

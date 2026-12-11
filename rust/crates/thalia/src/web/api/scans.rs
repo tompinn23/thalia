@@ -8,7 +8,6 @@
 //!   event per change to any scan, the queued and running ones first, and a comment every 15 s
 //!   so idle connections survive proxies
 //!
-//! OWNER: wave-1 media-core agent
 
 use std::time::Duration;
 

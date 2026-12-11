@@ -9,7 +9,6 @@
 //! Deciding how to play an item (`Thalia.Media.start_playback/3`) is the playback module's: it
 //! builds on [`get_watch_info`], [`with_sidecars`], [`subtitle_source`] and [`save_stream`].
 //!
-//! OWNER: wave-1 media-core agent.
 
 pub mod device;
 pub mod helpers;
@@ -1114,7 +1113,5 @@ pub async fn save_stream(
     Ok(())
 }
 
-#[cfg(test)]
-pub(crate) mod fixtures;
 #[cfg(test)]
 mod tests;

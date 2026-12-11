@@ -10,7 +10,6 @@
 //! with [`broadcast_scan`]: `state.events` topic `"scans"`, event `"scan"`, the API's `Scan` as
 //! payload (what `/api/v1/scans/events` streams).
 //!
-//! OWNER: wave-1 media-core agent.
 
 pub mod naming;
 

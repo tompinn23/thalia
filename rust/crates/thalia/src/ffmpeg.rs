@@ -1,5 +1,4 @@
 //! Port of lib/thalia/ffmpeg.ex (running the ffmpeg program).
-//! OWNER: wave-1 probe/native agent.
 //!
 //! Runs the ffmpeg command-line tool, for the work that may: trickplay thumbnails, intro and
 //! credits detection, transcoding (`transcode`) and subtitles (`subtitles`). Everything else uses

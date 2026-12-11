@@ -4,7 +4,6 @@
 //! * `PUT /items/{itemId}/played` (`markPlayed`) and `DELETE` (`markUnplayed`): a movie or
 //!   episode, or every episode of a show or season
 //!
-//! OWNER: wave-1 media-core agent
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};

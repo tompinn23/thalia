@@ -5,7 +5,6 @@
 //!   a setting thalia doesn't have, 409 for one locked by the config, 400 for a value out of
 //!   range
 //!
-//! OWNER: wave-1 media-core agent
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};

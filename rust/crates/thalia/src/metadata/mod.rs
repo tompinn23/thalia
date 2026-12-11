@@ -1,5 +1,4 @@
 //! Port of lib/thalia/metadata.ex, metadata/*.ex (NFO, Sonarr/Radarr, fanart, refresh).
-//! OWNER: wave-2 scanner/metadata agent.
 //!
 //! Metadata (admin): the chain of providers asked about each show, season and movie, in order.
 //! Earlier providers win; later ones only fill the gaps ([`info::Info::fill`]). See [`provider`]

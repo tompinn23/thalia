@@ -11,7 +11,6 @@
 //! send the old readable ids ("calliope-ios", "calliope-tv"); [`get_client`] accepts those as
 //! aliases, so they keep working until the apps are updated to the UUIDs.
 //!
-//! OWNER: wave-1 auth agent.
 
 use sqlx::SqliteConnection;
 use sqlx::types::Json;

@@ -1,6 +1,6 @@
 //! test/thalia/media_test.exs
 
-use super::fixtures::{item_id, library_fixture};
+use crate::testing::fixtures::{item_id, library_fixture};
 use super::*;
 use crate::testing;
 

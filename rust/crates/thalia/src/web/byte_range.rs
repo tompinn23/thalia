@@ -5,7 +5,6 @@
 //! (multipart/byteranges) gets the whole file, which the RFC allows. So does a header that can't
 //! be parsed, or a range whose end is before its start.
 //!
-//! OWNER: wave-2 transcode/playback agent.
 
 use std::sync::LazyLock;
 

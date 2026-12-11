@@ -12,7 +12,6 @@
 //! The spec's `User.libraries` (which libraries an account may see; null for all) isn't
 //! modelled yet.
 //!
-//! OWNER: wave-1 auth agent.
 
 use serde_json::Value;
 use sqlx::SqliteConnection;

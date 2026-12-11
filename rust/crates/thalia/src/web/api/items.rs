@@ -9,7 +9,6 @@
 //! [`item_json`] and [`page_json`] are the one place that knows the wire format for items; the
 //! other controllers (watch, lists, me, now playing) render items with them.
 //!
-//! OWNER: wave-1 media-core agent
 
 use std::collections::HashMap;
 

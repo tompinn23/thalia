@@ -1,5 +1,4 @@
 //! SecurityController: /audit, /keys, /keys/rotate, for admins (Thalia.Security).
-//! OWNER: wave-1 auth agent
 
 use axum::body::Bytes;
 use axum::extract::{Query, State};

@@ -2,7 +2,6 @@
 //! the user can save. Stubs in Thalia too: reads return empty data; changes are "not
 //! implemented".
 //!
-//! OWNER: wave-1 media-core agent.
 
 use chrono::{DateTime, Utc};
 

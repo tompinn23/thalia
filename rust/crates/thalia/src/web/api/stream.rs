@@ -11,7 +11,6 @@
 //! Players send the bearer token, the browser its session cookie, or anything handed the playback
 //! response's URL its media token (`?t=`).
 //!
-//! OWNER: wave-2 transcode agent
 
 use std::io::SeekFrom;
 use std::os::unix::fs::MetadataExt;

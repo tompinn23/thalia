@@ -8,7 +8,6 @@
 //! Players fetch it with the bearer token, the browser's cookie, or the media token (`?t=`) the
 //! playback response's URL carries; the playlists put that token on every URI they list.
 //!
-//! OWNER: wave-2 transcode agent
 
 use std::path::PathBuf;
 use std::sync::LazyLock;

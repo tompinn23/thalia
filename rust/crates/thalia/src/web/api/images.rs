@@ -9,7 +9,6 @@
 //! is without them. The ETag is the image's version and the bounds, and the client may keep it
 //! for a day.
 //!
-//! OWNER: wave-2 scanner/metadata agent
 
 use std::path::Path as FsPath;
 

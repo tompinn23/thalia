@@ -1,5 +1,4 @@
 //! Port of lib/thalia/chapter_images.ex, chapter_images/queue.ex.
-//! OWNER: wave-2 background-jobs agent.
 //!
 //! A picture of each of a file's chapters, for a player's chapter menu: one frame a little way
 //! into the chapter (10 s, or a quarter of a shorter one), scaled to a fixed width, as JPEG. Kept

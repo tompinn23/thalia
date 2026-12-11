@@ -11,6 +11,9 @@ use crate::db::Ts;
 use crate::db::models::User;
 use crate::state::AppState;
 
+pub mod fixtures;
+pub mod media;
+
 pub struct TestApp {
     pub state: AppState,
     pub dir: tempfile::TempDir,
@@ -48,6 +51,18 @@ impl TestResponse {
         serde_json::from_slice(&self.body)
             .unwrap_or_else(|_| panic!("not JSON: {:?}", String::from_utf8_lossy(&self.body)))
     }
+
+    pub fn text(&self) -> String {
+        String::from_utf8(self.body.to_vec()).unwrap()
+    }
+
+    /// A header's value, "" when absent.
+    pub fn header(&self, name: &str) -> &str {
+        self.headers
+            .get(name)
+            .map(|v| v.to_str().unwrap())
+            .unwrap_or("")
+    }
 }
 
 /// A request through the whole router, as `user` (None: not signed in).
@@ -58,19 +73,20 @@ pub async fn request(
     user: Option<&User>,
     body: Option<Value>,
 ) -> TestResponse {
-    let mut req = Request::builder().method(method).uri(path);
-    if let Some(u) = user {
-        req = req.header(crate::web::auth::TEST_USER_HEADER, u.id.to_string());
-    }
-    let req = match body {
-        Some(b) => req
-            .header("content-type", "application/json")
-            .body(Body::from(b.to_string())),
-        None => req.body(Body::empty()),
-    }
-    .unwrap();
+    send(state, method, path, user, &[], body).await
+}
+
+/// `request` with extra headers.
+pub async fn send(
+    state: &AppState,
+    method: Method,
+    path: &str,
+    user: Option<&User>,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> TestResponse {
     let res = crate::web::router(state.clone())
-        .oneshot(req)
+        .oneshot(build(method, path, user, headers, body))
         .await
         .unwrap();
     let status = res.status();
@@ -81,4 +97,28 @@ pub async fn request(
         headers,
         body,
     }
+}
+
+/// The request `send` makes, for tests that need the response unbuffered (event streams).
+pub fn build(
+    method: Method,
+    path: &str,
+    user: Option<&User>,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> Request<Body> {
+    let mut req = Request::builder().method(method).uri(path);
+    if let Some(u) = user {
+        req = req.header(crate::web::auth::TEST_USER_HEADER, u.id.to_string());
+    }
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    match body {
+        Some(b) => req
+            .header("content-type", "application/json")
+            .body(Body::from(b.to_string())),
+        None => req.body(Body::empty()),
+    }
+    .unwrap()
 }

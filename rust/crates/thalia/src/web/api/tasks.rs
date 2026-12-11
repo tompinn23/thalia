@@ -1,5 +1,4 @@
 //! TaskController: GET /tasks, DELETE /trickplay/queue.
-//! OWNER: wave-2 background-jobs agent
 //!
 //! What the server is doing in the background (`library:manage`, [`crate::tasks`]):
 //!

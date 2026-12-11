@@ -12,7 +12,6 @@
 //! whom it concerns, with their `username` as it was; `actor_id` who did it, when someone else
 //! did (an admin). `ip` is the client's address, where the request had one.
 //!
-//! OWNER: wave-1 auth agent.
 
 use chrono::{Duration, Utc};
 use serde::Serialize;

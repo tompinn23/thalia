@@ -21,7 +21,6 @@
 //! refuses old tokens as signed with an unknown key. Same key and format as the Elixir server,
 //! so tokens it issued keep working.
 //!
-//! OWNER: wave-1 auth agent.
 
 use std::sync::{LazyLock, Mutex};
 

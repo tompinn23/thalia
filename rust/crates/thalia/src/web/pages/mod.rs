@@ -6,7 +6,6 @@
 //!
 //! Where the LiveViews (ThaliaWeb.UserLive.Login, ConnectLive, SetupLive) updated the page in
 //! place, these post the form and render or redirect.
-//! OWNER: wave-1 auth agent.
 
 use askama::Template;
 use axum::body::Bytes;

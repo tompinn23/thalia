@@ -200,6 +200,4 @@ pub async fn close_session(state: &AppState, scope: &Scope, id: &str) -> Option<
 }
 
 #[cfg(test)]
-pub(crate) mod test_media;
-#[cfg(test)]
 mod tests;

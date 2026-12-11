@@ -17,7 +17,6 @@
 //! password must pass `accounts::registration_changeset` (3-30 of `a-z 0-9 _`, passwords of 10
 //! or more).
 //!
-//! OWNER: wave-1 auth agent.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};

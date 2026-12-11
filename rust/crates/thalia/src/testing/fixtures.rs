@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use regex::Regex;
 
-use super::sort_titles;
+use crate::media::sort_titles;
 use crate::db::Ts;
 use crate::db::models;
 use crate::state::AppState;

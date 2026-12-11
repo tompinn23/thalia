@@ -12,7 +12,6 @@
 //!
 //! Stored in `user_preferences`.
 //!
-//! OWNER: wave-1 media-core agent.
 
 pub mod languages;
 

@@ -5,7 +5,6 @@
 //! * `GET /api/v1/system/addresses` (`listDetectedAddresses`, admins): the machine's addresses
 //!   with the server's port, as suggestions
 //!
-//! OWNER: wave-1 media-core agent
 
 use axum::extract::State;
 use axum::routing::get;

@@ -1,5 +1,4 @@
 //! Port of lib/thalia/image_resizer.ex and c_src/thalia_image.c, in pure Rust (image + fast_image_resize).
-//! OWNER: wave-1 probe/native agent.
 //!
 //! Scales artwork down to fit a box (a width, a height, or both), keeping its aspect ratio and
 //! never scaling up. Results are kept under `<data_dir>/image-cache`, named after the source

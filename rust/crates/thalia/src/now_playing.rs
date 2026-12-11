@@ -7,7 +7,6 @@
 //! A player that hasn't reported for 30 s is paused, and after two minutes it's gone. Kept in
 //! memory: a restart forgets everyone, and they reappear with their next start.
 //!
-//! OWNER: wave-1 media-core agent.
 
 use std::collections::HashMap;
 use std::sync::Mutex;

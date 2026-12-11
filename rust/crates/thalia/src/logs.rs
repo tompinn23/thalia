@@ -7,7 +7,6 @@
 //! time; a message's further lines follow as they are. A tracing event's fields follow its
 //! message as `key=value`.
 //!
-//! OWNER: wave-1 media-core agent.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};

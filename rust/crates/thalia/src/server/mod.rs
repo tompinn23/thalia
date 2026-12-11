@@ -4,7 +4,6 @@
 //! What ffmpeg and the hardware can do (`hardware_report/1`) belongs with the transcode
 //! capabilities and isn't here.
 //!
-//! OWNER: wave-1 media-core agent.
 
 pub mod settings;
 

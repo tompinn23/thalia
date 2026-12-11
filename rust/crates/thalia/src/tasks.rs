@@ -1,14 +1,12 @@
 //! Port of lib/thalia/tasks.ex (what the background queues are doing).
-//! OWNER: wave-2 background-jobs agent.
 //!
 //! What the server is doing in the background: scans, scheduled scans, metadata refreshes,
 //! trickplay thumbnails, and intro/credit detection. The overview is the API's `Tasks` schema.
 
 use serde::Serialize;
-use sqlx::FromRow;
 
 use crate::db::models::Scan;
-use crate::db::{Pool, Ts, TsUsec};
+use crate::db::TsUsec;
 use crate::scope::Scope;
 use crate::segments::{Failure, SegmentStatus};
 use crate::state::AppState;
@@ -57,7 +55,14 @@ pub async fn overview(state: &AppState, scope: &Scope) -> anyhow::Result<Overvie
         scans: crate::libraries::list_active_scans(state, scope)
             .await
             .map_err(|e| anyhow::anyhow!("{}", e.title))?,
-        timers: timers(state.db()).await?,
+        timers: crate::scanner::timer::timers(state)
+            .await?
+            .iter()
+            .map(|t| Timer {
+                library_id: t.library_id,
+                next_scan_at: t.next_scan_at_iso8601(),
+            })
+            .collect(),
         metadata: metadata_status(state),
         trickplay: state.services.trickplay.status(state).await?,
         segments: state.services.segments.status(state).await,
@@ -93,56 +98,6 @@ fn metadata_status(state: &AppState) -> MetadataStatus {
             })
             .collect(),
     }
-}
-
-#[derive(FromRow)]
-struct TimerRow {
-    id: i64,
-    scan_interval_minutes: i64,
-    inserted_at: Ts,
-    last_queued_at: Option<String>,
-}
-
-/// Every library's next timed scan, soonest first: one interval after its latest scan was
-/// queued, or after the library was added if it never was
-/// (Thalia.Scanner.Timer.timers/0; a private copy, the scanner owns the timer itself).
-async fn timers(db: &Pool) -> sqlx::Result<Vec<Timer>> {
-    let rows: Vec<TimerRow> = sqlx::query_as(
-        "SELECT l.id AS id, l.scan_interval_minutes AS scan_interval_minutes, \
-         l.inserted_at AS inserted_at, CAST(MAX(s.queued_at) AS TEXT) AS last_queued_at \
-         FROM libraries l LEFT JOIN scans s ON s.library_id = l.id \
-         WHERE l.scan_interval_minutes IS NOT NULL \
-         GROUP BY l.id, l.scan_interval_minutes, l.inserted_at",
-    )
-    .fetch_all(db)
-    .await?;
-    let mut timers: Vec<(chrono::DateTime<chrono::Utc>, Timer)> = vec![];
-    for row in rows {
-        let interval = chrono::Duration::minutes(row.scan_interval_minutes);
-        let queued: Option<TsUsec> = row
-            .last_queued_at
-            .as_deref()
-            .and_then(|s| serde_json::from_value(serde_json::Value::String(s.into())).ok());
-        let (at, text) = match queued {
-            Some(q) => {
-                let at = q.0 + interval;
-                (at, TsUsec::from(at).to_iso8601())
-            }
-            None => {
-                let at = row.inserted_at.0 + interval;
-                (at, Ts::from(at).to_iso8601())
-            }
-        };
-        timers.push((
-            at,
-            Timer {
-                library_id: row.id,
-                next_scan_at: text,
-            },
-        ));
-    }
-    timers.sort_by_key(|(at, _)| *at);
-    Ok(timers.into_iter().map(|(_, t)| t).collect())
 }
 
 #[cfg(test)]

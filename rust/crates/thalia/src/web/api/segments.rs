@@ -1,5 +1,4 @@
 //! SegmentController: /files/{fileId}/segments.
-//! OWNER: wave-2 background-jobs agent
 //!
 //! `GET /files/{fileId}/segments` (`getSegments`, `playback`): a file's intro, credits and recap
 //! ([`crate::segments`]), by start.

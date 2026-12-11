@@ -5,7 +5,8 @@ use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use crate::testing::{app, user};
-use crate::transcode::test_media::{self, FIXTURES, header, send};
+use crate::testing::media::{self, FIXTURES};
+use crate::testing::send;
 
 #[tokio::test]
 async fn a_movie_plays_directly_by_range() {
@@ -14,7 +15,7 @@ async fn a_movie_plays_directly_by_range() {
     let admin = user(state, "admin", "admin").await;
     let root = app.dir.path().join("media");
     let source = std::path::Path::new(FIXTURES).join("sample.mkv");
-    let movie = test_media::movie(state, &root, "Alien", &source).await;
+    let movie = media::movie(state, &root, "Alien", &source).await;
     let bytes = std::fs::read(&movie.path).unwrap();
     let path = format!("/api/v1/items/{}/playback", movie.item_id);
 
@@ -92,25 +93,25 @@ async fn a_movie_plays_directly_by_range() {
     let whole = get(state, &plain, &admin, &[]).await;
     assert_eq!(whole.status, StatusCode::OK);
     assert_eq!(&whole.body[..], &bytes[..]);
-    assert_eq!(header(&whole, "accept-ranges"), "bytes");
-    assert_eq!(header(&whole, "content-type"), "video/x-matroska");
-    assert_eq!(header(&whole, "cache-control"), "private, no-cache");
+    assert_eq!(whole.header("accept-ranges"), "bytes");
+    assert_eq!(whole.header("content-type"), "video/x-matroska");
+    assert_eq!(whole.header("cache-control"), "private, no-cache");
     assert_eq!(
-        header(&whole, "content-disposition"),
+        whole.header("content-disposition"),
         "inline; filename=\"Alien (2020).mkv\"; filename*=UTF-8''Alien%20%282020%29.mkv"
     );
-    let etag = header(&whole, "etag").to_string();
-    let last_modified = header(&whole, "last-modified").to_string();
+    let etag = whole.header("etag").to_string();
+    let last_modified = whole.header("last-modified").to_string();
     assert!(last_modified.ends_with(" GMT"), "{last_modified}");
 
     let part = get(state, &plain, &admin, &[("range", "bytes=100-199")]).await;
     assert_eq!(part.status, StatusCode::PARTIAL_CONTENT);
     assert_eq!(&part.body[..], &bytes[100..200]);
     assert_eq!(
-        header(&part, "content-range"),
+        part.header("content-range"),
         format!("bytes 100-199/{}", bytes.len())
     );
-    assert_eq!(header(&part, "content-length"), "100");
+    assert_eq!(part.header("content-length"), "100");
 
     // HEAD: the headers, no body.
     let head = send(
@@ -124,7 +125,7 @@ async fn a_movie_plays_directly_by_range() {
     .await;
     assert_eq!(head.status, StatusCode::PARTIAL_CONTENT);
     assert!(head.body.is_empty());
-    assert_eq!(header(&head, "content-length"), "10");
+    assert_eq!(head.header("content-length"), "10");
 
     // If-Range with an old version's tag: the whole (new) file; with this one, the range.
     let stale = get(
@@ -178,7 +179,7 @@ async fn a_movie_plays_directly_by_range() {
     let past_end = get(state, &plain, &admin, &[("range", &range)]).await;
     assert_eq!(past_end.status, StatusCode::RANGE_NOT_SATISFIABLE);
     assert_eq!(
-        header(&past_end, "content-range"),
+        past_end.header("content-range"),
         format!("bytes */{}", bytes.len())
     );
     assert_eq!(

@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use crate::db::models::User;
 use crate::state::AppState;
 use crate::testing::{TestApp, app, user};
-use crate::transcode::test_media::{self, FIXTURES, Movie, header, send};
+use crate::testing::media::{self, FIXTURES, Movie};
+use crate::testing::send;
 
 struct Setup {
     app: TestApp,
@@ -21,9 +22,9 @@ async fn clip() -> Setup {
     let app = app().await;
     let admin = user(&app.state, "admin", "admin").await;
     let source = app.dir.path().join("clip.mkv");
-    test_media::clip(&app.state, &source).await;
+    media::clip(&app.state, &source).await;
     let root = app.dir.path().join("media");
-    let movie = test_media::movie(&app.state, &root, "Clip", &source).await;
+    let movie = media::movie(&app.state, &root, "Clip", &source).await;
     Setup { app, admin, movie }
 }
 
@@ -61,8 +62,8 @@ async fn play(state: &AppState, who: &User, url: &str) -> (String, Vec<String>) 
     let url = without_query(url);
     let r = get(url.to_string()).await;
     assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(header(&r, "content-type"), "application/vnd.apple.mpegurl");
-    assert_eq!(header(&r, "cache-control"), "no-cache");
+    assert_eq!(r.header("content-type"), "application/vnd.apple.mpegurl");
+    assert_eq!(r.header("cache-control"), "no-cache");
     let master = String::from_utf8(r.body.to_vec()).unwrap();
     assert!(master.contains("#EXT-X-STREAM-INF:"), "{master}");
     let base = url.rsplit_once('/').unwrap().0.to_string();
@@ -72,7 +73,7 @@ async fn play(state: &AppState, who: &User, url: &str) -> (String, Vec<String>) 
     assert!(media.contains("#EXT-X-ENDLIST"), "{media}");
     let init = get(format!("{base}/init.mp4")).await;
     assert_eq!(init.status, StatusCode::OK, "{:?}", init.body);
-    assert_eq!(header(&init, "content-type"), "video/mp4");
+    assert_eq!(init.header("content-type"), "video/mp4");
     assert!(!init.body.is_empty());
     let segments: Vec<String> = media
         .lines()
@@ -85,8 +86,8 @@ async fn play(state: &AppState, who: &User, url: &str) -> (String, Vec<String>) 
         let r = get(format!("{base}/{name}")).await;
         assert_eq!(r.status, StatusCode::OK, "{name}: {:?}", r.body);
         assert!(!r.body.is_empty(), "{name}");
-        assert_eq!(header(&r, "cache-control"), "private, max-age=3600");
-        assert_eq!(header(&r, "content-length"), r.body.len().to_string());
+        assert_eq!(r.header("cache-control"), "private, max-age=3600");
+        assert_eq!(r.header("content-length"), r.body.len().to_string());
     }
     (master, segments)
 }
@@ -97,7 +98,7 @@ async fn the_sample_remuxes_into_a_playlist_and_a_segment() {
     let state = &app.state;
     let admin = user(state, "admin", "admin").await;
     let source = std::path::Path::new(FIXTURES).join("sample.mkv");
-    let movie = test_media::movie(state, &app.dir.path().join("media"), "Sample", &source).await;
+    let movie = media::movie(state, &app.dir.path().join("media"), "Sample", &source).await;
     let device =
         json!({"name": "test", "codecs": {"h264": {}, "aac": {}}, "streaming": streaming()});
 

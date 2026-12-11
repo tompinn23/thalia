@@ -3,7 +3,6 @@
 //! Users log in with a username and password. An email address is optional and is only used to
 //! send notifications.
 //!
-//! OWNER: wave-1 auth agent.
 
 pub mod changeset;
 pub mod password;

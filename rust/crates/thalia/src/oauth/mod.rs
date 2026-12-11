@@ -23,7 +23,6 @@
 //! * **id_token**: with the `openid` scope, a JWT (`typ: JWT`) saying who signed in, for the
 //!   client (`aud` is its client_id).
 //!
-//! OWNER: wave-1 auth agent.
 
 pub mod jwt;
 pub mod keys;

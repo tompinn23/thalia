@@ -1,20 +1,13 @@
 //! Test helpers for playback and transcode tests: a movie library holding a real media file,
-//! probed the way a scan leaves it (the scanner isn't ported here), and requests with headers.
+//! probed the way a scan leaves it.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use axum::body::Body;
-use axum::http::{Method, Request};
-use http_body_util::BodyExt;
-use serde_json::Value;
-use tower::ServiceExt;
 
 use crate::db::Ts;
-use crate::db::models::User;
-use crate::media::fixtures;
+use crate::testing::fixtures;
 use crate::state::AppState;
-use crate::testing::TestResponse;
 
 pub const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../test/fixtures/media");
 
@@ -97,48 +90,4 @@ pub async fn clip(state: &AppState, path: &Path) {
     crate::ffmpeg::run(state, args, Duration::from_secs(60), (), |_, a| a)
         .await
         .unwrap();
-}
-
-/// A request through the whole router as `user` (None: no user header), with `headers`.
-pub async fn send(
-    state: &AppState,
-    method: Method,
-    path: &str,
-    user: Option<&User>,
-    headers: &[(&str, &str)],
-    body: Option<Value>,
-) -> TestResponse {
-    let mut req = Request::builder().method(method).uri(path);
-    if let Some(u) = user {
-        req = req.header(crate::web::auth::TEST_USER_HEADER, u.id.to_string());
-    }
-    for (name, value) in headers {
-        req = req.header(*name, *value);
-    }
-    let req = match body {
-        Some(b) => req
-            .header("content-type", "application/json")
-            .body(Body::from(b.to_string())),
-        None => req.body(Body::empty()),
-    }
-    .unwrap();
-    let res = crate::web::router(state.clone())
-        .oneshot(req)
-        .await
-        .unwrap();
-    let status = res.status();
-    let headers = res.headers().clone();
-    let body = res.into_body().collect().await.unwrap().to_bytes();
-    TestResponse {
-        status,
-        headers,
-        body,
-    }
-}
-
-pub fn header<'a>(r: &'a TestResponse, name: &str) -> &'a str {
-    r.headers
-        .get(name)
-        .map(|v| v.to_str().unwrap())
-        .unwrap_or("")
 }

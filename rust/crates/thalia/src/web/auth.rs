@@ -14,7 +14,6 @@
 //! valid 14 days and reissued after 7, plus the remember-me cookie, the page to go back to after
 //! signing in, flash messages and the CSRF token of the server-rendered forms.
 //!
-//! OWNER: wave-1 auth agent.
 
 use std::net::SocketAddr;
 

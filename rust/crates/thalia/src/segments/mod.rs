@@ -1,5 +1,4 @@
 //! Port of lib/thalia/segments.ex, segments/*.ex (intro/credits detection).
-//! OWNER: wave-2 background-jobs agent.
 //!
 //! Intros, credits and recaps, where players show a skip button. Found in the background by
 //! [`Queue`], nightly, with [`detector::analyse`]. The `segment_analysis` table (Analysis in

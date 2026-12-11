@@ -5,7 +5,6 @@
 //! The body is the spec's camelCase `PlaybackRequest`; the response its `PlaybackResponse`
 //! (PlaybackJSON).
 //!
-//! OWNER: wave-2 transcode agent
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};

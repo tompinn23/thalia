@@ -9,7 +9,6 @@
 //! * `ProbeFailed` - files FFmpeg couldn't read, with its error
 //! * `TrickplayFailed` - files ffmpeg made no thumbnails of, as they are now
 //!
-//! OWNER: wave-1 media-core agent.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -422,7 +421,7 @@ async fn file_titles(state: &AppState, file_ids: Vec<i64>) -> sqlx::Result<HashM
 mod tests {
     use super::*;
     use crate::db::Ts;
-    use crate::media::fixtures::{item_id, library_fixture};
+    use crate::testing::fixtures::{item_id, library_fixture};
     use crate::testing;
 
     async fn titles(state: &AppState, scope: &Scope, library_id: i64, c: Category) -> Vec<String> {

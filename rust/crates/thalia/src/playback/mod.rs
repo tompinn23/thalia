@@ -1,7 +1,6 @@
 //! Port of lib/thalia/playback/*.ex (decider, decision, track picker) and of
 //! Thalia.Media.start_playback/3, which decides how to play an item on a device and delivers it:
 //! the file's URL for direct play, an HLS session for a remux or transcode.
-//! OWNER: wave-2 transcode agent.
 
 pub mod decider;
 pub mod decision;

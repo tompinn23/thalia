@@ -1,5 +1,4 @@
 //! SubtitleController: /files/{fileId}/subtitles/{name}, /files/{fileId}/fonts/{streamIndex}.
-//! OWNER: wave-2 background-jobs agent
 //!
 //! A file's text subtitles and fonts ([`crate::subtitles`]):
 //!

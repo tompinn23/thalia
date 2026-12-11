@@ -23,6 +23,19 @@ const CHECK_EVERY: Duration = Duration::from_secs(60);
 pub struct Timer {
     pub library_id: i64,
     pub next_scan_at: DateTime<Utc>,
+    /// Counted from a scan's queue time (microseconds) rather than the library's creation
+    /// (seconds); the API prints the two the way Elixir's `DateTime` would.
+    pub from_scan: bool,
+}
+
+impl Timer {
+    pub fn next_scan_at_iso8601(&self) -> String {
+        if self.from_scan {
+            TsUsec::from(self.next_scan_at).to_iso8601()
+        } else {
+            Ts::from(self.next_scan_at).to_iso8601()
+        }
+    }
 }
 
 /// Every library's next timed scan, soonest first.
@@ -39,6 +52,7 @@ pub async fn timers(state: &AppState) -> sqlx::Result<Vec<Timer>> {
     let mut timers: Vec<Timer> = rows
         .into_iter()
         .map(|(library_id, minutes, created_at, last_queued_at)| {
+            let from_scan = last_queued_at.is_some();
             let since: DateTime<Utc> = match last_queued_at {
                 Some(t) => t.0,
                 None => created_at.0,
@@ -46,6 +60,7 @@ pub async fn timers(state: &AppState) -> sqlx::Result<Vec<Timer>> {
             Timer {
                 library_id,
                 next_scan_at: since + chrono::Duration::minutes(minutes),
+                from_scan,
             }
         })
         .collect();
@@ -107,7 +122,8 @@ mod tests {
             listed,
             vec![Timer {
                 library_id: timed,
-                next_scan_at: created.0 + chrono::Duration::minutes(60)
+                next_scan_at: created.0 + chrono::Duration::minutes(60),
+                from_scan: false,
             }]
         );
         assert!(start_due_scans(&t.state).await.unwrap().is_empty());

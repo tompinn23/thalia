@@ -5,7 +5,6 @@
 //! * `GET /libraries/{libraryId}/filters` (`libraryFilters`): the genres and years to filter by
 //! * `GET /libraries/{libraryId}/recent` (`listRecentlyAdded`): shows and movies, newest first
 //!
-//! OWNER: wave-1 media-core agent
 
 use axum::extract::{Path, Query, State};
 use axum::routing::get;

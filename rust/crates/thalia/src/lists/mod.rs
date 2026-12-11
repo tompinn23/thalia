@@ -5,7 +5,6 @@
 //! episodes; only their owner sees or changes them. A list's items are rows of
 //! `item_list_items`, in `position` order.
 //!
-//! OWNER: wave-1 media-core agent.
 
 use std::collections::{HashMap, HashSet};
 
@@ -446,7 +445,7 @@ async fn with_counts(db: &Pool, list: models::ItemList) -> sqlx::Result<ItemList
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::fixtures::{item_id, library_fixture};
+    use crate::testing::fixtures::{item_id, library_fixture};
     use crate::testing;
 
     async fn setup() -> (testing::TestApp, Scope) {

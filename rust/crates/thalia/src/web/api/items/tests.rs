@@ -11,7 +11,7 @@ use super::*;
 use crate::db::Ts;
 use crate::db::models::User;
 use crate::media::ItemType;
-use crate::media::fixtures::{item_id, library_fixture};
+use crate::testing::fixtures::{item_id, library_fixture};
 use crate::testing::{self, TestResponse};
 
 async fn call(

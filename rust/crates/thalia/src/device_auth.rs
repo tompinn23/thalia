@@ -8,7 +8,6 @@
 //! Not done yet (as in the Elixir code): counting wrong codes per account (RFC 8628 §5.1).
 //! Codes are 8 of 20 letters and last 10 minutes, and guessing needs a signed-in account.
 //!
-//! OWNER: wave-1 auth agent.
 
 use crate::db::{Pool, Ts};
 use crate::oauth::{self, DecideError};

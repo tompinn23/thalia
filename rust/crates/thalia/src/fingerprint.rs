@@ -1,5 +1,4 @@
 //! Port of c_src/thalia_fingerprint.c and lib/thalia/segments/matcher.ex's use of it.
-//! OWNER: wave-1 probe/native agent.
 //!
 //! Compares chromaprint fingerprints: 32-bit items, one per [`item_ms`] of audio, little-endian,
 //! as ffmpeg's chromaprint muxer writes them raw (`-f chromaprint -fp_format raw`). Two

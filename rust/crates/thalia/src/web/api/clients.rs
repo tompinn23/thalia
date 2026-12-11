@@ -2,7 +2,6 @@
 //! UUID); every client is public, and `"type": "confidential"` is refused. A client asks for
 //! every scope when `scopes` is left out, and for the sign-in page and refresh tokens when
 //! `grantTypes` is.
-//! OWNER: wave-1 auth agent
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};

@@ -1,5 +1,4 @@
 //! Port of lib/thalia/keyframes.ex.
-//! OWNER: wave-2 scanner/metadata agent.
 //!
 //! Where files' main videos have their keyframes: the only places copied video can be cut, so a
 //! remux's segments (`transcode`). Done by the library scan and stored (`file_keyframes`) until

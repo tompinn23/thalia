@@ -1,7 +1,6 @@
 //! NowPlayingController: `GET /now-playing` (`getNowPlaying`, admins): who is playing what
 //! ([`crate::server::now_playing`]), as the spec's `NowPlaying`.
 //!
-//! OWNER: wave-1 media-core agent
 
 use axum::extract::State;
 use axum::routing::get;

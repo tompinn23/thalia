@@ -1,5 +1,4 @@
 //! TrickplayController: /files/{fileId}/trickplay[/{name}].
-//! OWNER: wave-2 background-jobs agent
 //!
 //! A file's scrub-bar thumbnails ([`crate::trickplay`]): `GET /files/{fileId}/trickplay`
 //! (`getTrickplay`) says how they're laid out and where the sheets are, and

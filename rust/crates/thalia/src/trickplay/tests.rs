@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::*;
 use crate::db::Ts;
-use crate::media::fixtures::library_fixture;
+use crate::testing::fixtures::library_fixture;
 use crate::testing::{self, TestApp};
 use crate::web::api::items::openapi_check::assert_schema;
 

@@ -1,5 +1,4 @@
 //! Port of lib/thalia/scanner.ex, scanner/*.ex.
-//! OWNER: wave-2 scanner/metadata agent.
 //!
 //! Runs library scans, one at a time (a queue, oldest first). `libraries::queue_scan` makes the
 //! `scans` row (`queued`) and hands its id to [`enqueue`]; the scanner takes it to `running`

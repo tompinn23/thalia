@@ -1,6 +1,5 @@
 //! MeController: /me, /me/preferences, /me/continue, /me/history, /me/devices, /me/password,
 //! /me/sign-out.
-//! OWNER: wave-1 auth agent. Continue/history (`me/items.rs`) and the playback preferences
 //! (below, with `me/languages.rs`) are private copies of what the media core will own
 //! (Thalia.Media, Thalia.Preferences, Thalia.Scanner.Languages): dedupe once those land.
 

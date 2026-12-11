@@ -1,5 +1,4 @@
 //! ChapterController: /files/{fileId}/chapters[/{name}].
-//! OWNER: wave-2 background-jobs agent
 //!
 //! A file's chapters and their pictures ([`crate::chapter_images`]):
 //!

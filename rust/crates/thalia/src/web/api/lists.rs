@@ -10,7 +10,6 @@
 //! Collections are everybody's: reading them takes `library:read`, changing them
 //! `library:manage` (and an admin). Playlists are their owner's, and need no scope.
 //!
-//! OWNER: wave-1 media-core agent
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};

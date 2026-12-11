@@ -2,7 +2,6 @@
 //! `/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server`, `/oauth/jwks`
 //! (cached 5 minutes), `/oauth/token`, `/oauth/device_authorization`, `/oauth/revoke`
 //! (no-store), `/oauth/authorize` and `/oauth/device` (browser pages), `/oauth/userinfo` (bearer).
-//! OWNER: wave-1 auth agent.
 
 mod authorize;
 

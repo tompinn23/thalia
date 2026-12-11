@@ -1,5 +1,4 @@
 //! Port of lib/thalia/subtitles.ex, subtitles/*.ex.
-//! OWNER: wave-2 background-jobs agent.
 //!
 //! Text subtitles as SubRip, ASS or WebVTT files, always UTF-8, and the fonts a file carries for
 //! its ASS subtitles, cached under `<data_dir>/subtitles`.

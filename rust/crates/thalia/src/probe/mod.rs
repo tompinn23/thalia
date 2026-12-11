@@ -1,5 +1,4 @@
 //! Port of lib/thalia/probe.ex, probe/worker.ex, probe/matroska.ex (the pool of `thalia probe-worker` subprocesses).
-//! OWNER: wave-1 probe/native agent.
 //!
 //! What a media file contains, for `media_files`: its container, duration, bit rate,
 //! [`MediaStream`]s and [`Chapter`]s.

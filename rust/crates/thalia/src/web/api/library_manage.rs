@@ -10,7 +10,6 @@
 //! A folder overlapping one a library already reads is 409, as is removing a library's only
 //! folder and queueing trickplay while it's turned off.
 //!
-//! OWNER: wave-1 media-core agent
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};

@@ -2,7 +2,7 @@
 
 use axum::http::{Method, StatusCode};
 
-use crate::media::fixtures::{file, library_fixture};
+use crate::testing::fixtures::{file, library_fixture};
 use crate::testing;
 use crate::web::api::items::openapi_check::assert_schema;
 

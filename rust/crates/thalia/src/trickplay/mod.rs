@@ -1,5 +1,4 @@
 //! Port of lib/thalia/trickplay.ex, trickplay/*.ex.
-//! OWNER: wave-2 background-jobs agent.
 //!
 //! [`sheets`] makes and finds one file's thumbnails; [`Queue`] makes them in the background, so
 //! a request never waits for ffmpeg. Files wait in a queue, and up to `workers` of them are made
