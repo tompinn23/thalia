@@ -67,7 +67,7 @@ async fn a_files_chapters_in_order_with_pictures_once_made() {
     let file = clip(&t).await;
     let url = format!("/api/v1/files/{}/chapters?mediaTokens=true", file.id);
 
-    let res = testing::request(&t.state, Method::GET, &url, Some(&admin), None).await;
+    let res = t.get(&admin, &url).await;
     assert_eq!(res.status, StatusCode::OK);
     let body = res.json();
     assert_schema(&body, "Chapters");
@@ -83,8 +83,7 @@ async fn a_files_chapters_in_order_with_pictures_once_made() {
 
     chapter_images::generate(&t.state, &file).await.unwrap();
 
-    let res = testing::request(&t.state, Method::GET, &url, Some(&admin), None).await;
-    let body = res.json();
+    let body = t.get_ok(&admin, &url).await;
     assert_schema(&body, "Chapters");
     let chapters = body["chapters"].as_array().unwrap();
     let first = chapters[0]["image"].as_str().unwrap().to_string();
@@ -96,21 +95,14 @@ async fn a_files_chapters_in_order_with_pictures_once_made() {
         assert!(image.contains("?t="), "{image}");
         let res = testing::request(&t.state, Method::GET, image, None, None).await;
         assert_eq!(res.status, StatusCode::OK, "{image}");
-        assert_eq!(res.headers["content-type"], "image/jpeg");
+        assert_eq!(res.header("content-type"), "image/jpeg");
         assert!(!res.body.is_empty());
     }
     let missing = first.replace("0.jpg", "2.jpg");
     let res = testing::request(&t.state, Method::GET, &missing, None, None).await;
     assert_eq!(res.status, StatusCode::NOT_FOUND);
 
-    let res = testing::request(
-        &t.state,
-        Method::GET,
-        "/api/v1/files/0/chapters",
-        Some(&admin),
-        None,
-    )
-    .await;
+    let res = t.get(&admin, "/api/v1/files/0/chapters").await;
     assert_eq!(res.status, StatusCode::NOT_FOUND);
     assert_schema(&res.json(), "Error");
 }
@@ -121,8 +113,7 @@ async fn the_first_request_queues_the_pictures() {
     let admin = testing::user(&t.state, "admin", "admin").await;
     let file = clip(&t).await;
     let url = format!("/api/v1/files/{}/chapters", file.id);
-    let res = testing::request(&t.state, Method::GET, &url, Some(&admin), None).await;
-    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(t.get(&admin, &url).await.status, StatusCode::OK);
 
     // The queue makes them in the background.
     let made = tokio::time::timeout(std::time::Duration::from_secs(60), async {
@@ -135,8 +126,6 @@ async fn the_first_request_queues_the_pictures() {
     })
     .await;
     assert!(made.is_ok(), "the pictures were made");
-    let body = testing::request(&t.state, Method::GET, &url, Some(&admin), None)
-        .await
-        .json();
+    let body = t.get_ok(&admin, &url).await;
     assert!(body["chapters"][0]["image"].is_string());
 }

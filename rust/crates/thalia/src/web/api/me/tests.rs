@@ -4,63 +4,78 @@
 use axum::http::Method;
 use serde_json::{Value, json};
 
-use crate::db::Ts;
 use crate::db::models::User;
 use crate::state::AppState;
+use crate::testing::fixtures::{item_id, library_fixture};
 use crate::testing::{self, TestResponse};
 use crate::web::auth::test_support::{Client, PASSWORD, user_fixture};
 
 /// A browser signed in as `user`, sending `X-CSRF: 1` as calliope's web client does.
-async fn browser(state: &AppState, user: &User) -> Client {
-    let mut c = Client::new();
-    c.log_in(state, user).await;
-    c.header("x-csrf", "1")
+struct Browser<'a> {
+    c: Client,
+    state: &'a AppState,
 }
 
-async fn call(
-    c: &mut Client,
-    state: &AppState,
-    method: Method,
-    path: &str,
-    body: Value,
-) -> TestResponse {
-    c.json(state, method, path, body).await
-}
+impl<'a> Browser<'a> {
+    async fn new(state: &'a AppState, user: &User) -> Browser<'a> {
+        let mut c = Client::new();
+        c.log_in(state, user).await;
+        Browser {
+            c: c.header("x-csrf", "1"),
+            state,
+        }
+    }
 
-async fn events(c: &mut Client, state: &AppState) -> Vec<Value> {
-    let res = c.get(state, "/api/v1/audit").await;
-    assert_eq!(res.status, 200);
-    res.json()["items"].as_array().unwrap().clone()
+    async fn get(&mut self, path: &str) -> TestResponse {
+        self.c.get(self.state, path).await
+    }
+
+    async fn call(&mut self, method: Method, path: &str, body: Value) -> TestResponse {
+        self.c.json(self.state, method, path, body).await
+    }
+
+    async fn post(&mut self, path: &str, body: Value) -> TestResponse {
+        self.call(Method::POST, path, body).await
+    }
+
+    /// The status of a request with a JSON body, for the many that only check that.
+    async fn status(&mut self, method: Method, path: &str, body: Value) -> u16 {
+        self.call(method, path, body).await.status.as_u16()
+    }
+
+    async fn delete(&mut self, path: &str) -> TestResponse {
+        self.call(Method::DELETE, path, json!({})).await
+    }
+
+    async fn audit(&mut self) -> Vec<Value> {
+        let res = self.get("/api/v1/audit").await;
+        assert_eq!(res.status, 200);
+        res.json()["items"].as_array().unwrap().clone()
+    }
 }
 
 #[tokio::test]
 async fn an_admin_manages_accounts() {
     let t = testing::app().await;
     let admin = user_fixture(&t.state, "admin", "admin").await;
-    let mut c = browser(&t.state, &admin).await;
+    let mut b = Browser::new(&t.state, &admin).await;
     let body = json!({"username": "river", "password": "a long password"});
-    let created = call(
-        &mut c,
-        &t.state,
-        Method::POST,
-        "/api/v1/users",
-        body.clone(),
-    )
-    .await;
+    let created = b.post("/api/v1/users", body.clone()).await;
     assert_eq!(created.status, 201);
     let created = created.json();
-    assert_eq!(created["username"], "river");
-    assert_eq!(created["role"], "user");
-    assert_eq!(created["disabled"], false);
+    assert_eq!(
+        (&created["username"], &created["role"], &created["disabled"]),
+        (&json!("river"), &json!("user"), &json!(false))
+    );
     assert!(created["libraries"].is_null());
     assert!(created["createdAt"].is_string());
     let id = created["id"].as_i64().unwrap();
+    let user = format!("/api/v1/users/{id}");
 
-    let taken = call(&mut c, &t.state, Method::POST, "/api/v1/users", body).await;
+    let taken = b.post("/api/v1/users", body).await;
     assert_eq!(taken.status, 409);
     assert_eq!(taken.json()["title"], "That username is taken");
-
-    let listed = c.get(&t.state, "/api/v1/users").await.json();
+    let listed = b.get("/api/v1/users").await.json();
     assert!(
         listed
             .as_array()
@@ -69,68 +84,30 @@ async fn an_admin_manages_accounts() {
             .any(|u| u["username"] == "river")
     );
 
-    let disabled = call(
-        &mut c,
-        &t.state,
-        Method::PATCH,
-        &format!("/api/v1/users/{id}"),
-        json!({"disabled": true}),
-    )
-    .await;
+    let disabled = b
+        .call(Method::PATCH, &user, json!({"disabled": true}))
+        .await;
     assert_eq!(disabled.status, 200);
     assert_eq!(disabled.json()["disabled"], true);
 
-    let devices = c
-        .get(&t.state, &format!("/api/v1/users/{id}/devices"))
-        .await;
-    assert_eq!(devices.json(), json!([]));
+    assert_eq!(b.get(&format!("{user}/devices")).await.json(), json!([]));
+    for path in ["/api/v1/users/999999/devices", "/api/v1/users/nope/devices"] {
+        assert_eq!(b.get(path).await.status, 404, "{path}");
+    }
+    assert_eq!(b.delete(&format!("{user}/devices/nope")).await.status, 404);
     assert_eq!(
-        c.get(&t.state, "/api/v1/users/999999/devices").await.status,
-        404
+        b.status(Method::POST, &format!("{user}/sign-out"), json!({}))
+            .await,
+        204
     );
-    assert_eq!(
-        c.get(&t.state, "/api/v1/users/nope/devices").await.status,
-        404
-    );
-    let res = call(
-        &mut c,
-        &t.state,
-        Method::DELETE,
-        &format!("/api/v1/users/{id}/devices/nope"),
-        json!({}),
-    )
-    .await;
-    assert_eq!(res.status, 404);
-
-    let res = call(
-        &mut c,
-        &t.state,
-        Method::POST,
-        &format!("/api/v1/users/{id}/sign-out"),
-        json!({}),
-    )
-    .await;
-    assert_eq!(res.status, 204);
-    let res = call(
-        &mut c,
-        &t.state,
-        Method::DELETE,
-        &format!("/api/v1/users/{id}"),
-        json!({}),
-    )
-    .await;
-    assert_eq!(res.status, 204);
+    assert_eq!(b.delete(&user).await.status, 204);
 
     // The last admin stays.
-    let res = call(
-        &mut c,
-        &t.state,
-        Method::PATCH,
-        &format!("/api/v1/users/{}", admin.id),
-        json!({"role": "user"}),
-    )
-    .await;
-    assert_eq!(res.status, 409);
+    let own = format!("/api/v1/users/{}", admin.id);
+    assert_eq!(
+        b.status(Method::PATCH, &own, json!({"role": "user"})).await,
+        409
+    );
 }
 
 #[tokio::test]
@@ -140,90 +117,59 @@ async fn an_admin_manages_apps() {
         .await
         .unwrap();
     let admin = user_fixture(&t.state, "admin", "admin").await;
-    let mut c = browser(&t.state, &admin).await;
+    let mut b = Browser::new(&t.state, &admin).await;
     let body = json!({"name": "kodi", "redirectUris": ["https://kodi.example/cb"]});
-    let created = call(&mut c, &t.state, Method::POST, "/api/v1/clients", body).await;
+    let created = b.post("/api/v1/clients", body).await;
     assert_eq!(created.status, 201);
     let created = created.json();
-    assert_eq!(created["client"]["name"], "kodi");
-    assert_eq!(created["client"]["type"], "public");
+    let client = &created["client"];
     assert_eq!(
-        created["client"]["grantTypes"],
+        (&client["name"], &client["type"]),
+        (&json!("kodi"), &json!("public"))
+    );
+    assert_eq!(
+        client["grantTypes"],
         json!(["authorization_code", "refresh_token"])
     );
-    assert_eq!(created["client"]["scopes"], json!(crate::apps::scopes()));
+    assert_eq!(client["scopes"], json!(crate::apps::scopes()));
     assert!(created["clientSecret"].is_null());
 
-    let confidential = call(
-        &mut c,
-        &t.state,
-        Method::POST,
-        "/api/v1/clients",
-        json!({"name": "x", "type": "confidential"}),
-    )
-    .await;
+    let body = json!({"name": "x", "type": "confidential"});
+    let confidential = b.post("/api/v1/clients", body).await;
     assert_eq!(confidential.status, 400);
     assert_eq!(
         confidential.json()["title"],
         r#"type is "confidential": only public clients are supported"#
     );
 
-    let listed = c.get(&t.state, "/api/v1/clients").await.json();
+    let listed = b.get("/api/v1/clients").await.json();
     let built_in = listed
         .as_array()
         .unwrap()
         .iter()
         .find(|c| c["builtIn"] == true)
-        .unwrap()
-        .clone();
-    let res = call(
-        &mut c,
-        &t.state,
-        Method::DELETE,
-        &format!("/api/v1/clients/{}", built_in["clientId"].as_str().unwrap()),
-        json!({}),
-    )
-    .await;
-    assert_eq!(res.status, 403);
-    let id = created["client"]["clientId"].as_str().unwrap();
-    let res = call(
-        &mut c,
-        &t.state,
-        Method::DELETE,
-        &format!("/api/v1/clients/{id}"),
-        json!({}),
-    )
-    .await;
-    assert_eq!(res.status, 204);
+        .unwrap();
+    let path = format!("/api/v1/clients/{}", built_in["clientId"].as_str().unwrap());
+    assert_eq!(b.delete(&path).await.status, 403);
+    let path = format!("/api/v1/clients/{}", client["clientId"].as_str().unwrap());
+    assert_eq!(b.delete(&path).await.status, 204);
 }
 
 #[tokio::test]
 async fn changing_your_password_needs_the_current_one_and_signs_you_out() {
     let t = testing::app().await;
     let user = user_fixture(&t.state, "alice", "user").await;
-    let mut c = browser(&t.state, &user).await;
-    assert_eq!(
-        c.get(&t.state, "/api/v1/me/devices").await.json(),
-        json!([])
-    );
+    let mut b = Browser::new(&t.state, &user).await;
+    assert_eq!(b.get("/api/v1/me/devices").await.json(), json!([]));
 
-    let res = call(
-        &mut c,
-        &t.state,
-        Method::POST,
-        "/api/v1/me/password",
-        json!({}),
-    )
-    .await;
+    let res = b.post("/api/v1/me/password", json!({})).await;
     assert_eq!(res.status, 400);
     assert_eq!(res.json()["title"], "newPassword is required");
     let wrong = json!({"currentPassword": "nope", "newPassword": "another long password"});
-    let res = call(&mut c, &t.state, Method::POST, "/api/v1/me/password", wrong).await;
-    assert_eq!(res.status, 403);
+    assert_eq!(b.post("/api/v1/me/password", wrong).await.status, 403);
     let right = json!({"currentPassword": PASSWORD, "newPassword": "another long password"});
-    let res = call(&mut c, &t.state, Method::POST, "/api/v1/me/password", right).await;
-    assert_eq!(res.status, 204);
-    assert_eq!(c.get(&t.state, "/api/v1/me").await.status, 401);
+    assert_eq!(b.post("/api/v1/me/password", right).await.status, 204);
+    assert_eq!(b.get("/api/v1/me").await.status, 401);
 }
 
 #[tokio::test]
@@ -236,8 +182,7 @@ async fn accounts_apps_audit_and_keys_are_for_admins_only() {
         "/api/v1/audit",
         "/api/v1/keys",
     ] {
-        let res = testing::request(&t.state, Method::GET, path, Some(&user), None).await;
-        assert_eq!(res.status, 403, "{path}");
+        assert_eq!(t.get(&user, path).await.status, 403, "{path}");
     }
 }
 
@@ -245,43 +190,27 @@ async fn accounts_apps_audit_and_keys_are_for_admins_only() {
 async fn what_admins_and_sign_ins_do_is_in_the_audit_log() {
     let t = testing::app().await;
     let admin = user_fixture(&t.state, "admin", "admin").await;
-    let mut c = browser(&t.state, &admin).await;
-    let created = call(
-        &mut c,
-        &t.state,
-        Method::POST,
-        "/api/v1/users",
-        json!({"username": "wash", "password": "a long password"}),
-    )
-    .await
-    .json();
-    let wash = created["id"].as_i64().unwrap();
-    call(
-        &mut c,
-        &t.state,
-        Method::PATCH,
-        &format!("/api/v1/users/{wash}"),
-        json!({"role": "admin"}),
-    )
-    .await;
+    let mut b = Browser::new(&t.state, &admin).await;
+    let body = json!({"username": "wash", "password": "a long password"});
+    let wash = b.post("/api/v1/users", body).await.json()["id"]
+        .as_i64()
+        .unwrap();
+    let path = format!("/api/v1/users/{wash}");
+    b.call(Method::PATCH, &path, json!({"role": "admin"})).await;
 
     // A wrong password, in the browser.
     let mut other = Client::new();
     let csrf = other.csrf(&t.state).await;
+    let fields = [
+        ("_csrf_token", csrf.as_str()),
+        ("user[username]", "wash"),
+        ("user[password]", "nope"),
+    ];
     other
-        .form(
-            &t.state,
-            Method::POST,
-            "/users/log-in",
-            &[
-                ("_csrf_token", &csrf),
-                ("user[username]", "wash"),
-                ("user[password]", "nope"),
-            ],
-        )
+        .form(&t.state, Method::POST, "/users/log-in", &fields)
         .await;
 
-    let events = events(&mut c, &t.state).await;
+    let events = b.audit().await;
     let (failed, promoted, made) = (&events[0], &events[1], &events[2]);
     assert_eq!(failed["type"], "sign_in_failed");
     assert_eq!(failed["username"], "wash");
@@ -295,12 +224,8 @@ async fn what_admins_and_sign_ins_do_is_in_the_audit_log() {
     assert_eq!(made["actorId"], admin.id);
     assert_eq!(made["ip"], "127.0.0.1");
 
-    let page = c
-        .get(&t.state, "/api/v1/audit?limit=1&offset=1")
-        .await
-        .json();
-    assert_eq!(page["limit"], 1);
-    assert_eq!(page["offset"], 1);
+    let page = b.get("/api/v1/audit?limit=1&offset=1").await.json();
+    assert_eq!((&page["limit"], &page["offset"]), (&json!(1), &json!(1)));
     assert_eq!(page["items"][0]["type"], "role_changed");
     assert!(page["total"].as_i64().unwrap() >= 3);
 }
@@ -310,34 +235,22 @@ async fn keys_are_listed_and_rotated() {
     let t = testing::app().await;
     crate::oauth::keys::signing_key(t.state.db()).await.unwrap();
     let admin = user_fixture(&t.state, "admin", "admin").await;
-    let mut c = browser(&t.state, &admin).await;
-    let res = call(
-        &mut c,
-        &t.state,
-        Method::POST,
-        "/api/v1/keys/rotate",
-        json!({}),
-    )
-    .await;
+    let mut b = Browser::new(&t.state, &admin).await;
+    let res = b.post("/api/v1/keys/rotate", json!({})).await;
     assert_eq!(res.status, 200);
     let kid = res.json()["kid"].as_str().unwrap().to_string();
-    let keys = c.get(&t.state, "/api/v1/keys").await.json();
+    let keys = b.get("/api/v1/keys").await.json();
     let keys = keys.as_array().unwrap();
     assert_eq!(keys.len(), 2);
     assert_eq!(keys[0]["kid"], kid.as_str());
     assert_eq!(keys[0]["use"], "access-token");
     assert!(keys[0]["retiredAt"].is_null());
     assert!(keys[1]["retiredAt"].is_string());
-    assert_eq!(events(&mut c, &t.state).await[0]["detail"], kid.as_str());
+    assert_eq!(b.audit().await[0]["detail"], kid.as_str());
 
-    let res = call(
-        &mut c,
-        &t.state,
-        Method::POST,
-        "/api/v1/keys/rotate",
-        json!({"immediate": "yes"}),
-    )
-    .await;
+    let res = b
+        .post("/api/v1/keys/rotate", json!({"immediate": "yes"}))
+        .await;
     assert_eq!(res.status, 400);
     assert_eq!(res.json()["title"], "immediate must be true or false");
 }
@@ -414,11 +327,11 @@ async fn too_many_wrong_setup_tokens_close_setup_for_a_while() {
 async fn me_shows_the_account_and_an_image_token() {
     let t = testing::app().await;
     let user = testing::user(&t.state, "alice", "user").await;
-    let res = testing::request(&t.state, Method::GET, "/api/v1/me", Some(&user), None).await;
-    let me = res.json();
-    assert_eq!(me["id"], user.id);
-    assert_eq!(me["username"], "alice");
-    assert_eq!(me["role"], "user");
+    let me = t.get_ok(&user, "/api/v1/me").await;
+    assert_eq!(
+        (&me["id"], &me["username"], &me["role"]),
+        (&json!(user.id), &json!("alice"), &json!("user"))
+    );
     assert_eq!(
         me["scopes"],
         json!(["openid", "profile", "library:read", "playback"])
@@ -439,28 +352,10 @@ async fn me_shows_the_account_and_an_image_token() {
 async fn preferences_are_saved_as_three_letter_codes() {
     let t = testing::app().await;
     let user = testing::user(&t.state, "alice", "user").await;
-    let get = || {
-        testing::request(
-            &t.state,
-            Method::GET,
-            "/api/v1/me/preferences",
-            Some(&user),
-            None,
-        )
-    };
-    assert_eq!(
-        get().await.json(),
-        json!({"audioLanguages": [], "subtitleLanguages": [], "subtitleMode": "off"})
-    );
-    let put = |body: Value| {
-        testing::request(
-            &t.state,
-            Method::PUT,
-            "/api/v1/me/preferences",
-            Some(&user),
-            Some(body),
-        )
-    };
+    let defaults = json!({"audioLanguages": [], "subtitleLanguages": [], "subtitleMode": "off"});
+    let get = || t.get(&user, "/api/v1/me/preferences");
+    let put = |body: Value| t.put(&user, "/api/v1/me/preferences", body);
+    assert_eq!(get().await.json(), defaults);
     let res = put(json!({"audioLanguages": ["en", "JPN", "eng"], "subtitleLanguages": ["French"], "subtitleMode": "foreign"})).await;
     assert_eq!(res.status, 200);
     let saved = json!({"audioLanguages": ["eng", "jpn"], "subtitleLanguages": ["fre"], "subtitleMode": "foreign"});
@@ -478,56 +373,28 @@ async fn preferences_are_saved_as_three_letter_codes() {
     // Unchanged.
     assert_eq!(get().await.json(), saved);
     // Left out, they're the defaults.
-    assert_eq!(
-        put(json!({})).await.json(),
-        json!({"audioLanguages": [], "subtitleLanguages": [], "subtitleMode": "off"})
-    );
+    assert_eq!(put(json!({})).await.json(), defaults);
 }
 
-// A show with one season of two episodes, and a movie.
+/// A show with one season of two episodes, and a movie: `(show, e1, movie)`.
 async fn library(state: &AppState) -> (i64, i64, i64) {
-    let now = Ts::now();
-    let db = state.db();
-    sqlx::query(
-        "INSERT INTO libraries (id, name, type, inserted_at, updated_at) VALUES (1, 'All', 'movies', ?, ?)",
+    library_fixture(
+        state,
+        "shows",
+        "/lib",
+        &[
+            "Show/Season 01/Show - S01E01 - e1.mkv",
+            "Show/Season 01/Show - S01E02 - e2.mkv",
+            "Movie (2001)/Movie (2001).mkv",
+        ],
+        1000,
     )
-    .bind(now)
-    .bind(now)
-    .execute(db)
-    .await
-    .unwrap();
-    let insert = |key: &'static str,
-                  ty: &'static str,
-                  parent: Option<i64>,
-                  season: Option<i64>,
-                  episode: Option<i64>| {
-        sqlx::query_scalar::<_, i64>(
-            "INSERT INTO items (library_id, parent_id, key, type, title, sort_title, season_number, episode_number, added_at, updated_at) \
-             VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-        )
-        .bind(parent)
-        .bind(key)
-        .bind(ty)
-        .bind(key)
-        .bind(key)
-        .bind(season)
-        .bind(episode)
-        .bind(now)
-        .bind(now)
-        .fetch_one(db)
-    };
-    let show = insert("show", "show", None, None, None).await.unwrap();
-    let season = insert("s1", "season", Some(show), Some(1), None)
-        .await
-        .unwrap();
-    let e1 = insert("e1", "episode", Some(season), None, Some(1))
-        .await
-        .unwrap();
-    insert("e2", "episode", Some(season), None, Some(2))
-        .await
-        .unwrap();
-    let movie = insert("movie", "movie", None, None, None).await.unwrap();
-    (show, e1, movie)
+    .await;
+    (
+        item_id(state, "show", "Show").await,
+        item_id(state, "episode", "e1").await,
+        item_id(state, "movie", "Movie").await,
+    )
 }
 
 async fn watched(state: &AppState, user: &User, item: i64, position: i64, played: bool, at: &str) {
@@ -572,46 +439,54 @@ async fn continue_watching_and_history() {
     .await
     .unwrap();
 
-    let get = |path: &'static str| testing::request(&t.state, Method::GET, path, Some(&user), None);
-    let page = get("/api/v1/me/continue").await.json();
-    assert_eq!(page["total"], 2);
-    assert_eq!(page["limit"], 100);
+    let get = |path: &'static str| t.get_ok(&user, path);
+    let page = get("/api/v1/me/continue").await;
+    assert_eq!((&page["total"], &page["limit"]), (&json!(2), &json!(100)));
     let items = page["items"].as_array().unwrap();
     // The movie, stopped part-way; then the show's next episode (e1 was finished).
-    assert_eq!(items[0]["id"], movie);
-    assert_eq!(items[0]["title"], "The Movie");
-    assert_eq!(items[0]["year"], 2001);
-    assert_eq!(items[0]["genres"], json!(["Drama"]));
-    assert_eq!(items[0]["images"], json!(["poster"]));
-    assert_eq!(items[0]["rating"], 7.0);
-    assert_eq!(items[0]["airDate"], "2001-05-01");
+    let movie_json = json!({
+        "id": movie, "title": "The Movie", "year": 2001, "genres": ["Drama"], "images": ["poster"],
+        "rating": 7.0, "airDate": "2001-05-01",
+        "ratings": [{"source": "rottenTomatoes", "value": 91.0, "votes": null}],
+    });
+    let shown: serde_json::Map<String, Value> = movie_json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|k| (k.clone(), items[0][k].clone()))
+        .collect();
+    assert_eq!(Value::Object(shown), movie_json);
+    let watch = &items[0]["watch"];
     assert_eq!(
-        items[0]["ratings"],
-        json!([{"source": "rottenTomatoes", "value": 91.0, "votes": null}])
+        (
+            &watch["positionMs"],
+            &watch["lastPlayedAt"],
+            &watch["unplayedCount"]
+        ),
+        (&json!(60_000), &json!("2026-01-02T10:00:00Z"), &Value::Null)
     );
-    assert_eq!(items[0]["watch"]["positionMs"], 60_000);
-    assert_eq!(items[0]["watch"]["lastPlayedAt"], "2026-01-02T10:00:00Z");
-    assert!(items[0]["watch"]["unplayedCount"].is_null());
-    assert_eq!(items[1]["title"], "e2");
-    assert_eq!(items[1]["type"], "episode");
-    assert_eq!(items[1]["childCount"], 0);
+    let next = &items[1];
+    assert_eq!(
+        (&next["title"], &next["type"], &next["childCount"]),
+        (&json!("e2"), &json!("episode"), &json!(0))
+    );
 
-    let page = get("/api/v1/me/continue?limit=1&offset=1").await.json();
+    let page = get("/api/v1/me/continue?limit=1&offset=1").await;
     assert_eq!(page["total"], 2);
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
     assert_eq!(page["items"][0]["title"], "e2");
 
-    let history = get("/api/v1/me/history").await.json();
+    let history = get("/api/v1/me/history").await;
     assert_eq!(history["total"], 2);
-    let ids: Vec<i64> = history["items"]
+    let ids: Vec<&Value> = history["items"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|i| i["id"].as_i64().unwrap())
+        .map(|i| &i["id"])
         .collect();
-    assert_eq!(ids, vec![movie, e1]);
+    assert_eq!(ids, [&json!(movie), &json!(e1)]);
     assert_eq!(history["items"][1]["watch"]["played"], true);
     assert_eq!(history["items"][1]["watch"]["playCount"], 1);
 
-    assert_eq!(get("/api/v1/me/history?limit=0").await.status, 400);
+    assert_eq!(t.get(&user, "/api/v1/me/history?limit=0").await.status, 400);
 }
