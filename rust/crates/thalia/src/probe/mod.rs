@@ -1,49 +1,28 @@
 //! What a media file contains, for `media_files`: its container, duration, bit rate,
 //! [`MediaStream`]s and [`Chapter`]s.
 //!
-//! `thalia-probe` returns FFmpeg's own values, run in a separate process by [`ProbePool`]; this
-//! decides what they mean. FFmpeg uses 0 or -99 for "not known" in many fields, and those
+//! [`native`] reads FFmpeg's own values (the only `unsafe` code, over the [`sys`] bindings);
+//! this decides what they mean. FFmpeg uses 0 or -99 for "not known" in many fields, and those
 //! become None here.
 //!
 //! Subtitles' `complexity` is left None: it needs the track's events, not its stream
 //! parameters, so it's measured when a playback needs it (`subtitles`).
 //!
-//! ## The pool
-//!
-//! FFmpeg runs in `thalia probe-worker` subprocesses, so a crash inside it kills a worker instead
-//! of the server. Each worker reads requests from its stdin and answers on its stdout, one JSON
-//! object per line (see [`worker_main`]). Up to the pool's size (default: one per core) run at
-//! once and the rest wait for a free worker. Workers are started lazily, on first use, and
-//! stopped after 5 s idle.
-//!
-//! When a request fails, its worker is removed (killed) and replaced on demand, and the caller
-//! gets:
-//!
-//!   * [`ProbeError::Crashed`] (`probe_crashed`): the worker died during the call (its stdout
-//!     closed without an answer).
-//!   * [`ProbeError::Timeout`] (`probe_timeout`): no answer within the timeout (30 s; 10 min for
-//!     a keyframe read, which goes through the whole file). The worker is killed rather than
-//!     left running.
-//!
-//! In unit tests (`cfg(test)`) [`ProbePool::new`] probes in-process, on tokio's blocking pool,
-//! since the test binary can't be run as `thalia probe-worker`.
+//! FFmpeg runs in this process, on tokio's blocking threads, through [`ProbePool`]. A Rust panic
+//! during a call is caught and reported as [`ProbeError::Crashed`]; a crash inside FFmpeg's C
+//! code (a segfault on a corrupt file) takes the server down, as the Elixir NIF did.
 
 pub mod matroska;
+mod native;
+mod sys;
 
-use std::ffi::OsString;
-use std::io::{BufRead, Write};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Semaphore;
 
-use crate::config::Config;
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -100,9 +79,9 @@ impl FailKind {
     }
 }
 
-impl From<thalia_probe::ErrorKind> for FailKind {
-    fn from(kind: thalia_probe::ErrorKind) -> Self {
-        use thalia_probe::ErrorKind as K;
+impl From<native::ErrorKind> for FailKind {
+    fn from(kind: native::ErrorKind) -> Self {
+        use native::ErrorKind as K;
         match kind {
             K::OpenFailed => FailKind::OpenFailed,
             K::NoStreamInfo => FailKind::NoStreamInfo,
@@ -259,7 +238,7 @@ fn log_ffmpeg(path: &Path, log: &str) {
 }
 
 /// FFmpeg's raw view interpreted.
-pub fn interpret(raw: &thalia_probe::Probe) -> ProbeResult {
+pub fn interpret(raw: &native::Probe) -> ProbeResult {
     ProbeResult {
         container: raw.format.name.clone().unwrap_or_default(),
         // The format's start_time and duration are in AV_TIME_BASE units: microseconds.
@@ -270,8 +249,8 @@ pub fn interpret(raw: &thalia_probe::Probe) -> ProbeResult {
     }
 }
 
-fn chapter(raw: &thalia_probe::Chapter) -> Chapter {
-    let thalia_probe::Rational(num, den) = raw.time_base;
+fn chapter(raw: &native::Chapter) -> Chapter {
+    let native::Rational(num, den) = raw.time_base;
     Chapter {
         start_ms: scaled_ms(raw.start, num, den),
         end_ms: scaled_ms(raw.end, num, den),
@@ -279,7 +258,7 @@ fn chapter(raw: &thalia_probe::Chapter) -> Chapter {
     }
 }
 
-fn stream(raw: &thalia_probe::Stream) -> MediaStream {
+fn stream(raw: &native::Stream) -> MediaStream {
     let kind = match raw.kind.as_str() {
         "video" => StreamType::Video,
         "audio" => StreamType::Audio,
@@ -345,14 +324,14 @@ fn stream(raw: &thalia_probe::Stream) -> MediaStream {
     s
 }
 
-fn frame_rate(rate: thalia_probe::Rational) -> Option<f64> {
-    let thalia_probe::Rational(num, den) = rate;
+fn frame_rate(rate: native::Rational) -> Option<f64> {
+    let native::Rational(num, den) = rate;
     (num > 0 && den > 0).then(|| num as f64 / den as f64)
 }
 
-fn keyframes_result(path: &Path, raw: thalia_probe::Keyframes) -> KeyframeTimes {
+fn keyframes_result(path: &Path, raw: native::Keyframes) -> KeyframeTimes {
     log_ffmpeg(path, &raw.log);
-    let thalia_probe::Rational(num, den) = raw.time_base;
+    let native::Rational(num, den) = raw.time_base;
     let start_ms = raw.start_time.unwrap_or(0) / 1000;
     // Keyframes come in file order, which a reordered or broken stream can make go back; only
     // those after the last are kept, and none before the start.
@@ -414,390 +393,114 @@ async fn has_cues(path: &Path) -> Result<bool, ProbeError> {
     }
 }
 
-// --- the pool ----------------------------------------------------------------
+// --- the pool ----------------------------------------------------------------------
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// A keyframe read goes through the whole file: minutes for a large one on a slow disk.
 const KEYFRAMES_TIMEOUT: Duration = Duration::from_secs(600);
-/// Idle workers are stopped after this long (NimblePool's worker_idle_timeout).
-const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long past its deadline a call may take to notice it before it's given up on. FFmpeg
+/// checks the deadline between reads, so this only matters for a call stuck inside one.
+const GRACE: Duration = Duration::from_secs(5);
 
-/// A request to a worker: one JSON line.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-enum Request {
-    Probe {
-        #[serde(flatten)]
-        path: WirePath,
-    },
-    Keyframes {
-        #[serde(flatten)]
-        path: WirePath,
-        stream_index: i32,
-    },
-    IndexKeyframes {
-        #[serde(flatten)]
-        path: WirePath,
-        stream_index: i32,
-    },
-    FirstPacket {
-        #[serde(flatten)]
-        path: WirePath,
-        stream_index: i32,
-    },
-}
-
-impl Request {
-    fn name(&self) -> &'static str {
-        match self {
-            Request::Probe { .. } => "probe",
-            Request::Keyframes { .. } => "keyframes",
-            Request::IndexKeyframes { .. } => "index_keyframes",
-            Request::FirstPacket { .. } => "first_packet",
-        }
-    }
-
-    fn path(&self) -> PathBuf {
-        match self {
-            Request::Probe { path }
-            | Request::Keyframes { path, .. }
-            | Request::IndexKeyframes { path, .. }
-            | Request::FirstPacket { path, .. } => path.to_path(),
-        }
-    }
-}
-
-/// A path in JSON: `path` when it is UTF-8; else, on Unix, its bytes as hex in `path_hex`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct WirePath {
-    path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    path_hex: Option<String>,
-}
-
-impl WirePath {
-    fn new(path: &Path) -> Self {
-        match path.to_str() {
-            Some(s) => WirePath {
-                path: s.to_string(),
-                path_hex: None,
-            },
-            None => {
-                #[cfg(unix)]
-                let path_hex = {
-                    use std::os::unix::ffi::OsStrExt;
-                    Some(hex::encode(path.as_os_str().as_bytes()))
-                };
-                #[cfg(not(unix))]
-                let path_hex = None;
-                WirePath {
-                    path: path.to_string_lossy().into_owned(),
-                    path_hex,
-                }
-            }
-        }
-    }
-
-    fn to_path(&self) -> PathBuf {
-        #[cfg(unix)]
-        if let Some(bytes) = self.path_hex.as_deref().and_then(|h| hex::decode(h).ok()) {
-            use std::os::unix::ffi::OsStringExt;
-            return PathBuf::from(std::ffi::OsString::from_vec(bytes));
-        }
-        PathBuf::from(&self.path)
-    }
-}
-
-/// A worker's answer: `{"ok": result}` or `{"error": {"kind", "message", "log"}}`.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Response<T> {
-    Ok(T),
-    Error(thalia_probe::Error),
-}
-
-/// Runs a request with thalia-probe, in this process: what a worker does with each line.
-fn dispatch(request: Request) -> Value {
-    fn answer<T: Serialize>(result: thalia_probe::Result<T>) -> Value {
-        let response = match result {
-            Ok(v) => Response::Ok(v),
-            Err(e) => Response::Error(e),
-        };
-        serde_json::to_value(response).unwrap_or_else(|e| {
-            serde_json::json!({"error": {"kind": "badarg", "message": e.to_string(), "log": ""}})
-        })
-    }
-    let path = request.path();
-    match request {
-        Request::Probe { .. } => answer(thalia_probe::probe(&path)),
-        Request::Keyframes { stream_index, .. } => {
-            answer(thalia_probe::keyframes(&path, stream_index))
-        }
-        Request::IndexKeyframes { stream_index, .. } => {
-            answer(thalia_probe::index_keyframes(&path, stream_index))
-        }
-        Request::FirstPacket { stream_index, .. } => {
-            answer(thalia_probe::first_packet(&path, stream_index))
-        }
-    }
-}
-
-/// `thalia probe-worker`: serves probe requests on stdin/stdout until stdin closes. One request
-/// per line, one answer per line, in order. Nothing else may write to stdout; FFmpeg's own log
-/// outside a request goes to stderr.
-pub fn worker_main() -> anyhow::Result<()> {
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let answer = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => dispatch(request),
-            Err(e) => serde_json::json!({
-                "error": {"kind": "badarg", "message": format!("bad request: {e}"), "log": ""}
-            }),
-        };
-        serde_json::to_writer(&mut stdout, &answer)?;
-        stdout.write_all(b"\n")?;
-        stdout.flush()?;
-    }
-    Ok(())
-}
-
-/// How requests are run.
-#[derive(Clone, Debug)]
-enum Runner {
-    /// In `program args...` subprocesses (`thalia probe-worker`).
-    Subprocess {
-        program: PathBuf,
-        args: Vec<OsString>,
-    },
-    /// In this process, on tokio's blocking pool: for tests.
-    InProcess,
-}
-
-/// A running worker subprocess. Killed when dropped.
-struct Worker {
-    _child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-    idle_since: Instant,
-}
-
-/// The pool of probe-worker subprocesses.
+/// Runs FFmpeg calls on tokio's blocking threads, at most `size` at once (default: one per
+/// core). A call that panics is [`ProbeError::Crashed`]; one that runs past its deadline is
+/// stopped by FFmpeg's interrupt callback and is [`ProbeError::Timeout`].
+#[derive(Clone)]
 pub struct ProbePool {
-    inner: Arc<PoolInner>,
-}
-
-struct PoolInner {
-    runner: Runner,
+    permits: Arc<Semaphore>,
     size: usize,
-    permits: Semaphore,
-    idle: Mutex<Vec<Worker>>,
     timeout: Duration,
     keyframes_timeout: Duration,
 }
 
-/// Why a call to a worker failed (not FFmpeg's errors: those are answers).
-enum CallError {
-    Crashed,
-    Timeout,
-}
-
 impl ProbePool {
-    /// One worker per core, each `<this program> probe-worker`. (In unit tests: in-process.)
-    pub fn new(_config: &Config) -> Self {
-        let size = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1);
-        if cfg!(test) {
-            return Self::in_process(size);
-        }
-        let program = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("thalia"));
-        Self::with_program(program, ["probe-worker"], size)
+    pub fn new() -> Self {
+        let size = std::thread::available_parallelism().map_or(1, |n| n.get());
+        Self::with_size(size)
     }
 
-    /// Workers run as `program args...` (for tests: the built `thalia` binary).
-    pub fn with_program<I, S>(program: impl Into<PathBuf>, args: I, size: usize) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<OsString>,
-    {
-        Self::build(
-            Runner::Subprocess {
-                program: program.into(),
-                args: args.into_iter().map(Into::into).collect(),
-            },
-            size,
-        )
-    }
-
-    /// Probes in this process instead, on tokio's blocking pool: a crash in FFmpeg takes the
-    /// process down, and a timed-out call keeps its thread. For tests.
-    pub fn in_process(size: usize) -> Self {
-        Self::build(Runner::InProcess, size)
-    }
-
-    fn build(runner: Runner, size: usize) -> Self {
+    pub fn with_size(size: usize) -> Self {
         let size = size.max(1);
         ProbePool {
-            inner: Arc::new(PoolInner {
-                runner,
-                size,
-                permits: Semaphore::new(size),
-                idle: Mutex::new(Vec::new()),
-                timeout: TIMEOUT,
-                keyframes_timeout: KEYFRAMES_TIMEOUT,
-            }),
+            permits: Arc::new(Semaphore::new(size)),
+            size,
+            timeout: TIMEOUT,
+            keyframes_timeout: KEYFRAMES_TIMEOUT,
         }
     }
 
-    /// Other timeouts than 30 s and 10 min (for tests). Call before sharing the pool.
+    /// Other timeouts than 30 s and 10 min (for tests).
     pub fn with_timeouts(mut self, timeout: Duration, keyframes_timeout: Duration) -> Self {
-        let inner = Arc::get_mut(&mut self.inner).expect("with_timeouts before sharing the pool");
-        inner.timeout = timeout;
-        inner.keyframes_timeout = keyframes_timeout;
+        self.timeout = timeout;
+        self.keyframes_timeout = keyframes_timeout;
         self
     }
 
     /// How many probes may run at once.
     pub fn size(&self) -> usize {
-        self.inner.size
+        self.size
     }
 
-    /// Stops workers idle for longer than the idle timeout.
-    fn prune(&self) {
-        let mut idle = self.inner.idle.lock().unwrap();
-        idle.retain(|w| w.idle_since.elapsed() < IDLE_TIMEOUT);
-    }
-
-    async fn call<T: DeserializeOwned>(
+    /// Runs `f` on a blocking thread once a permit is free, with FFmpeg interrupted after
+    /// `timeout`. The permit is held until the thread is done, so a call that overruns still
+    /// counts against the pool.
+    async fn run<T: Send + 'static>(
         &self,
-        request: Request,
+        name: &'static str,
+        path: &Path,
         timeout: Duration,
-    ) -> Result<thalia_probe::Result<T>, ProbeError> {
-        let name = request.name();
-        let path = request.path();
-        let _permit = self
-            .inner
+        f: impl FnOnce() -> native::Result<T> + Send + 'static,
+    ) -> Result<native::Result<T>, ProbeError> {
+        let permit = self
             .permits
-            .acquire()
+            .clone()
+            .acquire_owned()
             .await
             .map_err(|_| ProbeError::Crashed)?;
-        let answer = match &self.inner.runner {
-            Runner::InProcess => {
-                let work = tokio::task::spawn_blocking(move || dispatch(request));
-                match tokio::time::timeout(timeout, work).await {
-                    Ok(Ok(value)) => Ok(value),
-                    Ok(Err(_panicked)) => Err(CallError::Crashed),
-                    Err(_) => Err(CallError::Timeout),
+        let deadline = Instant::now() + timeout;
+        let work = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                native::with_deadline(deadline, f)
+            }))
+        });
+        let shown = path.display().to_string();
+        match tokio::time::timeout(timeout + GRACE, work).await {
+            Ok(Ok(Ok(result))) => match result {
+                Err(_) if Instant::now() >= deadline => {
+                    tracing::warn!("{name} of {shown:?} took over {} ms", timeout.as_millis());
+                    Err(ProbeError::Timeout)
                 }
+                result => Ok(result),
+            },
+            // The closure panicked (caught), or the task did (spawn_blocking catches it too).
+            Ok(Ok(Err(_))) | Ok(Err(_)) => {
+                tracing::error!("{name} of {shown:?} panicked");
+                Err(ProbeError::Crashed)
             }
-            Runner::Subprocess { program, args } => {
-                self.call_worker(program, args, &request, timeout).await
-            }
-        };
-        let value = match answer {
-            Ok(value) => value,
-            Err(CallError::Crashed) => {
+            Err(_) => {
                 tracing::warn!(
-                    "Probe worker died in {name} of {:?}, starting a new one",
-                    path.display().to_string()
-                );
-                return Err(ProbeError::Crashed);
-            }
-            Err(CallError::Timeout) => {
-                tracing::warn!(
-                    "{name} of {:?} took over {} ms, stopping its worker",
-                    path.display().to_string(),
+                    "{name} of {shown:?} is stuck past its {} ms deadline",
                     timeout.as_millis()
                 );
-                return Err(ProbeError::Timeout);
-            }
-        };
-        match serde_json::from_value::<Response<T>>(value) {
-            Ok(Response::Ok(v)) => Ok(Ok(v)),
-            Ok(Response::Error(e)) => Ok(Err(e)),
-            Err(e) => {
-                tracing::error!("Probe worker answered {name} of {path:?} with nonsense: {e}");
-                Err(ProbeError::Crashed)
+                Err(ProbeError::Timeout)
             }
         }
     }
 
-    /// One request on a worker checked out of the pool (or started). The worker goes back
-    /// into the pool only after a whole answer; otherwise it's dropped, which kills it.
-    async fn call_worker(
-        &self,
-        program: &Path,
-        args: &[OsString],
-        request: &Request,
-        timeout: Duration,
-    ) -> Result<Value, CallError> {
-        self.prune();
-        let worker = self.inner.idle.lock().unwrap().pop();
-        let mut worker = match worker {
-            Some(w) => w,
-            None => spawn_worker(program, args).map_err(|e| {
-                tracing::error!(
-                    "Could not start a probe worker ({}): {e}",
-                    program.display()
-                );
-                CallError::Crashed
-            })?,
-        };
-        let mut line = serde_json::to_string(request).map_err(|_| CallError::Crashed)?;
-        line.push('\n');
-
-        let exchange = async {
-            worker.stdin.write_all(line.as_bytes()).await?;
-            worker.stdin.flush().await?;
-            let mut answer = String::new();
-            let n = worker.stdout.read_line(&mut answer).await?;
-            Ok::<_, std::io::Error>((n, answer))
-        };
-        let value = match tokio::time::timeout(timeout, exchange).await {
-            Err(_) => return Err(CallError::Timeout),
-            Ok(Err(_)) | Ok(Ok((0, _))) => return Err(CallError::Crashed),
-            Ok(Ok((_, answer))) => {
-                serde_json::from_str::<Value>(&answer).map_err(|_| CallError::Crashed)?
-            }
-        };
-        worker.idle_since = Instant::now();
-        self.inner.idle.lock().unwrap().push(worker);
-        Ok(value)
-    }
-
     /// See [`probe()`].
     pub async fn probe(&self, path: &Path) -> Result<ProbeResult, ProbeError> {
-        let request = Request::Probe {
-            path: WirePath::new(path),
-        };
+        let owned = path.to_path_buf();
         match self
-            .call::<thalia_probe::Probe>(request, self.inner.timeout)
+            .run("probe", path, self.timeout, move || native::probe(&owned))
             .await?
         {
             Ok(raw) => {
                 log_ffmpeg(path, &raw.log);
                 Ok(interpret(&raw))
             }
-            Err(e) => {
-                log_ffmpeg(path, &e.log);
-                Err(ProbeError::failed(e.kind.into(), e.message))
-            }
+            Err(e) => Err(failed(path, e)),
         }
-    }
-
-    /// FFmpeg's raw view of `path`, uninterpreted.
-    pub async fn probe_raw(&self, path: &Path) -> Result<thalia_probe::Probe, ProbeError> {
-        let request = Request::Probe {
-            path: WirePath::new(path),
-        };
-        self.call::<thalia_probe::Probe>(request, self.inner.timeout)
-            .await?
-            .map_err(|e| ProbeError::failed(e.kind.into(), e.message))
     }
 
     /// See [`keyframes()`].
@@ -806,12 +509,14 @@ impl ProbePool {
         path: &Path,
         stream_index: i32,
     ) -> Result<KeyframeTimes, ProbeError> {
-        let request = Request::Keyframes {
-            path: WirePath::new(path),
-            stream_index,
-        };
-        self.keyframes_call(path, request, self.inner.keyframes_timeout)
-            .await
+        let owned = path.to_path_buf();
+        let raw = self
+            .run("keyframes", path, self.keyframes_timeout, move || {
+                native::keyframes(&owned, stream_index)
+            })
+            .await?;
+        raw.map(|k| keyframes_result(path, k))
+            .map_err(|e| failed(path, e))
     }
 
     /// See [`index_keyframes()`].
@@ -820,35 +525,15 @@ impl ProbePool {
         path: &Path,
         stream_index: i32,
     ) -> Result<KeyframeTimes, ProbeError> {
-        if !has_cues(path).await? {
-            return Err(ProbeError::failed(
-                FailKind::NoIndex,
-                "not Matroska with Cues",
-            ));
-        }
-        let request = Request::IndexKeyframes {
-            path: WirePath::new(path),
-            stream_index,
-        };
-        self.keyframes_call(path, request, self.inner.timeout).await
-    }
-
-    async fn keyframes_call(
-        &self,
-        path: &Path,
-        request: Request,
-        timeout: Duration,
-    ) -> Result<KeyframeTimes, ProbeError> {
-        match self
-            .call::<thalia_probe::Keyframes>(request, timeout)
-            .await?
-        {
-            Ok(raw) => Ok(keyframes_result(path, raw)),
-            Err(e) => {
-                log_ffmpeg(path, &e.log);
-                Err(ProbeError::failed(e.kind.into(), e.message))
-            }
-        }
+        require_cues(path).await?;
+        let owned = path.to_path_buf();
+        let raw = self
+            .run("index_keyframes", path, self.timeout, move || {
+                native::index_keyframes(&owned, stream_index)
+            })
+            .await?;
+        raw.map(|k| keyframes_result(path, k))
+            .map_err(|e| failed(path, e))
     }
 
     /// See [`pgs_canvas()`].
@@ -857,71 +542,50 @@ impl ProbePool {
         path: &Path,
         stream_index: i32,
     ) -> Result<(u32, u32), ProbeError> {
-        if !has_cues(path).await? {
-            return Err(ProbeError::failed(
-                FailKind::NoIndex,
-                "not Matroska with Cues",
-            ));
-        }
-        let request = Request::FirstPacket {
-            path: WirePath::new(path),
-            stream_index,
-        };
-        match self
-            .call::<thalia_probe::FirstPacket>(request, self.inner.timeout)
+        require_cues(path).await?;
+        let owned = path.to_path_buf();
+        let packet = self
+            .run("first_packet", path, self.timeout, move || {
+                native::first_packet(&owned, stream_index)
+            })
             .await?
-        {
-            Ok(packet) => {
-                log_ffmpeg(path, &packet.log);
-                composition_size(&packet.data).ok_or_else(|| {
-                    ProbeError::failed(
-                        FailKind::NoCanvas,
-                        "the first packet has no presentation composition segment",
-                    )
-                })
-            }
-            Err(e) => {
-                log_ffmpeg(path, &e.log);
-                Err(ProbeError::failed(e.kind.into(), e.message))
-            }
-        }
+            .map_err(|e| failed(path, e))?;
+        log_ffmpeg(path, &packet.log);
+        composition_size(&packet.data).ok_or_else(|| {
+            ProbeError::failed(
+                FailKind::NoCanvas,
+                "the first packet has no presentation composition segment",
+            )
+        })
     }
 }
 
-fn spawn_worker(program: &Path, args: &[OsString]) -> std::io::Result<Worker> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::inherit())
-        .kill_on_drop(true)
-        .spawn()?;
-    let stdin = child.stdin.take().expect("piped stdin");
-    let stdout = child.stdout.take().expect("piped stdout");
-    Ok(Worker {
-        _child: child,
-        stdin,
-        stdout: BufReader::new(stdout),
-        idle_since: Instant::now(),
-    })
+impl Default for ProbePool {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
-/// Starts stopping idle workers (they're started on demand).
-pub async fn start(state: &AppState) -> anyhow::Result<()> {
-    let inner = Arc::downgrade(&state.services.probe.inner);
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(IDLE_TIMEOUT);
-        loop {
-            tick.tick().await;
-            let Some(inner) = inner.upgrade() else { break };
-            ProbePool { inner }.prune();
-        }
-    });
-    Ok(())
+/// FFmpeg's error as a [`ProbeError`], logging what FFmpeg said.
+fn failed(path: &Path, e: native::Error) -> ProbeError {
+    log_ffmpeg(path, &e.log);
+    ProbeError::failed(e.kind.into(), e.message)
+}
+
+async fn require_cues(path: &Path) -> Result<(), ProbeError> {
+    if has_cues(path).await? {
+        Ok(())
+    } else {
+        Err(ProbeError::failed(FailKind::NoIndex, "not Matroska with Cues"))
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use serde_json::Value;
+
     use super::*;
 
     const MEDIA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../test/fixtures/media");
@@ -931,7 +595,7 @@ mod tests {
     }
 
     fn pool() -> ProbePool {
-        ProbePool::in_process(2)
+        ProbePool::with_size(2)
     }
 
     async fn probe(name: &str) -> ProbeResult {
@@ -1146,8 +810,8 @@ mod tests {
 
     #[test]
     fn keyframes_go_forward_from_the_start() {
-        let raw = thalia_probe::Keyframes {
-            time_base: thalia_probe::Rational(1, 90_000),
+        let raw = native::Keyframes {
+            time_base: native::Rational(1, 90_000),
             start_time: Some(1_000_000),
             duration: Some(10_000_500),
             pts: vec![90_000, 0, 180_000, 180_000, 135_000, 270_000],
@@ -1218,48 +882,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_worker_that_dies_is_a_crash() {
-        let p = ProbePool::with_program("false", Vec::<String>::new(), 1);
-        assert_eq!(p.probe(&media("hlg.mkv")).await, Err(ProbeError::Crashed));
-        // And the next request gets a new worker (which dies again).
-        assert_eq!(p.probe(&media("hlg.mkv")).await, Err(ProbeError::Crashed));
-        let p = ProbePool::with_program("/nonexistent/thalia", ["probe-worker"], 1);
-        assert_eq!(p.probe(&media("hlg.mkv")).await, Err(ProbeError::Crashed));
+    async fn a_panic_is_a_crash_and_the_pool_carries_on() {
+        let p = pool();
+        let path = media("hlg.mkv");
+        let r = p
+            .run("probe", &path, TIMEOUT, || -> native::Result<()> { panic!("boom") })
+            .await;
+        assert_eq!(r, Err(ProbeError::Crashed));
+        assert!(p.probe(&path).await.is_ok());
     }
 
     #[tokio::test]
-    async fn a_worker_that_doesnt_answer_is_stopped() {
-        let p = ProbePool::with_program("sleep", ["30"], 1)
-            .with_timeouts(Duration::from_millis(200), Duration::from_millis(200));
-        assert_eq!(p.probe(&media("hlg.mkv")).await, Err(ProbeError::Timeout));
-        assert!(p.inner.idle.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn the_worker_protocol() {
-        let request = Request::Keyframes {
-            path: WirePath::new(&media("sample.mkv")),
-            stream_index: 0,
-        };
-        let line = serde_json::to_string(&request).unwrap();
-        assert!(line.starts_with(r#"{"op":"keyframes","path":""#), "{line}");
-        let back: Request = serde_json::from_str(&line).unwrap();
-        let answer = dispatch(back);
-        assert!(answer["ok"]["pts"].is_array(), "{answer}");
-        let answer = dispatch(Request::Probe {
-            path: WirePath::new(&media("missing.mkv")),
-        });
-        assert_eq!(answer["error"]["kind"], "open_failed");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn non_utf8_paths_survive_the_protocol() {
-        use std::os::unix::ffi::OsStrExt;
-        let path = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/caf\xe9.mkv"));
-        let wire = WirePath::new(path);
-        let line = serde_json::to_string(&wire).unwrap();
-        let back: WirePath = serde_json::from_str(&line).unwrap();
-        assert_eq!(back.to_path(), path);
+    async fn an_error_after_the_deadline_is_a_timeout() {
+        let p = pool().with_timeouts(Duration::from_millis(50), Duration::from_millis(50));
+        let path = media("hlg.mkv");
+        let r = p
+            .run("probe", &path, Duration::from_millis(50), || {
+                std::thread::sleep(Duration::from_millis(100));
+                native::probe(Path::new("/nonexistent"))
+            })
+            .await;
+        assert_eq!(r.map(|_| ()), Err(ProbeError::Timeout));
     }
 }

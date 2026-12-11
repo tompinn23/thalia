@@ -1,14 +1,10 @@
-//! What FFmpeg knows about a media file, using FFmpeg's own field names and values: a port of
-//! the probe NIF (c_src/thalia_probe.c). Nothing is interpreted here (no defaults, no
-//! classification); `thalia::probe` does that. Unknown or unset values that are C sentinels
+//! What FFmpeg knows about a media file, using FFmpeg's own field names and values. Nothing is
+//! interpreted here (no defaults, no classification); the parent module does that. Unknown or unset values that are C sentinels
 //! (`AV_NOPTS_VALUE`, NULL strings) become `None`; everything else is passed through as FFmpeg
 //! has it.
 //!
-//! The results serialize (serde) as the NIF's Erlang terms would map to JSON: maps with the
-//! same keys, atoms as strings, `{num, den}` tuples as `[num, den]` arrays, `nil` as `null`.
-//!
 //! Every value is copied out of FFmpeg's structures before the file is closed (FFmpeg frees its
-//! strings with the context). All the `unsafe` of the crate is in this file.
+//! strings with the context). All the `unsafe` of the probe is in this file.
 //!
 //! FFmpeg's log lines for a call (at `av_log_get_level()` and above, up to 64 KiB) are captured
 //! into the result's `log`, as the NIF did: a log callback writes them into a per-thread buffer
@@ -21,15 +17,12 @@ use std::path::Path;
 use std::ptr;
 use std::sync::Once;
 
-use serde::{Deserialize, Serialize};
-use thalia_ffmpeg_sys as sys;
-
-pub use sys::LIB_DIR;
+use super::sys;
 
 // --- results ------------------------------------------------------------------------------------
 
 /// An `AVRational` as `{num, den}`: `[num, den]` in JSON.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rational(pub i32, pub i32);
 
 impl From<sys::AVRational> for Rational {
@@ -42,7 +35,7 @@ impl From<sys::AVRational> for Rational {
 pub type Dict = BTreeMap<String, String>;
 
 /// `probe/1`'s `{:ok, %{format, streams, chapters, log}}`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Probe {
     pub format: Format,
     pub streams: Vec<Stream>,
@@ -50,7 +43,7 @@ pub struct Probe {
     pub log: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Format {
     pub name: Option<String>,
     pub long_name: Option<String>,
@@ -65,8 +58,7 @@ pub struct Format {
 
 /// One `AV_DISPOSITION_*` bit: its name (`"default"`), or the bit's value when FFmpeg has no
 /// name for it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Disposition {
     Name(String),
     Flag(i32),
@@ -78,12 +70,11 @@ impl Disposition {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Stream {
     pub index: i32,
     pub id: i32,
     /// `av_get_media_type_string`: video, audio, data, subtitle, attachment; or unknown.
-    #[serde(rename = "type")]
     pub kind: String,
     pub codec: Option<String>,
     pub codec_long_name: Option<String>,
@@ -100,7 +91,6 @@ pub struct Stream {
     pub metadata: Dict,
     pub side_data: SideData,
     /// The video or audio stream's own fields, in the same map.
-    #[serde(flatten)]
     pub fields: TypeFields,
 }
 
@@ -125,15 +115,14 @@ impl Stream {
 }
 
 /// The fields only video or only audio streams have.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum TypeFields {
     Video(VideoFields),
     Audio(AudioFields),
     Other {},
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct VideoFields {
     pub width: i32,
     pub height: i32,
@@ -156,7 +145,7 @@ pub struct VideoFields {
     pub bits_per_raw_sample: i32,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AudioFields {
     pub sample_rate: i32,
     pub channels: i32,
@@ -166,20 +155,17 @@ pub struct AudioFields {
 }
 
 /// The coded side data the NIF read; keys are absent when the stream has none of that kind.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SideData {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mastering_display: Option<MasteringDisplay>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_light_level: Option<ContentLightLevel>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dovi: Option<Dovi>,
 }
 
 /// A chromaticity `{x, y}`.
 pub type Chromaticity = (Rational, Rational);
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MasteringDisplay {
     pub has_primaries: bool,
     pub has_luminance: bool,
@@ -190,13 +176,13 @@ pub struct MasteringDisplay {
     pub max_luminance: Rational,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ContentLightLevel {
     pub max_cll: u32,
     pub max_fall: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Dovi {
     pub dv_version_major: u32,
     pub dv_version_minor: u32,
@@ -208,7 +194,7 @@ pub struct Dovi {
     pub dv_bl_signal_compatibility_id: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Chapter {
     pub id: i64,
     pub time_base: Rational,
@@ -218,7 +204,7 @@ pub struct Chapter {
 }
 
 /// `keyframes/2` and `index_keyframes/2`'s result.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Keyframes {
     pub time_base: Rational,
     /// The format's, in AV_TIME_BASE units.
@@ -231,16 +217,14 @@ pub struct Keyframes {
 }
 
 /// `first_packet/2`'s result.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FirstPacket {
-    #[serde(with = "hex_bytes")]
     pub data: Vec<u8>,
     pub log: String,
 }
 
 /// What went wrong, as `{reason, message, log}`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
     OpenFailed,
     NoStreamInfo,
@@ -268,7 +252,7 @@ impl ErrorKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     pub kind: ErrorKind,
     /// FFmpeg's message for the error code, or the NIF's own.
@@ -285,29 +269,6 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
-
-mod hex_bytes {
-    use serde::{Deserialize, Deserializer, Serializer, de::Error};
-
-    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
-        let mut out = String::with_capacity(bytes.len() * 2);
-        for b in bytes {
-            out.push_str(&format!("{b:02x}"));
-        }
-        s.serialize_str(&out)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-        let text = String::deserialize(d)?;
-        if text.len() % 2 != 0 {
-            return Err(D::Error::custom("odd hex length"));
-        }
-        (0..text.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(D::Error::custom))
-            .collect()
-    }
-}
 
 // --- the log ------------------------------------------------------------------------------------
 
@@ -507,11 +468,46 @@ fn c_path(path: &Path) -> Result<CString> {
 /// An open `AVFormatContext`, closed on drop.
 struct Input(*mut sys::AVFormatContext);
 
+thread_local! {
+    /// When FFmpeg should give up on this thread's call (see [`with_deadline`]).
+    static DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with FFmpeg's I/O interrupted once `deadline` passes: the call then fails with
+/// `AVERROR_EXIT` instead of reading on, so a stuck or slow file frees its thread.
+pub fn with_deadline<T>(deadline: std::time::Instant, f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DEADLINE.with(|d| d.set(None));
+        }
+    }
+    DEADLINE.with(|d| d.set(Some(deadline)));
+    let _reset = Reset;
+    f()
+}
+
+/// FFmpeg's interrupt callback: nonzero stops blocking I/O. Called on the thread doing the I/O.
+unsafe extern "C" fn interrupt(_opaque: *mut c_void) -> c_int {
+    DEADLINE.with(|d| d.get().is_some_and(|t| std::time::Instant::now() >= t)) as c_int
+}
+
 impl Input {
     fn open(path: &CString) -> std::result::Result<Input, c_int> {
-        let mut ctx: *mut sys::AVFormatContext = ptr::null_mut();
-        // SAFETY: ctx is a valid out pointer; on failure FFmpeg frees the context and sets it
-        // to NULL.
+        // SAFETY: a fresh context; FFmpeg takes ownership in avformat_open_input.
+        let mut ctx = unsafe { sys::avformat_alloc_context() };
+        if ctx.is_null() {
+            return Err(sys::averror(libc::ENOMEM));
+        }
+        // SAFETY: ctx is valid; the callback ignores its opaque pointer.
+        unsafe {
+            (*ctx).interrupt_callback = sys::AVIOInterruptCB {
+                callback: Some(interrupt),
+                opaque: ptr::null_mut(),
+            };
+        }
+        // SAFETY: ctx is a valid context pointer; on failure FFmpeg frees the context and sets
+        // it to NULL.
         let ret = unsafe {
             sys::avformat_open_input(&mut ctx, path.as_ptr(), ptr::null(), ptr::null_mut())
         };
@@ -868,6 +864,7 @@ fn chapters(input: &Input) -> Vec<Chapter> {
 // --- the functions ------------------------------------------------------------------------------
 
 /// libavcodec's version, packed as `major << 16 | minor << 8 | micro`.
+#[cfg(test)]
 pub fn avcodec_version() -> u32 {
     // SAFETY: a plain getter.
     unsafe { sys::avcodec_version() }
@@ -1154,11 +1151,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn fixture(name: &str) -> PathBuf {
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../test/fixtures/media"
-        ))
-        .join(name)
+        PathBuf::from(crate::testing::media::FIXTURES).join(name)
     }
 
     #[test]
@@ -1190,16 +1183,6 @@ mod tests {
         assert!(p.streams[3].has_disposition("forced"));
         assert_eq!(p.chapters.len(), 2);
         assert_eq!(p.chapters[1].metadata["title"], "Ending");
-
-        // Round-trips through JSON, as the worker protocol carries it.
-        let json = serde_json::to_value(&p).unwrap();
-        assert_eq!(
-            json["streams"][0]["time_base"],
-            serde_json::json!([1, 1000])
-        );
-        assert_eq!(json["streams"][0]["type"], "video");
-        assert!(json["streams"][1].get("width").is_none());
-        assert_eq!(serde_json::from_value::<Probe>(json).unwrap(), p);
     }
 
     #[test]
@@ -1221,6 +1204,14 @@ mod tests {
         assert_eq!(e.message, "No such file or directory");
         let e = keyframes(&fixture("sample.mkv"), 9).unwrap_err();
         assert_eq!(e.kind, ErrorKind::Badarg);
+    }
+
+    #[test]
+    fn a_passed_deadline_stops_the_read() {
+        let past = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        assert!(with_deadline(past, || probe(&fixture("sample.mkv"))).is_err());
+        // Cleared afterwards.
+        assert!(probe(&fixture("sample.mkv")).is_ok());
     }
 
     #[test]

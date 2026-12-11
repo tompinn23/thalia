@@ -1,5 +1,4 @@
-//! The `thalia` program: `serve` (the default), `migrate`, and `probe-worker` (what the server
-//! runs as its probe subprocesses).
+//! The `thalia` program: `serve` (the default) and `migrate`.
 
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
@@ -20,15 +19,12 @@ enum Command {
     Serve(Config),
     /// Migrate the database and exit.
     Migrate(Config),
-    /// Probe media files for the server: requests on stdin, answers on stdout. Not run by hand.
-    ProbeWorker,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        Some(Command::ProbeWorker) => thalia::probe::worker_main(),
         Some(Command::Migrate(config)) => {
             init_logging(None);
             let db = thalia::db::connect(&config.database_path, 1).await?;

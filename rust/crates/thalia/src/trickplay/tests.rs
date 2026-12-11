@@ -33,7 +33,7 @@ pub(crate) fn ffmpeg_ok(args: &[&str]) {
 /// Probes every media file row and stores what a scan stores: size, mtime, container, duration,
 /// streams and chapters.
 pub(crate) async fn probe_all(state: &AppState) {
-    let pool = crate::probe::ProbePool::in_process(1);
+    let pool = crate::probe::ProbePool::with_size(1);
     let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, path FROM media_files")
         .fetch_all(state.db())
         .await

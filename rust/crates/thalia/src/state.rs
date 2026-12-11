@@ -47,7 +47,7 @@ impl AppState {
     /// Builds the state; nothing is started yet (see [`AppState::start`]).
     pub fn new(config: Config, db: Pool) -> Self {
         let services = Services {
-            probe: crate::probe::ProbePool::new(&config),
+            probe: crate::probe::ProbePool::new(),
             scanner: crate::scanner::Scanner::new(),
             metadata_refresher: crate::metadata::Refresher::new(),
             trickplay: crate::trickplay::Queue::new(),
@@ -83,7 +83,6 @@ impl AppState {
         crate::apps::ensure_built_in_clients(self).await?;
         crate::server::settings::apply_saved(self).await?;
         crate::setup::start(self).await?;
-        crate::probe::start(self).await?;
         crate::scanner::start(self).await?;
         crate::metadata::start(self).await?;
         crate::trickplay::start(self).await?;

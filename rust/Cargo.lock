@@ -3483,6 +3483,7 @@ dependencies = [
  "axum",
  "axum-extra",
  "base64 0.23.1",
+ "bindgen",
  "bytes",
  "chrono",
  "clap",
@@ -3512,7 +3513,6 @@ dependencies = [
  "sha2 0.11.3",
  "sqlx",
  "tempfile",
- "thalia-probe",
  "thiserror",
  "tokio",
  "tokio-util",
@@ -3523,22 +3523,6 @@ dependencies = [
  "tracing-subscriber",
  "unicode-normalization",
  "uuid",
-]
-
-[[package]]
-name = "thalia-ffmpeg-sys"
-version = "0.1.0"
-dependencies = [
- "bindgen",
-]
-
-[[package]]
-name = "thalia-probe"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thalia-ffmpeg-sys",
 ]
 
 [[package]]

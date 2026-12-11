@@ -2,7 +2,8 @@
 name = "thalia"
 version = "0.1.0"
 edition = "2024"
-# Gives the binary and test binaries an rpath to the FFmpeg libraries copied beside them.
+# Finds (or fetches) the FFmpeg libraries, generates bindings, links them and copies them
+# beside the binaries.
 build = "build.rs"
 
 [dependencies]
@@ -35,7 +36,6 @@ rsa = "0.10.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
-thalia-probe = { path = "../thalia-probe" }
 sqlx ={ version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "chrono", "json", "macros", "migrate"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full"] }
@@ -47,6 +47,9 @@ tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt", "json"] }
 unicode-normalization = "0.1.26"
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
+
+[build-dependencies]
+bindgen = "0.73.2"
 
 [dev-dependencies]
 http-body-util = "0.1.5"

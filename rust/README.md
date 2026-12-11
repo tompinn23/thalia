@@ -39,8 +39,7 @@ FFMPEG_PATH=/opt/thalia/ffmpeg/ffmpeg target/release/thalia
 | `THALIA_LOCKED_SETTINGS` | none | Comma-separated settings admins can't change. |
 | `RUST_LOG` | `info` | Log filter. |
 
-Subcommands: `thalia serve` (the default), `thalia migrate`, and `thalia probe-worker`, which
-the server runs itself as its probe subprocesses.
+Subcommands: `thalia serve` (the default) and `thalia migrate`.
 
 On first start with no accounts, the server logs a one-time setup token. Use it at `/setup`
 or `POST /api/v1/setup`.
@@ -59,10 +58,13 @@ or `POST /api/v1/setup`.
 
 - `crates/thalia`: the server, organised by domain (accounts, libraries, scanner, transcode,
   ...) with the HTTP layer in `web/`. See `PORTING.md` for the conventions.
-- `crates/thalia-ffmpeg-sys`: FFmpeg bindings (bindgen) against the downloaded release.
-- `crates/thalia-probe`: the probe (formerly the C NIF `c_src/thalia_probe.c`), the only
-  unsafe code. The server runs it in `thalia probe-worker` subprocesses, so an FFmpeg crash
-  can't take the server down.
+- `crates/thalia/build.rs`: finds (or fetches) the FFmpeg libraries, generates bindings with
+  bindgen, links them and copies them beside the binaries.
+- `crates/thalia/src/probe/`: reading media files with FFmpeg. `sys.rs` holds the bindings and
+  `native.rs` the only unsafe code (formerly the C NIF `c_src/thalia_probe.c`). Probes run
+  in-process on tokio's blocking threads, at most one per core. A panic is caught and fails that
+  probe; a call past its deadline is interrupted inside FFmpeg. A segfault in FFmpeg's C code
+  takes the server down, as it did the Elixir server.
 
 ## Tests
 
