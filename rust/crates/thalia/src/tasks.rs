@@ -52,9 +52,7 @@ pub struct Overview {
 
 pub async fn overview(state: &AppState, scope: &Scope) -> anyhow::Result<Overview> {
     Ok(Overview {
-        scans: crate::libraries::list_active_scans(state, scope)
-            .await
-            .map_err(|e| anyhow::anyhow!("{}", e.title))?,
+        scans: crate::libraries::list_active_scans(state).await?,
         timers: crate::scanner::timer::timers(state)
             .await?
             .iter()

@@ -1,4 +1,4 @@
-//! Library health (Thalia.Health): things in a library that need an admin's attention, worked
+//! Library health: things in a library that need an admin's attention, worked
 //! out when asked (nothing is stored). Titles are a library's movies and shows; files are its
 //! media files.
 //!
@@ -14,7 +14,6 @@ use std::collections::{BTreeMap, HashMap};
 
 use futures::StreamExt;
 
-use crate::scope::Scope;
 use crate::state::AppState;
 
 /// A kind of problem. The API spells them with hyphens (`missing-files`).
@@ -39,7 +38,7 @@ impl Category {
         Category::TrickplayFailed,
     ];
 
-    /// The Elixir atom's name (`missing_files`).
+    /// The category's name in the API (`missing_files`).
     pub fn id(self) -> &'static str {
         match self {
             Category::Unmatched => "unmatched",
@@ -126,7 +125,7 @@ pub struct ProblemPage {
 }
 
 /// Every library, by name, with how many problems it has of each kind.
-pub async fn summaries(state: &AppState, _scope: &Scope) -> sqlx::Result<Vec<Summary>> {
+pub async fn summaries(state: &AppState) -> sqlx::Result<Vec<Summary>> {
     let libraries: Vec<(i64, String)> =
         sqlx::query_as("SELECT id, name FROM libraries ORDER BY name")
             .fetch_all(state.db())
@@ -146,10 +145,9 @@ pub async fn summaries(state: &AppState, _scope: &Scope) -> sqlx::Result<Vec<Sum
     Ok(out)
 }
 
-/// A page of one library's problems in one category (limit defaults to 100 in Elixir).
+/// A page of one library's problems in one category.
 pub async fn list_problems(
     state: &AppState,
-    _scope: &Scope,
     library_id: i64,
     category: Category,
     limit: usize,
@@ -376,7 +374,7 @@ async fn file_problems(
         .collect())
 }
 
-/// `Path.basename`: after the last `/` (the Elixir only splits on `/`).
+/// After the last `/`; only `/` separates, whatever platform wrote the path.
 fn basename(path: &str) -> String {
     path.trim_end_matches('/')
         .rsplit('/')
@@ -424,8 +422,8 @@ mod tests {
     use crate::testing::fixtures::{item_id, library_fixture};
     use crate::testing;
 
-    async fn titles(state: &AppState, scope: &Scope, library_id: i64, c: Category) -> Vec<String> {
-        list_problems(state, scope, library_id, c, 100, 0)
+    async fn titles(state: &AppState, library_id: i64, c: Category) -> Vec<String> {
+        list_problems(state, library_id, c, 100, 0)
             .await
             .unwrap()
             .items
@@ -451,8 +449,6 @@ mod tests {
             1_000,
         )
         .await;
-        let user = testing::user(state, "viewer", "user").await;
-        let scope = Scope::for_user(user);
         let alien = item_id(state, "movie", "Alien").await;
         let aliens = item_id(state, "movie", "Aliens").await;
         let heat = item_id(state, "movie", "Heat").await;
@@ -497,14 +493,14 @@ mod tests {
 
         let lib = library.id;
         assert_eq!(
-            titles(state, &scope, lib, Category::Unmatched).await,
+            titles(state, lib, Category::Unmatched).await,
             ["Heat"]
         );
         assert_eq!(
-            titles(state, &scope, lib, Category::NoArtwork).await,
+            titles(state, lib, Category::NoArtwork).await,
             ["Aliens", "Heat"]
         );
-        let dups = list_problems(state, &scope, lib, Category::Duplicates, 100, 0)
+        let dups = list_problems(state, lib, Category::Duplicates, 100, 0)
             .await
             .unwrap()
             .items;
@@ -514,7 +510,7 @@ mod tests {
             [dups[0].item_id, dups[1].item_id],
             [Some(alien), Some(aliens)]
         );
-        let probe = list_problems(state, &scope, lib, Category::ProbeFailed, 100, 0)
+        let probe = list_problems(state, lib, Category::ProbeFailed, 100, 0)
             .await
             .unwrap()
             .items;
@@ -523,11 +519,11 @@ mod tests {
         assert_eq!(probe[0].subtitle.as_deref(), Some("Heat (1995).mkv"));
         assert_eq!(probe[0].detail.as_deref(), Some("Invalid data found"));
         assert_eq!(
-            titles(state, &scope, lib, Category::TrickplayFailed).await,
+            titles(state, lib, Category::TrickplayFailed).await,
             ["Heat"]
         );
         assert_eq!(
-            titles(state, &scope, lib, Category::MissingFiles)
+            titles(state, lib, Category::MissingFiles)
                 .await
                 .len(),
             3
@@ -540,12 +536,12 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            titles(state, &scope, lib, Category::TrickplayFailed)
+            titles(state, lib, Category::TrickplayFailed)
                 .await
                 .is_empty()
         );
 
-        let sums = summaries(state, &scope).await.unwrap();
+        let sums = summaries(state).await.unwrap();
         assert_eq!(sums.len(), 1);
         assert_eq!(sums[0].library_id, lib);
         let counts: Vec<(Category, usize)> = sums[0].counts.clone().into_iter().collect();
@@ -561,7 +557,7 @@ mod tests {
             ]
         );
 
-        let page = list_problems(state, &scope, lib, Category::MissingFiles, 1, 1)
+        let page = list_problems(state, lib, Category::MissingFiles, 1, 1)
             .await
             .unwrap();
         assert_eq!(

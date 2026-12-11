@@ -1,37 +1,36 @@
-//! test/thalia/libraries_test.exs, and scans queued as Thalia.Scanner queued them.
+//! Library management and scan queueing.
 
 use super::*;
 use crate::testing;
 
-async fn setup() -> (testing::TestApp, Library, Scope) {
+async fn setup() -> (testing::TestApp, Library) {
     let t = testing::app().await;
     let dir = t.dir.path().join("TV");
     std::fs::create_dir_all(&dir).unwrap();
-    let admin = testing::user(&t.state, "admin", "admin").await;
-    let scope = Scope::for_user(admin);
     let library = create_library(
         &t.state,
-        &scope,
         NewLibrary {
-            name: Some("TV".into()),
-            library_type: Some("shows".into()),
+            name: "TV".into(),
+            library_type: LibraryType::Shows,
             roots: vec![dir.to_string_lossy().into_owned()],
-            ..Default::default()
+            naming: None,
+            scan_interval_minutes: None,
+            auto_trickplay: false,
         },
     )
     .await
     .unwrap();
-    (t, library, scope)
+    (t, library)
 }
 
 #[tokio::test]
 async fn naming_templates_are_checked_and_can_be_cleared() {
-    let (t, library, scope) = setup().await;
+    let (t, library) = setup().await;
     let naming = LibraryNaming {
         season_folder: Some("Season {season:00}".into()),
         ..Default::default()
     };
-    let named = update_naming(&t.state, &scope, library.id, Some(naming.clone()))
+    let named = update_naming(&t.state, library.id, naming.clone())
         .await
         .unwrap();
     assert_eq!(
@@ -42,52 +41,47 @@ async fn naming_templates_are_checked_and_can_be_cleared() {
         season_folder: Some("Season".into()),
         ..naming
     };
-    let err = update_naming(&t.state, &scope, library.id, Some(bad))
-        .await
-        .unwrap_err();
-    assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST);
-    assert_eq!(
-        err.details["naming"]["season_folder"],
-        json!(["missing season from template"])
-    );
-    let cleared = update_naming(&t.state, &scope, library.id, None)
+    let err = update_naming(&t.state, library.id, bad).await.unwrap_err();
+    assert!(matches!(&err, LibraryError::Invalid(e) if e.has("season_folder")));
+    let cleared = update_naming(&t.state, library.id, LibraryNaming::default())
         .await
         .unwrap();
-    assert_eq!(cleared.naming, None);
+    assert_eq!(cleared.naming, Some(LibraryNaming::default()));
 }
 
 #[tokio::test]
 async fn automation_is_replaced_as_a_whole() {
-    let (t, library, scope) = setup().await;
-    let lib = update_automation(&t.state, &scope, library.id, Some(60), Some(true))
+    let (t, library) = setup().await;
+    let settings = |minutes, auto_trickplay| LibrarySettings {
+        scan_interval_minutes: minutes,
+        auto_trickplay,
+    };
+    let lib = update_automation(&t.state, library.id, settings(Some(60), true))
         .await
         .unwrap();
     assert_eq!(
         (lib.scan_interval_minutes, lib.auto_trickplay),
         (Some(60), true)
     );
-    let lib = update_automation(&t.state, &scope, library.id, None, Some(false))
+    let lib = update_automation(&t.state, library.id, settings(None, false))
         .await
         .unwrap();
     assert_eq!(lib.scan_interval_minutes, None);
-    let err = update_automation(&t.state, &scope, library.id, Some(1), Some(false))
+    let err = update_automation(&t.state, library.id, settings(Some(1), false))
         .await
         .unwrap_err();
-    assert_eq!(
-        err.details["scan_interval_minutes"],
-        json!(["must be greater than or equal to 5"])
-    );
-    let err = update_automation(&t.state, &scope, -1, None, Some(false))
+    assert!(matches!(&err, LibraryError::Invalid(e) if e.has("scan_interval_minutes")));
+    let err = update_automation(&t.state, -1, settings(None, false))
         .await
         .unwrap_err();
-    assert_eq!(err.status, axum::http::StatusCode::NOT_FOUND);
+    assert!(matches!(err, LibraryError::NotFound));
 }
 
 #[tokio::test]
 async fn a_library_scans_once_at_a_time() {
-    let (t, library, scope) = setup().await;
+    let (t, library) = setup().await;
     let mut events = t.state.events.subscribe();
-    let scan = start_scan(&t.state, &scope, library.id).await.unwrap();
+    let scan = start_scan(&t.state, library.id).await.unwrap();
     assert_eq!(scan.status, "queued");
     let event = events.recv().await.unwrap();
     assert_eq!(
@@ -96,18 +90,18 @@ async fn a_library_scans_once_at_a_time() {
     );
     assert_eq!(event.payload["id"], scan.id);
 
-    let err = start_scan(&t.state, &scope, library.id).await.unwrap_err();
+    let err = ApiError::from(start_scan(&t.state, library.id).await.unwrap_err());
     assert_eq!(err.status, axum::http::StatusCode::CONFLICT);
     assert_eq!(err.details["scanId"], scan.id.to_string());
 
-    assert_eq!(list_active_scans(&t.state, &scope).await.unwrap().len(), 1);
+    assert_eq!(list_active_scans(&t.state).await.unwrap().len(), 1);
     sqlx::query("UPDATE scans SET status = 'completed' WHERE id = ?")
         .bind(scan.id)
         .execute(t.state.db())
         .await
         .unwrap();
-    let again = start_scan(&t.state, &scope, library.id).await.unwrap();
-    let listed = list_scans(&t.state, &scope, library.id).await.unwrap();
+    let again = start_scan(&t.state, library.id).await.unwrap();
+    let listed = list_scans(&t.state, library.id).await.unwrap();
     assert_eq!(
         listed.iter().map(|s| s.id).collect::<Vec<_>>(),
         [again.id, scan.id]
@@ -116,41 +110,90 @@ async fn a_library_scans_once_at_a_time() {
 
 #[tokio::test]
 async fn folders_may_not_overlap_and_a_library_keeps_one() {
-    let (t, library, scope) = setup().await;
+    let (t, library) = setup().await;
     let inside = t.dir.path().join("TV/Inside");
     std::fs::create_dir_all(&inside).unwrap();
-    let err = add_root(&t.state, &scope, library.id, &inside.to_string_lossy())
+    let err = add_root(&t.state, library.id, &inside.to_string_lossy())
         .await
         .unwrap_err();
-    assert_eq!(err.status, axum::http::StatusCode::CONFLICT);
-    let err = add_root(&t.state, &scope, library.id, "/no/such/folder")
+    assert!(matches!(err, LibraryError::Overlap(_)));
+    let err = add_root(&t.state, library.id, "/no/such/folder")
         .await
         .unwrap_err();
-    assert_eq!(err.details["path"], json!(["doesn't exist"]));
+    assert!(matches!(&err, LibraryError::Invalid(e) if e.has("path")));
 
     let more = t.dir.path().join("More");
     std::fs::create_dir_all(&more).unwrap();
-    let lib = add_root(&t.state, &scope, library.id, &more.to_string_lossy())
+    let lib = add_root(&t.state, library.id, &more.to_string_lossy())
         .await
         .unwrap();
     assert_eq!(lib.roots.len(), 2);
-    let lib = remove_root(&t.state, &scope, library.id, lib.roots[1].id)
+    let lib = remove_root(&t.state, library.id, lib.roots[1].id)
         .await
         .unwrap();
-    let err = remove_root(&t.state, &scope, library.id, lib.roots[0].id)
+    let err = remove_root(&t.state, library.id, lib.roots[0].id)
         .await
         .unwrap_err();
-    assert_eq!(err.title, ApiError::last_root().title);
+    assert!(matches!(err, LibraryError::LastRoot));
 
-    let lib = rename_library(&t.state, &scope, library.id, Some("Shows".into()))
+    let lib = rename_library(&t.state, library.id, "Shows")
         .await
         .unwrap();
     assert_eq!(lib.name, "Shows");
-    delete_library(&t.state, &scope, library.id).await.unwrap();
+    delete_library(&t.state, library.id).await.unwrap();
     assert!(
         media::load_library(t.state.db(), library.id)
             .await
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn the_api_checks_what_a_new_library_is_made_of() {
+    use axum::http::StatusCode;
+
+    let (t, library) = setup().await;
+    let admin = testing::user(&t.state, "boss", "admin").await;
+    let user = testing::user(&t.state, "viewer", "user").await;
+    let dir = t.dir.path().join("Movies");
+    std::fs::create_dir_all(&dir).unwrap();
+    let new = |body| t.post(&admin, "/api/v1/libraries", body);
+
+    // Wrong shapes and unknown types never reach the checks.
+    for body in [
+        json!({"name": "M", "type": "music", "roots": []}),
+        json!({"name": "M", "type": "movies"}),
+        json!({"name": 1, "type": "movies", "roots": []}),
+    ] {
+        assert_eq!(new(body).await.status, StatusCode::BAD_REQUEST);
+    }
+    let res = new(json!({
+        "name": " ", "type": "movies", "roots": ["/no/such/folder"], "scanIntervalMinutes": 1,
+        "naming": {"episode": "Episode"},
+    }))
+    .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    let details = &res.json()["details"];
+    for field in ["name", "roots", "scan_interval_minutes", "naming.episode"] {
+        assert!(details[field].is_array(), "{field}: {details}");
+    }
+
+    // A folder inside another library's is a conflict, not a validation error.
+    let inside = t.dir.path().join("TV");
+    let res = new(json!({"name": "M", "type": "movies", "roots": [inside]})).await;
+    assert_eq!(res.status, StatusCode::CONFLICT);
+
+    let res = new(json!({"name": "M", "type": "movies", "roots": [dir]})).await;
+    assert_eq!(res.status, StatusCode::CREATED);
+    assert_eq!(res.json()["type"], "movies");
+
+    let res = t
+        .post(&user, "/api/v1/libraries", json!({"name": "M", "type": "movies", "roots": []}))
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = t
+        .put(&admin, &format!("/api/v1/libraries/{}/settings", library.id), json!({"scanIntervalMinutes": "soon"}))
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
 }

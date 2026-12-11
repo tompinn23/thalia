@@ -30,7 +30,7 @@ fn browser() -> Value {
             "opus": {},
             "webvtt": {}
         },
-        "direct_play": [{"container": "mp4", "codecs": ["h264", "aac", "opus"]}],
+        "directPlay": [{"container": "mp4", "codecs": ["h264", "aac", "opus"]}],
         "streaming": {"protocol": "hls", "segments": ["fmp4"], "codecs": ["h264", "aac"]},
         "subtitles": {"convert": true, "burn": true}
     })
@@ -41,7 +41,9 @@ fn request(params: Value) -> PlaybackRequest {
     if params.get("device").is_none() {
         params["device"] = browser();
     }
-    PlaybackRequest::new(&params).unwrap()
+    let request: PlaybackRequest = serde_json::from_value(params).unwrap();
+    request.validate().unwrap();
+    request
 }
 
 pub(crate) fn file(id: i64, container: &str, path: &str, streams: Vec<MediaStream>) -> MediaFile {
@@ -157,10 +159,10 @@ fn picks_the_cheapest_version_or_the_one_asked_for() {
 
     let d = run(&both, json!({}), &no_encoders()).unwrap();
     assert_eq!((d.method, d.file_id), (Method::Direct, 2));
-    let d = run(&both, json!({"file_id": 1}), &no_encoders()).unwrap();
+    let d = run(&both, json!({"fileId": 1}), &no_encoders()).unwrap();
     assert_eq!((d.method, d.file_id), (Method::Remux, 1));
-    assert_eq!(run(&both, json!({"file_id": 3}), &no_encoders()), Err(NotFound));
-    assert_eq!(run(&[mp4], json!({"audio_stream": 0}), &no_encoders()), Err(NotFound));
+    assert_eq!(run(&both, json!({"fileId": 3}), &no_encoders()), Err(NotFound));
+    assert_eq!(run(&[mp4], json!({"audioStream": 0}), &no_encoders()), Err(NotFound));
 }
 
 #[test]
@@ -200,7 +202,7 @@ fn picks_tracks_from_the_users_languages_and_subtitle_mode() {
     // Japanese audio they don't understand: a full English track, text before pictures,
     // converted to WebVTT.
     prefs.audio_languages = vec!["eng".into()];
-    let d = picks(&prefs, json!({"audio_stream": 3}));
+    let d = picks(&prefs, json!({"audioStream": 3}));
     assert_eq!((d.method, d.audio.unwrap().stream_index), (Method::Direct, 3));
     assert_eq!(
         d.subtitle,
@@ -209,14 +211,14 @@ fn picks_tracks_from_the_users_languages_and_subtitle_mode() {
 
     let d = picks(&prefs, json!({}));
     assert_eq!((d.audio.unwrap().stream_index, d.subtitle.unwrap().stream_index), (1, 6));
-    assert_eq!(picks(&prefs, json!({"subtitle_stream": -1})).subtitle, None);
+    assert_eq!(picks(&prefs, json!({"subtitleStream": -1})).subtitle, None);
 }
 
 #[test]
 fn burns_picture_subtitles_in_which_transcodes_the_video() {
     let streams = vec![video(0, "h264"), audio(1, "aac"), subtitle(2, "hdmv_pgs_subtitle")];
     let mp4 = file(1, MP4, "/m/a.mp4", streams);
-    let d = run(&[mp4], json!({"subtitle_stream": 2}), &h264_aac()).unwrap();
+    let d = run(&[mp4], json!({"subtitleStream": 2}), &h264_aac()).unwrap();
     assert_eq!(d.method, Method::Transcode);
     let (v, a, s) = (d.video.unwrap(), d.audio.unwrap(), d.subtitle.unwrap());
     assert_eq!(((v.codec.as_str(), v.copy), (a.codec.as_str(), a.copy)), (("h264", false), ("aac", true)));
@@ -235,9 +237,9 @@ fn limits_name_what_is_over() {
             "h264": {"maxWidth": 1920, "maxFrameRate": 30, "dynamicRange": ["HDR10"]},
             "aac": {}
         },
-        "direct_play": [{"container": "mp4", "codecs": ["h264", "aac"]}]
+        "directPlay": [{"container": "mp4", "codecs": ["h264", "aac"]}]
     });
-    let d = run(&[mp4], json!({"device": device, "max_bitrate": 1_000_000}), &no_encoders()).unwrap();
+    let d = run(&[mp4], json!({"device": device, "maxBitrate": 1_000_000}), &no_encoders()).unwrap();
     assert_eq!(d.method, Method::Unplayable);
     assert_eq!(
         d.reasons,

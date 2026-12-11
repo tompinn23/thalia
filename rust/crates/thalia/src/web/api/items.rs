@@ -1,4 +1,4 @@
-//! ItemController and its views (ItemJSON, WatchStateJSON, MediaFileJSON), `library:read`:
+//! Items and their wire format, `library:read`:
 //!
 //! * `GET /libraries/{libraryId}/items` (`listLibraryItems`): a library's shows and movies,
 //!   filtered and sorted before paging
@@ -7,23 +7,24 @@
 //! * `GET /search/{query}` (`search`)
 //!
 //! [`item_json`] and [`page_json`] are the one place that knows the wire format for items; the
-//! other controllers (watch, lists, me, now playing) render items with them.
+//! other handlers (watch, lists, me, now playing) render items with them.
 //!
 
-use std::collections::HashMap;
-
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::routing::get;
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::error::{ApiError, ApiResult};
+use crate::error::{ApiResult, OrNotFound};
 use crate::media::{
     self, Item, ItemDetail, ItemPage, ListOptions, MediaFile, MediaStream, Person, Rating, Sort,
     WatchFilter, WatchState,
 };
 use crate::state::AppState;
+use crate::validation::FieldErrors;
 use crate::web::auth::Auth;
+use crate::web::extract::Query;
 use crate::web::params::{self, PageQuery};
 
 pub fn routes() -> Router<AppState> {
@@ -40,14 +41,12 @@ async fn index(
     State(state): State<AppState>,
     auth: Auth,
     Path(library_id): Path<String>,
-    Query(query): Query<HashMap<String, String>>,
+    Query(query): Query<ListQuery>,
 ) -> ApiResult<Json<Value>> {
     auth.require("library:read")?;
-    let opts = list_params(&query)?;
+    let opts = query.options()?;
     let id = params::id(&library_id)?;
-    let library = media::get_library(&state, &auth, id)
-        .await?
-        .ok_or_else(ApiError::not_found)?;
+    let library = media::load_library(state.db(), id).await?.or_not_found()?;
     let page = media::list_library_items(&state, &auth, library.id, &opts).await?;
     Ok(Json(page_json(&page)))
 }
@@ -61,7 +60,7 @@ async fn show(
     let id = params::id(&item_id)?;
     let detail = media::get_item_detail(&state, &auth, id)
         .await?
-        .ok_or_else(ApiError::not_found)?;
+        .or_not_found()?;
     Ok(Json(detail_json(&detail)))
 }
 
@@ -117,81 +116,48 @@ async fn search(
     )))
 }
 
-/// The query string, checked as the Elixir's schemaless changeset does: every field's errors
-/// at once. An empty value is no value, as Ecto's cast has it.
-fn list_params(query: &HashMap<String, String>) -> ApiResult<ListOptions> {
-    let mut errors: Vec<(String, Vec<String>)> = vec![];
-    let get = |k: &str| query.get(k).map(String::as_str).filter(|v| !v.is_empty());
-    let int = |k: &str, min: i64, max: Option<i64>, errors: &mut Vec<(String, Vec<String>)>| {
-        let v = get(k)?;
-        match v.parse::<i64>() {
-            Err(_) => {
-                errors.push((k.into(), vec!["is invalid".into()]));
-                None
-            }
-            Ok(n) if n < min => {
-                errors.push((
-                    k.into(),
-                    vec![format!("must be greater than or equal to {min}")],
-                ));
-                None
-            }
-            Ok(n) if max.is_some_and(|m| n > m) => {
-                errors.push((
-                    k.into(),
-                    vec![format!(
-                        "must be less than or equal to {}",
-                        max.unwrap_or_default()
-                    )],
-                ));
-                None
-            }
-            Ok(n) => Some(n),
+/// The query of `listLibraryItems`.
+#[derive(Default, Deserialize)]
+struct ListQuery {
+    limit: Option<String>,
+    offset: Option<String>,
+    #[serde(default)]
+    sort: Sort,
+    #[serde(default)]
+    watch: WatchFilter,
+    genre: Option<String>,
+    year: Option<i64>,
+}
+
+impl ListQuery {
+    fn options(self) -> Result<ListOptions, FieldErrors> {
+        let page = PageQuery {
+            limit: self.limit,
+            offset: self.offset,
         }
-    };
-    let limit = int("limit", 1, Some(500), &mut errors);
-    let offset = int("offset", 0, None, &mut errors);
-    let year = int("year", 1, Some(9999), &mut errors);
-    let sort = match get("sort").unwrap_or("title") {
-        "title" => Some(Sort::Title),
-        "title-desc" => Some(Sort::TitleDesc),
-        "recent" => Some(Sort::Recent),
-        "year-desc" => Some(Sort::YearDesc),
-        _ => {
-            errors.push(("sort".into(), vec!["is invalid".into()]));
-            None
-        }
-    };
-    let watch = match get("watch").unwrap_or("all") {
-        "all" => Some(WatchFilter::All),
-        "watched" => Some(WatchFilter::Watched),
-        "unwatched" => Some(WatchFilter::Unwatched),
-        _ => {
-            errors.push(("watch".into(), vec!["is invalid".into()]));
-            None
-        }
-    };
-    let genre = get("genre").map(str::to_string);
-    if let Some(g) = &genre
-        && g.chars().count() > 200
-    {
-        errors.push((
-            "genre".into(),
-            vec!["should be at most 200 character(s)".into()],
-        ));
+        .page();
+        let mut errors = page.as_ref().err().cloned().unwrap_or_default();
+        errors.check(
+            self.year.is_none_or(|y| (1..=9999).contains(&y)),
+            "year",
+            "must be between 1 and 9999",
+        );
+        errors.check(
+            self.genre.as_ref().is_none_or(|g| g.chars().count() <= 200),
+            "genre",
+            "is too long (at most 200 characters)",
+        );
+        errors.into_result()?;
+        let page = page?;
+        Ok(ListOptions {
+            limit: page.limit,
+            offset: page.offset,
+            sort: self.sort,
+            watch: self.watch,
+            genre: self.genre.filter(|g| !g.is_empty()),
+            year: self.year,
+        })
     }
-    if !errors.is_empty() {
-        // Ecto lists a changeset's errors newest first; the API's details are a map either way.
-        return Err(ApiError::invalid(errors));
-    }
-    Ok(ListOptions {
-        limit: limit.unwrap_or(100),
-        offset: offset.unwrap_or(0),
-        sort: sort.unwrap_or(Sort::Title),
-        watch: watch.unwrap_or(WatchFilter::All),
-        genre,
-        year,
-    })
 }
 
 // -- views --
@@ -261,7 +227,7 @@ fn rating_json(r: &Rating) -> Value {
     })
 }
 
-/// `Phoenix.Naming.camelize(s, :lower)`.
+/// `snake_case` to `camelCase`.
 fn lower_camel(s: &str) -> String {
     let mut out = String::new();
     for (i, part) in s.split('_').filter(|p| !p.is_empty()).enumerate() {

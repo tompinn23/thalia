@@ -1,19 +1,17 @@
-//! LibraryController and LibraryJSON: libraries, for browsing (`library:read`):
+//! Libraries, for browsing (`library:read`):
 //!
 //! * `GET /libraries` (`listLibraries`): all of them, by name
 //! * `GET /libraries/{libraryId}` (`getLibrary`)
 //! * `GET /libraries/{libraryId}/filters` (`libraryFilters`): the genres and years to filter by
 //! * `GET /libraries/{libraryId}/recent` (`listRecentlyAdded`): shows and movies, newest first
-//!
 
 use axum::extract::{Path, Query, State};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
-use crate::error::{ApiError, ApiResult};
+use crate::error::{ApiResult, OrNotFound};
 use crate::media::{self, Library, LibraryNaming, ListOptions, Sort};
-use crate::scope::Scope;
 use crate::state::AppState;
 use crate::web::api::items::page_json;
 use crate::web::auth::Auth;
@@ -29,7 +27,7 @@ pub fn routes() -> Router<AppState> {
 
 async fn index(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Value>> {
     auth.require("library:read")?;
-    let libraries = media::list_libraries(&state, &auth).await?;
+    let libraries = media::list_libraries(&state).await?;
     Ok(Json(libraries.iter().map(library_json).collect()))
 }
 
@@ -39,7 +37,7 @@ async fn show(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     auth.require("library:read")?;
-    Ok(Json(library_json(&library(&state, &auth, &id).await?)))
+    Ok(Json(library_json(&library(&state, &id).await?)))
 }
 
 async fn filters(
@@ -48,8 +46,8 @@ async fn filters(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     auth.require("library:read")?;
-    let library = library(&state, &auth, &id).await?;
-    let f = media::library_filters(&state, &auth, library.id).await?;
+    let library = library(&state, &id).await?;
+    let f = media::library_filters(&state, library.id).await?;
     Ok(Json(json!({ "genres": f.genres, "years": f.years })))
 }
 
@@ -61,7 +59,7 @@ async fn recent(
 ) -> ApiResult<Json<Value>> {
     auth.require("library:read")?;
     let page = page.page()?;
-    let library = library(&state, &auth, &id).await?;
+    let library = library(&state, &id).await?;
     let opts = ListOptions {
         sort: Sort::Recent,
         limit: page.limit,
@@ -72,11 +70,9 @@ async fn recent(
     Ok(Json(page_json(&page)))
 }
 
-async fn library(state: &AppState, scope: &Scope, param: &str) -> ApiResult<Library> {
+async fn library(state: &AppState, param: &str) -> ApiResult<Library> {
     let id = params::id(param)?;
-    media::get_library(state, scope, id)
-        .await?
-        .ok_or_else(ApiError::not_found)
+    media::load_library(state.db(), id).await?.or_not_found()
 }
 
 /// The API's `Library`.

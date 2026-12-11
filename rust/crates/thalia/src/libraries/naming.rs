@@ -1,16 +1,16 @@
-//! Checking naming templates (Thalia.Media.LibraryNaming's changeset over
-//! Thalia.Scanner.NamingTemplate): each must compile and capture what its folder or file names.
+//! Checking naming templates: each must compile and capture what its folder or file names.
 
 use crate::media::LibraryNaming;
 use crate::scanner::naming_template::{Field, compile};
+use crate::validation::FieldErrors;
 
-/// Blank templates are None (Ecto casts "" and whitespace to nil).
+/// A blank template is no template.
 fn blank_to_none(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.trim().is_empty())
 }
 
-/// Validates the templates; the cleaned naming, or the errors by field (Elixir field names).
-pub fn validate(naming: LibraryNaming) -> Result<LibraryNaming, Vec<(String, Vec<String>)>> {
+/// The naming with blank templates dropped, or the errors by field (snake_case names).
+pub fn clean(naming: LibraryNaming) -> Result<LibraryNaming, FieldErrors> {
     let naming = LibraryNaming {
         show_folder: blank_to_none(naming.show_folder),
         season_folder: blank_to_none(naming.season_folder),
@@ -25,23 +25,19 @@ pub fn validate(naming: LibraryNaming) -> Result<LibraryNaming, Vec<(String, Vec
         ("movie_folder", &naming.movie_folder, Field::Title),
         ("movie_file", &naming.movie_file, Field::Title),
     ];
-    let mut errors = vec![];
+    let mut errors = FieldErrors::new();
     for (field, value, required) in checks {
         let Some(value) = value else { continue };
         match compile(value) {
-            Err(reason) => errors.push((field.to_string(), vec![reason])),
-            Ok(template) if !template.captures(required) => errors.push((
-                field.to_string(),
-                vec![format!("missing {} from template", required.group_name())],
-            )),
+            Err(reason) => errors.add(field, reason),
+            Ok(template) if !template.captures(required) => {
+                errors.add(field, format!("missing {} from template", required.group_name()))
+            }
             Ok(_) => {}
         }
     }
-    if errors.is_empty() {
-        Ok(naming)
-    } else {
-        Err(errors)
-    }
+    errors.into_result()?;
+    Ok(naming)
 }
 
 #[cfg(test)]
@@ -55,17 +51,13 @@ mod tests {
     }
 
     fn error_fields(n: LibraryNaming) -> Vec<String> {
-        validate(n)
-            .unwrap_err()
-            .into_iter()
-            .map(|(f, _)| f)
-            .collect()
+        clean(n).unwrap_err().iter().map(|(f, _)| f.to_string()).collect()
     }
 
     #[test]
     fn accepts_templates_with_their_required_tokens() {
         assert!(
-            validate(LibraryNaming {
+            clean(LibraryNaming {
                 show_folder: Some("{Series TitleYear} {imdb-{ImdbId}}".into()),
                 season_folder: Some("Season {season:00}".into()),
                 episode: Some(

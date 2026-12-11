@@ -1,4 +1,4 @@
-//! test/thalia/media_test.exs
+//! Browsing, watch state and search.
 
 use crate::testing::fixtures::{item_id, library_fixture};
 use super::*;

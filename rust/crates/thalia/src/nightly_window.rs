@@ -1,4 +1,4 @@
-//! The hours background maintenance runs in (Thalia.NightlyWindow): intro and credits detection
+//! The hours background maintenance runs in: intro and credits detection
 //! and automatic trickplay. `Settings::nightly_window` is two times of the server's local time,
 //! which may span midnight.
 //!

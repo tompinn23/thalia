@@ -20,13 +20,14 @@ pub mod sonarr;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::Deserialize;
 use sqlx::types::Json;
 
-use crate::accounts::changeset::Errors;
 use crate::db::Ts;
 use crate::db::models::MetadataProvider;
-use crate::scope::Scope;
+use crate::error::ApiError;
 use crate::state::AppState;
+use crate::validation::FieldErrors;
 
 pub use info::Person;
 pub use provider::Kind;
@@ -35,161 +36,135 @@ pub use refresher::Refresher;
 static URL_FORMAT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^https?://[^\s/]+(/\S*)?$").unwrap());
 
-/// The fields of a provider form. `None` leaves a field unset (a create) or unchanged (an
-/// update); an empty or blank string clears it, as Ecto's `cast` does.
-#[derive(Clone, Debug, Default)]
-pub struct ProviderAttrs {
-    pub kind: Option<String>,
+/// The kinds of provider that can be added; the local one is always there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NewKind {
+    Sonarr,
+    Radarr,
+    Fanart,
+}
+
+/// A provider to add at the end of the chain.
+#[derive(Clone, Debug, Deserialize)]
+pub struct NewProvider {
+    pub kind: NewKind,
+    pub name: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+/// Changes to a provider; `None` leaves a field as it is, a blank string clears it. The kind
+/// stays what it was.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ProviderUpdate {
     pub name: Option<String>,
     pub url: Option<String>,
     pub api_key: Option<String>,
     pub enabled: Option<bool>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
+    #[error("not found")]
     NotFound,
     /// The local provider can't be removed.
+    #[error("the local provider can't be removed")]
     LocalProvider,
-    Invalid(Errors),
-    Db(sqlx::Error),
+    #[error("invalid: {0}")]
+    Invalid(FieldErrors),
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
 }
 
-impl From<sqlx::Error> for ProviderError {
-    fn from(e: sqlx::Error) -> Self {
-        ProviderError::Db(e)
+impl From<FieldErrors> for ProviderError {
+    fn from(e: FieldErrors) -> Self {
+        ProviderError::Invalid(e)
     }
 }
 
-#[derive(Debug)]
+impl From<ProviderError> for ApiError {
+    fn from(e: ProviderError) -> Self {
+        match e {
+            ProviderError::NotFound => ApiError::not_found(),
+            ProviderError::LocalProvider => ApiError::forbidden(),
+            ProviderError::Invalid(fields) => fields.into(),
+            ProviderError::Db(e) => e.into(),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
 pub enum RefreshError {
+    #[error("not found")]
     NotFound,
+    #[error("already refreshing")]
     AlreadyRefreshing,
-    Db(sqlx::Error),
-}
-
-impl From<sqlx::Error> for RefreshError {
-    fn from(e: sqlx::Error) -> Self {
-        RefreshError::Db(e)
-    }
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
 }
 
 /// Every provider, in chain order.
-pub async fn list_providers(
-    state: &AppState,
-    _scope: &Scope,
-) -> sqlx::Result<Vec<MetadataProvider>> {
+pub async fn list_providers(state: &AppState) -> sqlx::Result<Vec<MetadataProvider>> {
     sqlx::query_as("SELECT * FROM metadata_providers ORDER BY position, id")
         .fetch_all(state.db())
         .await
 }
 
-/// Ecto's `cast` of a string: blank means nothing.
-fn cast(value: &Option<String>) -> Option<Option<String>> {
-    value.as_ref().map(|v| {
-        if v.trim().is_empty() {
-            None
-        } else {
-            Some(v.clone())
-        }
-    })
+/// A pasted value often brings a space or newline along, which would end up in the request;
+/// blank is nothing.
+fn clean(value: Option<&str>) -> Option<String> {
+    value.map(str::trim).filter(|v| !v.is_empty()).map(String::from)
 }
 
-fn blank(value: &Option<String>) -> bool {
-    value.as_deref().is_none_or(|v| v.trim().is_empty())
-}
-
-/// `ProviderConfig`'s shared validations on the values the row would have.
-fn validate(
-    errors: &mut Errors,
-    kind: &Option<String>,
-    name: &Option<String>,
-    url: &mut Option<String>,
-    api_key: &mut Option<String>,
-    url_changed: bool,
-    key_changed: bool,
-) {
-    if blank(kind) {
-        errors.add("kind", "can't be blank");
-    }
-    if blank(name) {
-        errors.add("name", "can't be blank");
-    }
-
-    // Pasted values often bring a space or newline along, which would end up in the request.
-    let trim = |v: &mut Option<String>| {
-        if let Some(t) = v {
-            *v = Some(t.trim().to_string());
-        }
-    };
-    match kind.as_deref() {
-        Some("local") | None => {}
-        Some("fanart") => {
-            *url = None;
-            if key_changed {
-                trim(api_key);
-            }
-            if blank(api_key) {
-                errors.add("api_key", "can't be blank");
-            }
-        }
-        Some(_) => {
-            if url_changed {
-                trim(url);
-            }
-            if key_changed {
-                trim(api_key);
-            }
-            if blank(url) {
-                errors.add("url", "can't be blank");
-            }
-            if blank(api_key) {
-                errors.add("api_key", "can't be blank");
-            }
-            if let Some(u) = url
-                && !u.is_empty()
-                && !URL_FORMAT.is_match(u)
-            {
-                errors.add(
+/// The name, URL and key a provider of `kind` would have, or what's wrong with them. Fanart
+/// takes no URL; the local provider needs neither it nor a key.
+fn checked(
+    kind: &str,
+    name: Option<String>,
+    url: Option<String>,
+    api_key: Option<String>,
+) -> Result<(String, Option<String>, Option<String>), FieldErrors> {
+    let mut errors = FieldErrors::new();
+    errors.check(name.is_some(), "name", "can't be blank");
+    let url = if kind == "fanart" { None } else { url };
+    if kind != "local" {
+        errors.check(api_key.is_some(), "api_key", "can't be blank");
+        if kind != "fanart" {
+            match &url {
+                None => errors.add("url", "can't be blank"),
+                Some(u) if !URL_FORMAT.is_match(u) => errors.add(
                     "url",
                     "must be an http:// or https:// address, without spaces",
-                );
+                ),
+                Some(_) => {}
             }
         }
     }
+    errors.into_result()?;
+    Ok((name.unwrap_or_default(), url, api_key))
 }
 
 /// Adds a Sonarr, Radarr or fanart.tv at the end of the chain.
 pub async fn create_provider(
     state: &AppState,
-    _scope: &Scope,
-    attrs: ProviderAttrs,
+    new: NewProvider,
 ) -> Result<MetadataProvider, ProviderError> {
-    let mut errors = Errors::default();
-    let mut kind = cast(&attrs.kind).flatten();
-    match kind.as_deref() {
-        None | Some("sonarr" | "radarr" | "fanart") => {}
-        Some("local") => errors.add("kind", "must be Sonarr, Radarr or fanart.tv"),
-        Some(_) => {
-            errors.add("kind", "is invalid");
-            kind = None;
-        }
-    }
-    let name = cast(&attrs.name).flatten();
-    let mut url = cast(&attrs.url).flatten();
-    let mut api_key = cast(&attrs.api_key).flatten();
-    validate(
-        &mut errors,
-        &kind,
-        &name,
-        &mut url,
-        &mut api_key,
-        true,
-        true,
-    );
-    if !errors.is_empty() {
-        return Err(ProviderError::Invalid(errors));
-    }
+    let kind = match new.kind {
+        NewKind::Sonarr => Kind::Sonarr,
+        NewKind::Radarr => Kind::Radarr,
+        NewKind::Fanart => Kind::Fanart,
+    };
+    let (name, url, api_key) = checked(
+        kind.as_str(),
+        clean(Some(&new.name)),
+        clean(new.url.as_deref()),
+        clean(new.api_key.as_deref()),
+    )?;
 
     let position: Option<i64> = sqlx::query_scalar("SELECT MAX(position) FROM metadata_providers")
         .fetch_one(state.db())
@@ -199,12 +174,12 @@ pub async fn create_provider(
         "INSERT INTO metadata_providers (kind, name, url, api_key, position, enabled, \
          inserted_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
     )
-    .bind(kind)
+    .bind(kind.as_str())
     .bind(name)
     .bind(url)
     .bind(api_key)
     .bind(position.unwrap_or(-1) + 1)
-    .bind(attrs.enabled.unwrap_or(true))
+    .bind(new.enabled.unwrap_or(true))
     .bind(now)
     .bind(now)
     .fetch_one(state.db())
@@ -220,37 +195,24 @@ async fn fetch_provider(state: &AppState, id: i64) -> Result<MetadataProvider, P
         .ok_or(ProviderError::NotFound)
 }
 
-/// Changes a provider's name, URL, key or whether it's used. The kind stays what it was.
+/// Changes a provider's name, URL, key or whether it's used.
 pub async fn update_provider(
     state: &AppState,
-    _scope: &Scope,
     id: i64,
-    attrs: ProviderAttrs,
+    update: ProviderUpdate,
 ) -> Result<MetadataProvider, ProviderError> {
     let current = fetch_provider(state, id).await?;
-
-    let name_change = cast(&attrs.name);
-    let url_change = cast(&attrs.url).filter(|v| *v != current.url);
-    let key_change = cast(&attrs.api_key).filter(|v| *v != current.api_key);
-    let mut name = name_change.clone().unwrap_or(Some(current.name.clone()));
-    let mut url = url_change.clone().unwrap_or(current.url.clone());
-    let mut api_key = key_change.clone().unwrap_or(current.api_key.clone());
-
-    let mut errors = Errors::default();
-    validate(
-        &mut errors,
-        &Some(current.kind.clone()),
-        &name,
-        &mut url,
-        &mut api_key,
-        url_change.is_some(),
-        key_change.is_some(),
-    );
-    if !errors.is_empty() {
-        return Err(ProviderError::Invalid(errors));
-    }
-    let name = name.take().unwrap_or_default();
-    let enabled = attrs.enabled.unwrap_or(current.enabled);
+    let pick = |new: &Option<String>, old: &Option<String>| match new {
+        Some(v) => clean(Some(v)),
+        None => old.clone(),
+    };
+    let (name, url, api_key) = checked(
+        &current.kind,
+        pick(&update.name, &Some(current.name.clone())),
+        pick(&update.url, &current.url),
+        pick(&update.api_key, &current.api_key),
+    )?;
+    let enabled = update.enabled.unwrap_or(current.enabled);
 
     if name == current.name
         && url == current.url
@@ -276,11 +238,7 @@ pub async fn update_provider(
 }
 
 /// Removes a Sonarr, Radarr or fanart.tv. The local provider stays: switch it off instead.
-pub async fn delete_provider(
-    state: &AppState,
-    _scope: &Scope,
-    id: i64,
-) -> Result<MetadataProvider, ProviderError> {
+pub async fn delete_provider(state: &AppState, id: i64) -> Result<MetadataProvider, ProviderError> {
     let config = fetch_provider(state, id).await?;
     if config.kind == "local" {
         return Err(ProviderError::LocalProvider);
@@ -294,11 +252,7 @@ pub async fn delete_provider(
 
 /// Puts the providers in this order. `ids` must be every provider's id, once; otherwise
 /// `Err(NotFound)`.
-pub async fn reorder_providers(
-    state: &AppState,
-    _scope: &Scope,
-    ids: &[i64],
-) -> Result<(), ProviderError> {
+pub async fn reorder_providers(state: &AppState, ids: &[i64]) -> Result<(), ProviderError> {
     let mut existing: Vec<i64> = sqlx::query_scalar("SELECT id FROM metadata_providers")
         .fetch_all(state.db())
         .await?;
@@ -333,11 +287,7 @@ pub async fn test_provider(config: &MetadataProvider) -> Result<(), String> {
 
 /// Starts refreshing every show and movie of the library in the background, however fresh (see
 /// [`Refresher`] for how to follow it).
-pub async fn refresh_library(
-    state: &AppState,
-    _scope: &Scope,
-    library_id: i64,
-) -> Result<(), RefreshError> {
+pub async fn refresh_library(state: &AppState, library_id: i64) -> Result<(), RefreshError> {
     let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM libraries WHERE id = ?")
         .bind(library_id)
         .fetch_optional(state.db())
@@ -353,7 +303,7 @@ pub async fn refresh_library(
 }
 
 /// The libraries whose metadata is being refreshed.
-pub fn refreshing_libraries(state: &AppState, _scope: &Scope) -> Vec<i64> {
+pub fn refreshing_libraries(state: &AppState) -> Vec<i64> {
     state.services.metadata_refresher.running()
 }
 

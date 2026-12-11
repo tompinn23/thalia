@@ -226,9 +226,8 @@ async fn a_scanned_file_gets_thumbnails_served_by_the_api() {
     assert_eq!(res.status, StatusCode::OK);
 
     // Already made: queueing it again queues nothing.
-    let scope = crate::scope::Scope::for_user(admin);
     assert_eq!(
-        crate::libraries::queue_trickplay(&t.state, &scope, library.id)
+        crate::libraries::queue_trickplay(&t.state, library.id)
             .await
             .unwrap(),
         0

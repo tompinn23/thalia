@@ -1,22 +1,21 @@
-//! SettingController and SettingJSON: server settings, for admins ([`crate::server::settings`]):
+//! Server settings, for admins ([`crate::server::settings`]):
 //!
 //! * `GET /settings` (`listSettings`): every setting, in every group
 //! * `PUT /settings/{key}` (`setSetting`): `{"value": "..."}`, or null for the default. 404 for
 //!   a setting thalia doesn't have, 409 for one locked by the config, 400 for a value out of
 //!   range
-//!
 
-use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::routing::{get, put};
-use axum::{Json, Router};
+use axum::Router;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::error::{ApiError, ApiResult};
-use crate::server::{self, Setting};
+use crate::error::ApiResult;
+use crate::server::{self, Setting, settings};
 use crate::state::AppState;
-use crate::web::api::library_manage::body_params;
 use crate::web::auth::Auth;
+use crate::web::extract::Json;
 
 const GROUPS: [&str; 4] = ["server", "playback", "thumbnails", "security"];
 
@@ -28,28 +27,25 @@ pub fn routes() -> Router<AppState> {
 
 async fn index(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
-    let settings = server::list_settings(&state, &auth, &GROUPS).await?;
+    let settings = settings::list(&state, &GROUPS).await?;
     Ok(Json(settings.iter().map(setting_json).collect()))
+}
+
+/// `value` has to be there: a string, or null for the default.
+#[derive(Deserialize)]
+struct NewValue {
+    #[serde(deserialize_with = "Option::deserialize")]
+    value: Option<String>,
 }
 
 async fn update(
     State(state): State<AppState>,
     auth: Auth,
     Path(key): Path<String>,
-    body: Bytes,
+    Json(body): Json<NewValue>,
 ) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
-    let p = body_params(&body)?;
-    let value = match p.get("value") {
-        Some(Value::String(s)) => Some(s.as_str()),
-        Some(Value::Null) => None,
-        _ => {
-            return Err(ApiError::bad_request(
-                "value is required: a string, or null for the default",
-            ));
-        }
-    };
-    let setting = server::save_setting(&state, &auth, &key, value).await?;
+    let setting = server::save_setting(&state, &auth, &key, body.value.as_deref()).await?;
     Ok(Json(setting_json(&setting)))
 }
 

@@ -1,7 +1,5 @@
-//! What a device can play (Thalia.Media.Device, Device.DirectPlayOption, Device.Streaming,
-//! Device.Subtitles) and a request to play an item on it (Thalia.Media.PlaybackRequest): the
-//! API's `Device` and `PlaybackRequest`, cast and validated from params (snake_case keys) as the
-//! Ecto embedded schemas did, with the same per-field messages.
+//! What a device can play and a request to play an item on it: the API's `Device` and
+//! `PlaybackRequest`.
 //!
 //! The device is strict: a codec or container it doesn't list is unsupported, never assumed to
 //! work (a forgotten codec costs a transcode, not a black screen).
@@ -15,57 +13,112 @@
 //!
 //! Every codec `direct_play` and `streaming` name must be in `codecs`.
 
-use serde_json::{Map, Value, json};
+use std::fmt;
 
-use crate::error::{ApiError, ApiResult};
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+use crate::validation::FieldErrors;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Container {
+    Mkv,
+    Mp4,
+    Webm,
+    Mov,
+    Ts,
+    Avi,
+}
+
+impl Container {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Container::Mkv => "mkv",
+            Container::Mp4 => "mp4",
+            Container::Webm => "webm",
+            Container::Mov => "mov",
+            Container::Ts => "ts",
+            Container::Avi => "avi",
+        }
+    }
+}
 
 /// A container the device opens as a plain file, with the codecs it plays inside it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct DirectPlayOption {
-    /// mkv, mp4, webm, mov, ts, avi.
-    pub container: String,
+    pub container: Container,
     pub codecs: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    Hls,
 }
 
 /// What the device takes when the server remuxes or transcodes. `codecs` are in order of
 /// preference: a transcode encodes to the first one the server can. HEVC needs fmp4 segments.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Streaming {
-    /// hls.
-    pub protocol: String,
+    pub protocol: Protocol,
     /// fmp4, ts.
     pub segments: Vec<String>,
     pub codecs: Vec<String>,
 }
 
-/// What the server may do with subtitles the device can't render itself: `convert` text
-/// subtitles to a format in `codecs`, `burn` image subtitles into the video (forces a transcode),
-/// and with `burn`, also burn text subtitles at `burn_text` complexity or above.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SubtitlePolicy {
-    pub convert: bool,
-    pub burn: bool,
-    /// none, typeset, styled, all.
-    pub burn_text: String,
+/// How much of the text subtitles' styling the device would lose, above which the server burns
+/// them in (with `burn`). Ordered from least to most burning.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BurnText {
+    #[default]
+    None,
+    Typeset,
+    Styled,
+    All,
 }
 
-impl Default for SubtitlePolicy {
-    fn default() -> Self {
-        SubtitlePolicy {
-            convert: false,
-            burn: false,
-            burn_text: "none".into(),
+impl BurnText {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BurnText::None => "none",
+            BurnText::Typeset => "typeset",
+            BurnText::Styled => "styled",
+            BurnText::All => "all",
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+impl fmt::Display for BurnText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What the server may do with subtitles the device can't render itself: `convert` text
+/// subtitles to a format in `codecs`, `burn` image subtitles into the video (forces a transcode),
+/// and with `burn`, also burn text subtitles at `burn_text` complexity or above.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SubtitlePolicy {
+    pub convert: bool,
+    pub burn: bool,
+    pub burn_text: BurnText,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Device {
+    #[serde(default)]
     pub name: Option<String>,
     /// Codec name to its limits (a JSON object, keyed by the spec's names).
     pub codecs: Map<String, Value>,
+    #[serde(default)]
     pub direct_play: Vec<DirectPlayOption>,
+    #[serde(default)]
     pub streaming: Option<Streaming>,
+    #[serde(default)]
     pub subtitles: Option<SubtitlePolicy>,
 }
 
@@ -79,15 +132,26 @@ pub struct Device {
 ///   * `max_bitrate` - bits/s the connection allows right now
 ///   * `media_tokens` - whether the answer's URLs carry a media token (`?t=`): true, unless the
 ///     client authenticates every request itself
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PlaybackRequest {
+    #[serde(default)]
     pub file_id: Option<i64>,
+    #[serde(default)]
     pub audio_stream: Option<i64>,
+    #[serde(default)]
     pub subtitle_stream: Option<i64>,
+    #[serde(default)]
     pub start_ms: Option<i64>,
+    #[serde(default)]
     pub max_bitrate: Option<i64>,
+    #[serde(default = "yes")]
     pub media_tokens: bool,
     pub device: Device,
+}
+
+fn yes() -> bool {
+    true
 }
 
 const POSITIVE_INTEGERS: &[&str] = &[
@@ -121,80 +185,6 @@ const DYNAMIC_RANGES: &[&str] = &[
     "DOLBY_VISION_HLG",
     "DOLBY_VISION_SDR",
 ];
-
-/// Errors by field, as Ecto's `traverse_errors` nests them.
-#[derive(Default)]
-struct Errors(Map<String, Value>);
-
-impl Errors {
-    fn add(&mut self, field: &str, message: impl Into<String>) {
-        let entry = self
-            .0
-            .entry(field.to_string())
-            .or_insert_with(|| Value::Array(vec![]));
-        if let Value::Array(list) = entry {
-            list.push(Value::String(message.into()));
-        }
-    }
-    fn nest(&mut self, field: &str, value: Value) {
-        self.0.insert(field.to_string(), value);
-    }
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-/// Ecto's `:integer` cast: an integer, or text of one.
-fn cast_int(v: &Value) -> Result<Option<i64>, ()> {
-    match v {
-        Value::Null => Ok(None),
-        Value::Number(n) => n.as_i64().map(Some).ok_or(()),
-        Value::String(s) => s.trim().parse::<i64>().map(Some).map_err(|_| ()),
-        _ => Err(()),
-    }
-}
-
-fn cast_bool(v: &Value) -> Result<Option<bool>, ()> {
-    match v {
-        Value::Null => Ok(None),
-        Value::Bool(b) => Ok(Some(*b)),
-        Value::String(s) if s == "true" || s == "1" => Ok(Some(true)),
-        Value::String(s) if s == "false" || s == "0" => Ok(Some(false)),
-        _ => Err(()),
-    }
-}
-
-/// `{:array, :string}`.
-fn cast_strings(v: &Value) -> Result<Option<Vec<String>>, ()> {
-    match v {
-        Value::Null => Ok(None),
-        Value::Array(list) => list
-            .iter()
-            .map(|x| x.as_str().map(String::from).ok_or(()))
-            .collect::<Result<Vec<_>, _>>()
-            .map(Some),
-        _ => Err(()),
-    }
-}
-
-fn cast_enum(v: &Value, values: &[&str]) -> Result<Option<String>, ()> {
-    match v {
-        Value::Null => Ok(None),
-        Value::String(s) if values.contains(&s.as_str()) => Ok(Some(s.clone())),
-        _ => Err(()),
-    }
-}
-
-fn int_field(params: &Map<String, Value>, field: &str, errors: &mut Errors) -> Option<i64> {
-    match params.get(field).map(cast_int) {
-        None => None,
-        Some(Ok(v)) => v,
-        Some(Err(())) => {
-            errors.add(field, "is invalid");
-            None
-        }
-    }
-}
 
 /// Why a codec limit is invalid; None when it's fine. Leaving a limit out means no limit, so an
 /// empty list (which would allow nothing) is refused.
@@ -232,295 +222,90 @@ fn limit_error(key: &str, value: &Value) -> Option<String> {
 }
 
 impl Device {
-    /// Casts and validates a device from params; the errors by field when it isn't valid.
-    fn cast(params: &Value) -> Result<Device, Value> {
-        let mut errors = Errors::default();
-        let empty = Map::new();
-        let params = match params {
-            Value::Object(m) => m,
-            _ => return Err(json!({})),
-        };
-        let name = match params.get("name") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if s.trim().is_empty() => None,
-            Some(Value::String(s)) => Some(s.clone()),
-            Some(_) => {
-                errors.add("name", "is invalid");
-                None
-            }
-        };
-        let codecs = match params.get("codecs") {
-            None | Some(Value::Null) => {
-                errors.add("codecs", "can't be blank");
-                Map::new()
-            }
-            Some(Value::Object(m)) => {
-                for (codec, limits) in m {
-                    match limits {
-                        Value::Object(limits) => {
-                            for (key, value) in limits {
-                                if let Some(message) = limit_error(key, value) {
-                                    errors.add("codecs", format!("{codec} {key} {message}"));
-                                }
-                            }
-                        }
-                        _ => errors.add(
-                            "codecs",
-                            format!(
-                                "{codec}'s limits must be a map of {}",
-                                CODEC_LIMITS.join(", ")
-                            ),
-                        ),
-                    }
-                }
-                m.clone()
-            }
-            Some(_) => {
-                errors.add("codecs", "is invalid");
-                Map::new()
-            }
-        };
-
-        let mut direct_play = vec![];
-        match params.get("direct_play") {
-            None | Some(Value::Null) => {}
-            Some(Value::Array(options)) => {
-                let mut nested = vec![];
-                let mut any = false;
-                for option in options {
-                    let o = option.as_object().unwrap_or(&empty);
-                    let mut e = Errors::default();
-                    let container = match o
-                        .get("container")
-                        .map(|v| cast_enum(v, &["mkv", "mp4", "webm", "mov", "ts", "avi"]))
-                    {
-                        None | Some(Ok(None)) => {
-                            e.add("container", "can't be blank");
-                            None
-                        }
-                        Some(Ok(v)) => v,
-                        Some(Err(())) => {
-                            e.add("container", "is invalid");
-                            None
-                        }
-                    };
-                    let codecs = match o.get("codecs").map(cast_strings) {
-                        None | Some(Ok(None)) => {
-                            e.add("codecs", "can't be blank");
-                            None
-                        }
-                        Some(Ok(v)) => v,
-                        Some(Err(())) => {
-                            e.add("codecs", "is invalid");
-                            None
-                        }
-                    };
-                    any |= !e.is_empty();
-                    nested.push(Value::Object(e.0));
-                    if let (Some(container), Some(codecs)) = (container, codecs) {
-                        direct_play.push(DirectPlayOption { container, codecs });
-                    }
-                }
-                if any {
-                    errors.nest("direct_play", Value::Array(nested));
+    fn validate(&self, errors: &mut FieldErrors) {
+        for (codec, limits) in &self.codecs {
+            let Value::Object(limits) = limits else {
+                errors.add(
+                    "device.codecs",
+                    format!(
+                        "{codec}'s limits must be a map of {}",
+                        CODEC_LIMITS.join(", ")
+                    ),
+                );
+                continue;
+            };
+            for (key, value) in limits {
+                if let Some(message) = limit_error(key, value) {
+                    errors.add("device.codecs", format!("{codec} {key} {message}"));
                 }
             }
-            Some(_) => errors.add("direct_play", "is invalid"),
+        }
+        if let Some(streaming) = &self.streaming {
+            errors.check(
+                streaming.segments.iter().all(|s| s == "fmp4" || s == "ts"),
+                "device.streaming.segments",
+                "must be a list of fmp4, ts",
+            );
         }
 
-        let streaming = match params.get("streaming") {
-            None | Some(Value::Null) => None,
-            Some(Value::Object(o)) => {
-                let mut e = Errors::default();
-                let protocol = match o.get("protocol").map(|v| cast_enum(v, &["hls"])) {
-                    None | Some(Ok(None)) => {
-                        e.add("protocol", "can't be blank");
-                        None
-                    }
-                    Some(Ok(v)) => v,
-                    Some(Err(())) => {
-                        e.add("protocol", "is invalid");
-                        None
-                    }
-                };
-                let segments = match o.get("segments").map(cast_strings) {
-                    None | Some(Ok(None)) => {
-                        e.add("segments", "can't be blank");
-                        None
-                    }
-                    Some(Ok(Some(list))) if list.iter().all(|s| s == "fmp4" || s == "ts") => {
-                        Some(list)
-                    }
-                    Some(_) => {
-                        e.add("segments", "is invalid");
-                        None
-                    }
-                };
-                let codecs = match o.get("codecs").map(cast_strings) {
-                    None | Some(Ok(None)) => {
-                        e.add("codecs", "can't be blank");
-                        None
-                    }
-                    Some(Ok(v)) => v,
-                    Some(Err(())) => {
-                        e.add("codecs", "is invalid");
-                        None
-                    }
-                };
-                if !e.is_empty() {
-                    errors.nest("streaming", Value::Object(e.0));
-                }
-                match (protocol, segments, codecs) {
-                    (Some(protocol), Some(segments), Some(codecs)) => Some(Streaming {
-                        protocol,
-                        segments,
-                        codecs,
-                    }),
-                    _ => None,
-                }
-            }
-            Some(_) => {
-                errors.add("streaming", "is invalid");
-                None
-            }
-        };
-
-        let subtitles = match params.get("subtitles") {
-            None | Some(Value::Null) => None,
-            Some(Value::Object(o)) => {
-                let mut e = Errors::default();
-                let mut policy = SubtitlePolicy::default();
-                for field in ["convert", "burn"] {
-                    match o.get(field).map(cast_bool) {
-                        None | Some(Ok(None)) => {}
-                        Some(Ok(Some(b))) => {
-                            if field == "convert" {
-                                policy.convert = b
-                            } else {
-                                policy.burn = b
-                            }
-                        }
-                        Some(Err(())) => e.add(field, "is invalid"),
-                    }
-                }
-                match o
-                    .get("burn_text")
-                    .map(|v| cast_enum(v, &["none", "typeset", "styled", "all"]))
-                {
-                    None | Some(Ok(None)) => {}
-                    Some(Ok(Some(v))) => policy.burn_text = v,
-                    Some(Err(())) => e.add("burn_text", "is invalid"),
-                }
-                if !e.is_empty() {
-                    errors.nest("subtitles", Value::Object(e.0));
-                }
-                Some(policy)
-            }
-            Some(_) => {
-                errors.add("subtitles", "is invalid");
-                None
-            }
-        };
-
-        // Every codec in direct_play and streaming must be a key of codecs. Only checked once the
-        // rest is valid.
+        // Every codec in direct_play and streaming must be a key of codecs.
         if errors.is_empty() {
-            let mut used: Vec<&String> = direct_play.iter().flat_map(|o| &o.codecs).collect();
-            if let Some(s) = &streaming {
-                used.extend(&s.codecs);
-            }
+            let used = self
+                .direct_play
+                .iter()
+                .flat_map(|o| &o.codecs)
+                .chain(self.streaming.iter().flat_map(|s| &s.codecs));
             let mut missing: Vec<&str> = vec![];
             for c in used {
-                if !codecs.contains_key(c) && !missing.contains(&c.as_str()) {
+                if !self.codecs.contains_key(c) && !missing.contains(&c.as_str()) {
                     missing.push(c);
                 }
             }
             if !missing.is_empty() {
-                errors.add("codecs", format!("must list {}", missing.join(", ")));
+                errors.add("device.codecs", format!("must list {}", missing.join(", ")));
             }
-        }
-
-        if errors.is_empty() {
-            Ok(Device {
-                name,
-                codecs,
-                direct_play,
-                streaming,
-                subtitles,
-            })
-        } else {
-            Err(Value::Object(errors.0))
         }
     }
 }
 
 impl PlaybackRequest {
-    /// Casts and validates params (snake_case keys) into a request; 400 "Invalid request" with
-    /// the errors by field (nested for the device) when they aren't valid.
-    pub fn new(params: &Value) -> ApiResult<PlaybackRequest> {
-        let empty = Map::new();
-        let p = params.as_object().unwrap_or(&empty);
-        let mut errors = Errors::default();
-        let file_id = int_field(p, "file_id", &mut errors);
-        let audio_stream = int_field(p, "audio_stream", &mut errors);
-        let subtitle_stream = int_field(p, "subtitle_stream", &mut errors);
-        let start_ms = int_field(p, "start_ms", &mut errors);
-        let max_bitrate = int_field(p, "max_bitrate", &mut errors);
-        let media_tokens = match p.get("media_tokens").map(cast_bool) {
-            None | Some(Ok(None)) => true,
-            Some(Ok(Some(b))) => b,
-            Some(Err(())) => {
-                errors.add("media_tokens", "is invalid");
-                true
-            }
-        };
-        let device = match p.get("device") {
-            None | Some(Value::Null) => {
-                errors.add("device", "can't be blank");
-                None
-            }
-            Some(d @ Value::Object(_)) => match Device::cast(d) {
-                Ok(d) => Some(d),
-                Err(e) => {
-                    errors.nest("device", e);
-                    None
-                }
-            },
-            Some(_) => {
-                errors.add("device", "is invalid");
-                None
-            }
-        };
-        if matches!(start_ms, Some(n) if n < 0) {
-            errors.add("start_ms", "must be greater than or equal to 0");
-        }
-        if matches!(max_bitrate, Some(n) if n <= 0) {
-            errors.add("max_bitrate", "must be greater than 0");
-        }
-        if matches!(subtitle_stream, Some(n) if n < -1) {
-            errors.add("subtitle_stream", "must be greater than or equal to -1");
-        }
-        match device {
-            Some(device) if errors.is_empty() => Ok(PlaybackRequest {
-                file_id,
-                audio_stream,
-                subtitle_stream,
-                start_ms,
-                max_bitrate,
-                media_tokens,
-                device,
-            }),
-            _ => Err(ApiError::bad_request("Invalid request").with_details(errors.0)),
-        }
+    /// Checks the values the shape can't: ranges, and that the device is consistent with itself.
+    pub fn validate(&self) -> Result<(), FieldErrors> {
+        let mut errors = FieldErrors::new();
+        errors.check(
+            self.start_ms.is_none_or(|n| n >= 0),
+            "start_ms",
+            "must be at least 0",
+        );
+        errors.check(
+            self.max_bitrate.is_none_or(|n| n > 0),
+            "max_bitrate",
+            "must be greater than 0",
+        );
+        errors.check(
+            self.subtitle_stream.is_none_or(|n| n >= -1),
+            "subtitle_stream",
+            "must be at least -1",
+        );
+        self.device.validate(&mut errors);
+        errors.into_result()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
-    fn codecs(codecs: Value) -> ApiResult<PlaybackRequest> {
-        PlaybackRequest::new(&json!({"device": {"codecs": codecs}}))
+    fn request(body: Value) -> Result<PlaybackRequest, FieldErrors> {
+        let request: PlaybackRequest = serde_json::from_value(body).expect("well-formed");
+        request.validate()?;
+        Ok(request)
+    }
+
+    fn codecs(codecs: Value) -> Result<PlaybackRequest, FieldErrors> {
+        request(json!({"device": {"codecs": codecs}}))
     }
 
     #[test]
@@ -552,33 +337,49 @@ mod tests {
             json!({"maxSize": 1}),
         ] {
             let err = codecs(json!({ "h264": limits })).unwrap_err();
-            let messages = err.details["device"]["codecs"].as_array().unwrap();
+            let messages = err.get("device.codecs");
             assert_eq!(messages.len(), 1, "{limits}");
-            assert!(
-                messages[0].as_str().unwrap().starts_with("h264 "),
-                "{limits}"
-            );
+            assert!(messages[0].starts_with("h264 "), "{limits}");
         }
         assert!(codecs(json!({"h264": 1})).is_err());
     }
 
     #[test]
     fn codecs_used_must_be_listed() {
-        let err = PlaybackRequest::new(&json!({"device": {
+        let err = request(json!({"device": {
             "codecs": {"h264": {}},
-            "direct_play": [{"container": "mp4", "codecs": ["h264", "aac"]}]
+            "directPlay": [{"container": "mp4", "codecs": ["h264", "aac"]}]
         }}))
         .unwrap_err();
-        assert_eq!(err.details["device"]["codecs"], json!(["must list aac"]));
-        let ok = PlaybackRequest::new(&json!({"device": {
+        assert_eq!(err.get("device.codecs"), ["must list aac"]);
+        let ok = request(json!({"device": {
             "codecs": {"h264": {}, "aac": {}},
-            "direct_play": [{"container": "mp4", "codecs": ["h264", "aac"]}],
+            "directPlay": [{"container": "mp4", "codecs": ["h264", "aac"]}],
             "streaming": {"protocol": "hls", "segments": ["fmp4"], "codecs": ["h264"]},
-            "subtitles": {"convert": true, "burn": true, "burn_text": "typeset"}
-        }, "start_ms": 1000}))
+            "subtitles": {"convert": true, "burn": true, "burnText": "typeset"}
+        }, "startMs": 1000}))
         .unwrap();
         assert!(ok.media_tokens);
-        assert_eq!(ok.device.subtitles.unwrap().burn_text, "typeset");
+        assert_eq!(ok.device.subtitles.unwrap().burn_text, BurnText::Typeset);
         assert_eq!(ok.start_ms, Some(1000));
+    }
+
+    #[test]
+    fn ranges_and_closed_sets_are_checked() {
+        let body = |extra: Value| {
+            let mut body = json!({"device": {"codecs": {}}});
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            body
+        };
+        let err = request(body(json!({"startMs": -1, "maxBitrate": 0, "subtitleStream": -2})))
+            .unwrap_err();
+        assert!(err.has("start_ms") && err.has("max_bitrate") && err.has("subtitle_stream"));
+        let bad_container = json!({"device": {"codecs": {"h264": {}},
+            "directPlay": [{"container": "flv", "codecs": ["h264"]}]}});
+        assert!(serde_json::from_value::<PlaybackRequest>(bad_container).is_err());
+        let err = request(json!({"device": {"codecs": {},
+            "streaming": {"protocol": "hls", "segments": ["dash"], "codecs": []}}}))
+        .unwrap_err();
+        assert!(err.has("device.streaming.segments"));
     }
 }

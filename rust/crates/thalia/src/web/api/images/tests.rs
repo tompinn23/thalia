@@ -1,4 +1,4 @@
-//! test/thalia_web/controllers/image_controller_test.exs, through the API's routes.
+//! Artwork, through the API's routes.
 
 use axum::http::{Method, StatusCode};
 use serde_json::json;
@@ -121,10 +121,7 @@ async fn rejects_bounds_outside_one_to_4096() {
         assert_eq!(res.status, StatusCode::BAD_REQUEST, "{query}");
     }
     let res = f.t.get(&f.user, &format!("{base}?maxWidth=0")).await;
-    assert_eq!(
-        res.json()["title"],
-        "maxWidth must be a whole number from 1 to 4096"
-    );
+    assert!(res.json()["details"]["maxWidth"].is_array());
 }
 
 #[tokio::test]

@@ -1,4 +1,4 @@
-//! The server's log (Thalia.Logs), kept for the admin Logs page: every event at info or above
+//! The server's log, kept for the admin Logs page: every event at info or above
 //! goes to `<data_dir>/logs/thalia.log` as well as to stderr. The file is rotated at 10 MB,
 //! keeping 5 old ones (`thalia.log.0`, the newest, to `thalia.log.4`), so it lasts across
 //! restarts.

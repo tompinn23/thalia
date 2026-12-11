@@ -10,8 +10,7 @@ use tokio::sync::broadcast::Receiver;
 
 use crate::db::models::Scan;
 use crate::events::Event;
-use crate::libraries::{self, NewLibrary, SCANS_TOPIC};
-use crate::scope::Scope;
+use crate::libraries::{self, LibraryType, NewLibrary, SCANS_TOPIC};
 use crate::state::AppState;
 use crate::testing;
 
@@ -26,13 +25,15 @@ pub async fn library(
     interval: Option<i64>,
 ) -> i64 {
     std::fs::create_dir_all(root).unwrap();
-    let admin = testing::user(state, &format!("admin-{name}"), "admin").await;
     let library = libraries::create_library(
         state,
-        &Scope::for_user(admin),
         NewLibrary {
-            name: Some(name.to_string()),
-            library_type: Some(library_type.to_string()),
+            name: name.to_string(),
+            library_type: if library_type == "shows" {
+                LibraryType::Shows
+            } else {
+                LibraryType::Movies
+            },
             roots: vec![root.to_string_lossy().into_owned()],
             naming: None,
             scan_interval_minutes: interval,
@@ -75,15 +76,7 @@ pub async fn wait_for_completed(events: &mut Receiver<Event>, library_id: i64) -
 }
 
 async fn scan(state: &AppState, library_id: i64, events: &mut Receiver<Event>) -> Value {
-    let admin = testing::user(
-        state,
-        &format!("scanner-{library_id}-{}", rand_suffix()),
-        "admin",
-    )
-    .await;
-    libraries::start_scan(state, &Scope::for_user(admin), library_id)
-        .await
-        .unwrap();
+    libraries::start_scan(state, library_id).await.unwrap();
     wait_for_completed(events, library_id).await
 }
 
@@ -197,10 +190,7 @@ async fn a_scan_of_a_missing_folder_fails_with_the_reason() {
     let id = library(&t.state, &dir, "Movies", "movies", None).await;
     std::fs::remove_dir_all(&dir).unwrap();
 
-    let admin = testing::user(&t.state, "admin", "admin").await;
-    libraries::start_scan(&t.state, &Scope::for_user(admin), id)
-        .await
-        .unwrap();
+    libraries::start_scan(&t.state, id).await.unwrap();
     let scan = wait_for_status(&mut events, id, &["completed", "failed"]).await;
     assert_eq!(scan["status"], "failed");
     assert!(

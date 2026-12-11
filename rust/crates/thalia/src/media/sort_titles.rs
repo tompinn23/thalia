@@ -1,4 +1,4 @@
-//! Sort strings for titles (the part of Thalia.Scanner.SortTitles search needs). Accents are
+//! Sort strings for titles (what search needs). Accents are
 //! dropped ("Amélie" -> "amelie"); letters and digits of any script are kept, so non-Latin
 //! titles don't collapse to "".
 //!

@@ -1,19 +1,54 @@
-//! Collections (shared, curated by admins) and playlists (each user's own, ordered)
-//! (Thalia.Lists, Thalia.Lists.ItemList).
+//! Collections (shared, curated by admins) and playlists (each user's own, ordered).
 //!
-//! Collections hold movies and shows; only admins change them. Playlists hold movies and
-//! episodes; only their owner sees or changes them. A list's items are rows of
+//! Collections hold movies and shows; only admins change them (the handlers check). Playlists
+//! hold movies and episodes; only their owner sees or changes them. A list's items are rows of
 //! `item_list_items`, in `position` order.
-//!
 
 use std::collections::{HashMap, HashSet};
 
+use serde::{Deserialize, Deserializer};
+
 use crate::db::models;
 use crate::db::{Pool, Ts};
-use crate::error::{ApiError, ApiResult};
+use crate::error::ApiError;
 use crate::media::{Item, ItemQuery};
-use crate::scope::Scope;
 use crate::state::AppState;
+use crate::validation::FieldErrors;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ListError {
+    #[error("not found")]
+    NotFound,
+    #[error("invalid: {0}")]
+    Invalid(FieldErrors),
+    /// A collection that follows a TMDB collection can't be changed by hand.
+    #[error("the collection follows TMDB")]
+    FollowsTmdb,
+    #[error("that kind of item can't go in this list")]
+    WrongItemType,
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+}
+
+impl From<FieldErrors> for ListError {
+    fn from(e: FieldErrors) -> Self {
+        ListError::Invalid(e)
+    }
+}
+
+impl From<ListError> for ApiError {
+    fn from(e: ListError) -> Self {
+        match e {
+            ListError::NotFound => ApiError::not_found(),
+            ListError::Invalid(fields) => fields.into(),
+            ListError::FollowsTmdb => ApiError::follows_tmdb(),
+            ListError::WrongItemType => ApiError::wrong_item_type(),
+            ListError::Db(e) => e.into(),
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, ListError>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -41,8 +76,7 @@ impl Kind {
 const COVERS: i64 = 4;
 const MAX_NAME: usize = 200;
 
-/// A collection or a playlist, with its count and first few items (for the artwork). Renders as
-/// the API's `ItemList`.
+/// A collection or a playlist, with its count and first few items (for the artwork).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ItemList {
     pub id: i64,
@@ -75,7 +109,7 @@ pub struct Added {
 }
 
 /// Every collection, or the user's playlists, by name.
-pub async fn list_lists(state: &AppState, scope: &Scope, kind: Kind) -> ApiResult<Vec<ItemList>> {
+pub async fn list_lists(state: &AppState, user_id: i64, kind: Kind) -> Result<Vec<ItemList>> {
     let rows: Vec<models::ItemList> = match kind {
         Kind::Collection => {
             sqlx::query_as(
@@ -88,7 +122,7 @@ pub async fn list_lists(state: &AppState, scope: &Scope, kind: Kind) -> ApiResul
             sqlx::query_as(
                 "SELECT * FROM item_lists WHERE kind = 'playlist' AND owner_id = ? ORDER BY lower(name), id",
             )
-            .bind(scope.user_id())
+            .bind(user_id)
             .fetch_all(state.db())
             .await?
         }
@@ -100,60 +134,74 @@ pub async fn list_lists(state: &AppState, scope: &Scope, kind: Kind) -> ApiResul
     Ok(out)
 }
 
-/// A list and its items, in order, or None.
+/// A list and its items, in order.
 pub async fn get_list(
     state: &AppState,
-    scope: &Scope,
+    user_id: i64,
     kind: Kind,
     id: i64,
-) -> ApiResult<Option<ListWithItems>> {
-    let Some(list) = fetch(state.db(), scope, kind, id).await? else {
-        return Ok(None);
-    };
-    let mut q = ItemQuery::new(scope.user_id());
+) -> Result<ListWithItems> {
+    let list = fetch(state.db(), user_id, kind, id).await?;
+    let mut q = ItemQuery::new(user_id);
     let l = q.arg(list.id);
     q.join(format!(
         "JOIN item_list_items mem ON mem.item_id = i.id AND mem.list_id = {l}"
     ))
     .order_by("mem.position ASC");
     let items = q.all(state.db()).await?;
-    Ok(Some(ListWithItems {
+    Ok(ListWithItems {
         list: with_counts(state.db(), list).await?,
         items,
-    }))
+    })
 }
 
-/// `"name"`: 1-200 characters once trimmed.
-fn check_name(name: Option<&str>) -> ApiResult<Option<String>> {
-    match name.map(str::trim) {
-        None => Ok(None),
-        Some("") => Err(ApiError::invalid_field("name", "can't be blank")),
-        Some(n) if n.chars().count() > MAX_NAME => Err(ApiError::invalid_field(
-            "name",
-            "should be at most 200 character(s)",
-        )),
-        Some(n) => Ok(Some(n.to_string())),
-    }
+/// A list's name: 1-200 characters once trimmed.
+fn check_name(name: &str) -> std::result::Result<String, FieldErrors> {
+    let name = name.trim();
+    let mut errors = FieldErrors::new();
+    errors.check(!name.is_empty(), "name", "can't be blank");
+    errors.check(
+        name.chars().count() <= MAX_NAME,
+        "name",
+        "is too long (at most 200 characters)",
+    );
+    errors.into_result()?;
+    Ok(name.to_string())
 }
 
-/// Creates a playlist for the user, or (admins only) a collection.
+/// The API's `ListDetails`, to make a list from (`name` is required then).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ListDetails {
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Absent leaves it, null or blank clears it.
+    #[serde(default, deserialize_with = "present")]
+    pub overview: Option<Option<String>>,
+}
+
+fn present<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
+}
+
+/// Creates a playlist for the user, or a collection.
 pub async fn create_list(
     state: &AppState,
-    scope: &Scope,
+    user_id: i64,
     kind: Kind,
-    name: &str,
-) -> ApiResult<ItemList> {
-    may_edit(scope, kind)?;
-    let name = check_name(Some(name))?.expect("a name");
-    let owner_id = (kind == Kind::Playlist).then(|| scope.user_id());
+    details: ListDetails,
+) -> Result<ItemList> {
+    let name = check_name(details.name.as_deref().unwrap_or_default())?;
+    let overview = details.overview.flatten().filter(|o| !o.trim().is_empty());
+    let owner_id = (kind == Kind::Playlist).then_some(user_id);
     let now = Ts::now();
     let row: models::ItemList = sqlx::query_as(
-        "INSERT INTO item_lists (kind, owner_id, name, source, created_at, updated_at) \
-         VALUES (?, ?, ?, 'manual', ?, ?) RETURNING *",
+        "INSERT INTO item_lists (kind, owner_id, name, overview, source, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, 'manual', ?, ?) RETURNING *",
     )
     .bind(kind.as_str())
     .bind(owner_id)
     .bind(name)
+    .bind(overview)
     .bind(now)
     .bind(now)
     .fetch_one(state.db())
@@ -161,29 +209,21 @@ pub async fn create_list(
     Ok(with_counts(state.db(), row).await?)
 }
 
-/// What [`update_list`] changes: `name` and/or `overview` (`Some(None)` or blank clears it).
-#[derive(Clone, Debug, Default)]
-pub struct ListDetails {
-    pub name: Option<String>,
-    pub overview: Option<Option<String>>,
-}
-
 /// Changes the name and/or overview.
 pub async fn update_list(
     state: &AppState,
-    scope: &Scope,
+    user_id: i64,
     kind: Kind,
     id: i64,
     details: ListDetails,
-) -> ApiResult<ItemList> {
-    let list = fetch_editable(state.db(), scope, kind, id).await?;
+) -> Result<ItemList> {
+    let list = fetch(state.db(), user_id, kind, id).await?;
     let name = match details.name {
         None => list.name.clone(),
-        Some(n) => check_name(Some(&n))?.expect("a name"),
+        Some(n) => check_name(&n)?,
     };
     let overview = match details.overview {
         None => list.overview.clone(),
-        // A blank overview clears it.
         Some(o) => o.filter(|o| !o.trim().is_empty()),
     };
     let list = if (&name, &overview) != (&list.name, &list.overview) {
@@ -202,8 +242,8 @@ pub async fn update_list(
     Ok(with_counts(state.db(), list).await?)
 }
 
-pub async fn delete_list(state: &AppState, scope: &Scope, kind: Kind, id: i64) -> ApiResult<()> {
-    let list = fetch_editable(state.db(), scope, kind, id).await?;
+pub async fn delete_list(state: &AppState, user_id: i64, kind: Kind, id: i64) -> Result<()> {
+    let list = fetch(state.db(), user_id, kind, id).await?;
     sqlx::query("DELETE FROM item_lists WHERE id = ?")
         .bind(list.id)
         .execute(state.db())
@@ -212,17 +252,17 @@ pub async fn delete_list(state: &AppState, scope: &Scope, kind: Kind, id: i64) -
 }
 
 /// Adds items to the end of a list, skipping ones already in it. Returns how many were new.
-/// Collections that follow TMDB refuse (`follows_tmdb`), and items of the wrong type
-/// (`wrong_item_type`) or that don't exist (not found) add nothing.
+/// Collections that follow TMDB refuse, and items of the wrong type or that don't exist add
+/// nothing.
 pub async fn add_items(
     state: &AppState,
-    scope: &Scope,
+    user_id: i64,
     kind: Kind,
     id: i64,
     item_ids: &[i64],
-) -> ApiResult<Added> {
+) -> Result<Added> {
     let db = state.db();
-    let list = fetch_editable(db, scope, kind, id).await?;
+    let list = fetch(db, user_id, kind, id).await?;
     manual(&list)?;
     check_items(db, kind, item_ids).await?;
     let mut tx = db.begin().await?;
@@ -257,13 +297,13 @@ pub async fn add_items(
 
 pub async fn remove_item(
     state: &AppState,
-    scope: &Scope,
+    user_id: i64,
     kind: Kind,
     id: i64,
     item_id: i64,
-) -> ApiResult<()> {
+) -> Result<()> {
     let db = state.db();
-    let list = fetch_editable(db, scope, kind, id).await?;
+    let list = fetch(db, user_id, kind, id).await?;
     manual(&list)?;
     let removed = sqlx::query("DELETE FROM item_list_items WHERE list_id = ? AND item_id = ?")
         .bind(list.id)
@@ -272,7 +312,7 @@ pub async fn remove_item(
         .await?
         .rows_affected();
     if removed == 0 {
-        return Err(ApiError::not_found());
+        return Err(ListError::NotFound);
     }
     let mut tx = db.begin().await?;
     touch(&mut tx, list.id).await?;
@@ -284,12 +324,12 @@ pub async fn remove_item(
 /// or to remove several at once.
 pub async fn set_items(
     state: &AppState,
-    scope: &Scope,
+    user_id: i64,
     playlist_id: i64,
     item_ids: &[i64],
-) -> ApiResult<ItemList> {
+) -> Result<ItemList> {
     let db = state.db();
-    let list = fetch_editable(db, scope, Kind::Playlist, playlist_id).await?;
+    let list = fetch(db, user_id, Kind::Playlist, playlist_id).await?;
     check_items(db, Kind::Playlist, item_ids).await?;
     let mut seen = HashSet::new();
     let ids: Vec<i64> = item_ids
@@ -308,62 +348,37 @@ pub async fn set_items(
     Ok(with_counts(db, list).await?)
 }
 
-// The lists of this kind the user may see: every collection, their own playlists.
-async fn fetch(
-    db: &Pool,
-    scope: &Scope,
-    kind: Kind,
-    id: i64,
-) -> sqlx::Result<Option<models::ItemList>> {
-    match kind {
+/// A list of this kind the user may see: any collection, their own playlists.
+async fn fetch(db: &Pool, user_id: i64, kind: Kind, id: i64) -> Result<models::ItemList> {
+    let row = match kind {
         Kind::Collection => {
             sqlx::query_as("SELECT * FROM item_lists WHERE kind = 'collection' AND id = ?")
                 .bind(id)
                 .fetch_optional(db)
-                .await
+                .await?
         }
         Kind::Playlist => {
             sqlx::query_as(
                 "SELECT * FROM item_lists WHERE kind = 'playlist' AND owner_id = ? AND id = ?",
             )
-            .bind(scope.user_id())
+            .bind(user_id)
             .bind(id)
             .fetch_optional(db)
-            .await
+            .await?
         }
-    }
+    };
+    row.ok_or(ListError::NotFound)
 }
 
-async fn fetch_editable(
-    db: &Pool,
-    scope: &Scope,
-    kind: Kind,
-    id: i64,
-) -> ApiResult<models::ItemList> {
-    may_edit(scope, kind)?;
-    fetch(db, scope, kind, id)
-        .await?
-        .ok_or_else(ApiError::not_found)
-}
-
-/// Playlists are their owner's (`fetch` only finds those); collections are admins'.
-fn may_edit(scope: &Scope, kind: Kind) -> ApiResult<()> {
-    match kind {
-        Kind::Playlist => Ok(()),
-        Kind::Collection if scope.is_admin() => Ok(()),
-        Kind::Collection => Err(ApiError::forbidden()),
-    }
-}
-
-fn manual(list: &models::ItemList) -> ApiResult<()> {
+fn manual(list: &models::ItemList) -> Result<()> {
     if list.source == "tmdb" {
-        Err(ApiError::follows_tmdb())
+        Err(ListError::FollowsTmdb)
     } else {
         Ok(())
     }
 }
 
-async fn check_items(db: &Pool, kind: Kind, item_ids: &[i64]) -> ApiResult<()> {
+async fn check_items(db: &Pool, kind: Kind, item_ids: &[i64]) -> Result<()> {
     let mut types: HashMap<i64, String> = HashMap::new();
     for chunk in item_ids.chunks(500) {
         let list = chunk
@@ -378,9 +393,9 @@ async fn check_items(db: &Pool, kind: Kind, item_ids: &[i64]) -> ApiResult<()> {
         types.extend(rows);
     }
     if item_ids.iter().any(|id| !types.contains_key(id)) {
-        Err(ApiError::not_found())
+        Err(ListError::NotFound)
     } else if types.values().any(|t| !kind.types().contains(&t.as_str())) {
-        Err(ApiError::wrong_item_type())
+        Err(ListError::WrongItemType)
     } else {
         Ok(())
     }
@@ -444,11 +459,14 @@ async fn with_counts(db: &Pool, list: models::ItemList) -> sqlx::Result<ItemList
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::testing::fixtures::{item_id, library_fixture};
-    use crate::testing;
+    use axum::http::StatusCode;
+    use serde_json::json;
 
-    async fn setup() -> (testing::TestApp, Scope) {
+    use super::*;
+    use crate::testing;
+    use crate::testing::fixtures::{item_id, library_fixture};
+
+    async fn setup() -> (testing::TestApp, crate::db::models::User) {
         let t = testing::app().await;
         library_fixture(
             &t.state,
@@ -462,97 +480,124 @@ mod tests {
         )
         .await;
         let user = testing::user(&t.state, "viewer", "user").await;
-        (t, Scope::for_user(user))
+        (t, user)
+    }
+
+    fn named(name: &str) -> ListDetails {
+        ListDetails {
+            name: Some(name.into()),
+            overview: None,
+        }
     }
 
     #[tokio::test]
     async fn a_playlist_keeps_its_owners_episodes_in_order() {
-        let (t, scope) = setup().await;
+        let (t, user) = setup().await;
         let s = &t.state;
-        let list = create_list(s, &scope, Kind::Playlist, "  Road trip ")
+        let uid = user.id;
+        let list = create_list(s, uid, Kind::Playlist, named("  Road trip "))
             .await
             .unwrap();
         assert_eq!(list.name, "Road trip");
 
         let serenity = item_id(s, "episode", "Serenity").await;
         let train_job = item_id(s, "episode", "The Train Job").await;
-        let added = add_items(s, &scope, Kind::Playlist, list.id, &[serenity, train_job])
+        let added = add_items(s, uid, Kind::Playlist, list.id, &[serenity, train_job])
             .await
             .unwrap();
         assert_eq!(added.added, 2);
-        let added = add_items(s, &scope, Kind::Playlist, list.id, &[serenity])
+        let added = add_items(s, uid, Kind::Playlist, list.id, &[serenity])
             .await
             .unwrap();
         assert_eq!((added.added, added.list.item_count), (0, 2));
 
-        set_items(s, &scope, list.id, &[train_job, serenity])
+        set_items(s, uid, list.id, &[train_job, serenity])
             .await
             .unwrap();
-        let view = get_list(s, &scope, Kind::Playlist, list.id)
-            .await
-            .unwrap()
-            .unwrap();
+        let view = get_list(s, uid, Kind::Playlist, list.id).await.unwrap();
         let titles: Vec<_> = view.items.iter().map(|i| i.title.as_str()).collect();
         assert_eq!(titles, ["The Train Job", "Serenity"]);
         assert_eq!(view.list.cover_item_ids, [train_job, serenity]);
 
         let firefly = item_id(s, "show", "Firefly").await;
-        let err = add_items(s, &scope, Kind::Playlist, list.id, &[firefly])
+        let err = add_items(s, uid, Kind::Playlist, list.id, &[firefly])
             .await
             .unwrap_err();
-        assert_eq!(err.title, ApiError::wrong_item_type().title);
+        assert!(matches!(err, ListError::WrongItemType));
 
-        remove_item(s, &scope, Kind::Playlist, list.id, serenity)
+        remove_item(s, uid, Kind::Playlist, list.id, serenity)
             .await
             .unwrap();
-        let err = remove_item(s, &scope, Kind::Playlist, list.id, serenity)
+        let err = remove_item(s, uid, Kind::Playlist, list.id, serenity)
             .await
             .unwrap_err();
-        assert_eq!(err.status, axum::http::StatusCode::NOT_FOUND);
+        assert!(matches!(err, ListError::NotFound));
 
-        let other = Scope::for_user(testing::user(s, "other", "user").await);
+        let other = testing::user(s, "other", "user").await.id;
         assert!(
-            list_lists(s, &other, Kind::Playlist)
+            list_lists(s, other, Kind::Playlist)
                 .await
                 .unwrap()
                 .is_empty()
         );
-        assert!(
-            get_list(s, &other, Kind::Playlist, list.id)
+        assert!(matches!(
+            get_list(s, other, Kind::Playlist, list.id).await,
+            Err(ListError::NotFound)
+        ));
+    }
+
+    #[tokio::test]
+    async fn names_are_checked_and_overviews_cleared() {
+        let (t, user) = setup().await;
+        let s = &t.state;
+        for name in ["  ", &"x".repeat(201)] {
+            let err = create_list(s, user.id, Kind::Playlist, named(name))
                 .await
-                .unwrap()
-                .is_none()
-        );
+                .unwrap_err();
+            assert!(matches!(&err, ListError::Invalid(e) if e.has("name")));
+        }
+        let list = create_list(
+            s,
+            user.id,
+            Kind::Playlist,
+            serde_json::from_value(json!({"name": "A", "overview": "About"})).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(list.overview.as_deref(), Some("About"));
+        let details: ListDetails = serde_json::from_value(json!({"overview": null})).unwrap();
+        let list = update_list(s, user.id, Kind::Playlist, list.id, details)
+            .await
+            .unwrap();
+        assert_eq!((list.name.as_str(), list.overview), ("A", None));
     }
 
     #[tokio::test]
     async fn only_admins_change_collections_which_hold_shows() {
-        let (t, scope) = setup().await;
-        let s = &t.state;
-        let err = create_list(s, &scope, Kind::Collection, "Space")
-            .await
-            .unwrap_err();
-        assert_eq!(err.status, axum::http::StatusCode::FORBIDDEN);
+        let (t, user) = setup().await;
+        let admin = testing::user(&t.state, "admin", "admin").await;
+        let res = t.post(&user, "/api/v1/collections", json!({"name": "Space"})).await;
+        assert_eq!(res.status, StatusCode::FORBIDDEN);
 
-        let admin = Scope::for_user(testing::user(s, "admin", "admin").await);
-        let list = create_list(s, &admin, Kind::Collection, "Space")
-            .await
-            .unwrap();
-        let firefly = item_id(s, "show", "Firefly").await;
-        let added = add_items(s, &admin, Kind::Collection, list.id, &[firefly])
-            .await
-            .unwrap();
-        assert_eq!(added.added, 1);
+        let res = t.post(&admin, "/api/v1/collections", json!({"name": "Space"})).await;
+        assert_eq!(res.status, StatusCode::CREATED);
+        let list_id = res.json()["id"].as_i64().unwrap();
+        let firefly = item_id(&t.state, "show", "Firefly").await;
+        let res = t
+            .post(
+                &admin,
+                &format!("/api/v1/collections/{list_id}/items"),
+                json!({"itemIds": [firefly]}),
+            )
+            .await;
+        assert_eq!(res.json()["added"], 1);
 
-        let lists = list_lists(s, &scope, Kind::Collection).await.unwrap();
-        assert_eq!(lists.len(), 1);
-        assert_eq!((lists[0].name.as_str(), lists[0].item_count), ("Space", 1));
-        let err = delete_list(s, &scope, Kind::Collection, list.id)
-            .await
-            .unwrap_err();
-        assert_eq!(err.status, axum::http::StatusCode::FORBIDDEN);
-        delete_list(s, &admin, Kind::Collection, list.id)
-            .await
-            .unwrap();
+        let lists = t.get_ok(&user, "/api/v1/collections").await;
+        assert_eq!(lists[0]["name"], "Space");
+        assert_eq!(lists[0]["itemCount"], 1);
+        let res = t.delete(&user, &format!("/api/v1/collections/{list_id}")).await;
+        assert_eq!(res.status, StatusCode::FORBIDDEN);
+        let res = t.delete(&admin, &format!("/api/v1/collections/{list_id}")).await;
+        assert_eq!(res.status, StatusCode::NO_CONTENT);
     }
 }

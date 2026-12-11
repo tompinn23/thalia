@@ -1,10 +1,10 @@
 //! Language names and codes as they appear in file names and API requests (`en`, `eng`,
 //! `fre`, `English`, `pt-BR`), to ISO 639-2/B: what Matroska files, and so most embedded streams,
-//! carry (Thalia.Scanner.Languages).
+//! carry.
 //!
 //! The table is ISO 639-2's own, limited to the languages with an ISO 639-1 code:
-//! `(639-1, 639-2/B, 639-2/T, English names)`. The scanner owns the Elixir module; preferences
-//! need the same mapping, so it lives here for both.
+//! `(639-1, 639-2/B, 639-2/T, English names)`. The scanner and preferences need the same
+//! mapping, so it lives here for both.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;

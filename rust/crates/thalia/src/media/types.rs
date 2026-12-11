@@ -1,10 +1,10 @@
-//! The media context's structs: items with what's computed about them (Thalia.Media.Item,
-//! WatchState), libraries with their folders (Library, LibraryRoot, LibraryNaming), media files
-//! with their streams and chapters as stored (MediaFile, MediaStream, Chapter), subtitle files and
-//! what a playback answers (Playback, SubtitleTrack).
+//! The media module's structs: items with what's computed about them (Item, WatchState),
+//! libraries with their folders (Library, LibraryRoot, LibraryNaming), media files with their
+//! streams and chapters as stored (MediaFile, MediaStream, Chapter), subtitle files and what a
+//! playback answers (Playback, SubtitleTrack).
 //!
-//! The embeds (`MediaStream`, `Chapter`, `LibraryNaming`) serialize with the Elixir field names,
-//! exactly as Ecto wrote them into their JSON columns, nulls included.
+//! The embeds (`MediaStream`, `Chapter`, `LibraryNaming`) serialize with the field names the
+//! JSON columns already hold (snake_case), nulls included.
 
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
@@ -65,7 +65,7 @@ pub struct WatchState {
     pub unplayed_count: Option<i64>,
 }
 
-/// One site's score (Thalia.Metadata.Rating), as stored in `item_metadata.ratings`.
+/// One site's score, as stored in `item_metadata.ratings`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rating {
     /// imdb, tmdb, trakt, metacritic, rotten_tomatoes.
@@ -75,7 +75,7 @@ pub struct Rating {
     pub votes: Option<i64>,
 }
 
-/// Someone in an item's cast or crew (Thalia.Metadata.Person), as stored in
+/// Someone in an item's cast or crew, as stored in
 /// `item_metadata.people`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Person {
@@ -91,8 +91,8 @@ pub struct Person {
     pub tmdb_id: Option<String>,
 }
 
-/// Something in a library: a movie, or a show with its seasons and episodes (Thalia.Media.Item),
-/// with what Thalia.Media.ItemQuery computes: counts, duration, metadata and the caller's watch
+/// Something in a library: a movie, or a show with its seasons and episodes,
+/// with what `ItemQuery` computes: counts, duration, metadata and the caller's watch
 /// state. Renders as the API's `Item`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
@@ -197,19 +197,19 @@ pub struct ItemPage {
 
 // ---- libraries ----
 
-/// Sonarr/Radarr-style templates tried before the built-in filename patterns
-/// (Thalia.Media.LibraryNaming). Blank templates are None.
+/// Sonarr/Radarr-style templates tried before the built-in filename patterns. Blank templates
+/// are None. Stored with snake_case keys; the API's camelCase names are accepted as aliases.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryNaming {
-    #[serde(default)]
+    #[serde(default, alias = "showFolder")]
     pub show_folder: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "seasonFolder")]
     pub season_folder: Option<String>,
     #[serde(default)]
     pub episode: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "movieFolder")]
     pub movie_folder: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "movieFile")]
     pub movie_file: Option<String>,
 }
 
@@ -359,7 +359,7 @@ impl Complexity {
     }
 }
 
-/// One stream of a file (Thalia.Media.MediaStream): enough for badges and for deciding how to
+/// One stream of a file: enough for badges and for deciding how to
 /// play it. Fields that don't apply to the stream's type are None. Stored inside its media file's
 /// `streams` JSON column with these field names.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -426,7 +426,7 @@ impl MediaStream {
     }
 }
 
-/// A chapter of a file, as its container marks it (Thalia.Media.Chapter). Stored inside its
+/// A chapter of a file, as its container marks it. Stored inside its
 /// media file's `chapters` JSON column.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chapter {
@@ -438,7 +438,7 @@ pub struct Chapter {
     pub title: Option<String>,
 }
 
-/// A video file found by a scan, and what probing it found (Thalia.Media.MediaFile), with its
+/// A video file found by a scan, and what probing it found, with its
 /// streams and chapters decoded. Renders as the API's `MediaFile`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaFile {
@@ -499,7 +499,7 @@ impl From<models::MediaFile> for MediaFile {
     }
 }
 
-/// Streams as the JSON column stores them (what Ecto's `embeds_many` wrote).
+/// Streams as the JSON column stores them.
 pub fn streams_json(streams: &[MediaStream]) -> Json<Vec<serde_json::Value>> {
     Json(
         streams
@@ -521,7 +521,7 @@ pub fn chapters_json(chapters: &[Chapter]) -> Json<Vec<serde_json::Value>> {
 
 // ---- playback answers ----
 
-/// How a subtitle reaches the device (Thalia.Media.SubtitleTrack): `url` is set for
+/// How a subtitle reaches the device: `url` is set for
 /// `external`/`convert`, in `format`; `fonts` are URLs of fonts an ASS track's file carries.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SubtitleTrack {
@@ -534,7 +534,7 @@ pub struct SubtitleTrack {
     pub fonts: Vec<String>,
 }
 
-/// How an item will play on a device (Thalia.Media.Playback): the API's `PlaybackResponse`.
+/// How an item will play on a device: the API's `PlaybackResponse`.
 /// `method` is direct, remux, transcode or unplayable; for remux and transcode `url` is the HLS
 /// master playlist and `session` the ffmpeg session.
 #[derive(Clone, Debug, Default, PartialEq)]

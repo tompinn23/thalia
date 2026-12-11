@@ -1,4 +1,4 @@
-//! HealthController: `GET /api/health` (`health`), public: the server is up, for load
+//! `GET /api/health` (`health`), public: the server is up, for load
 //! balancers and monitors.
 //!
 

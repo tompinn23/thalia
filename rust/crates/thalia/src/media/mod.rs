@@ -1,4 +1,4 @@
-//! Libraries, the items in them, and each user's watch progress (Thalia.Media): what the
+//! Libraries, the items in them, and each user's watch progress: what the
 //! `/api/v1/libraries`, `/items` and `/search` endpoints read from.
 //!
 //! Everything takes the caller's [`Scope`] first, so results can be per user (watch progress;
@@ -6,12 +6,11 @@
 //! caller's watch state (see [`item_query`]). Results are domain structs ([`types`]); the API
 //! renders them in calliope's wire format in `web::api::*`.
 //!
-//! Deciding how to play an item (`Thalia.Media.start_playback/3`) is the playback module's: it
+//! Deciding how to play an item is the playback module's: it
 //! builds on [`get_watch_info`], [`with_sidecars`], [`subtitle_source`] and [`save_stream`].
 //!
 
 pub mod device;
-pub mod helpers;
 pub mod item_query;
 pub mod sort_titles;
 pub mod types;
@@ -82,20 +81,11 @@ pub async fn load_library(db: &Pool, library_id: i64) -> sqlx::Result<Option<Lib
 }
 
 /// The libraries the user can browse, by name, with their roots.
-pub async fn list_libraries(state: &AppState, _scope: &Scope) -> ApiResult<Vec<Library>> {
+pub async fn list_libraries(state: &AppState) -> sqlx::Result<Vec<Library>> {
     let rows: Vec<models::Library> = sqlx::query_as("SELECT * FROM libraries ORDER BY name, id")
         .fetch_all(state.db())
         .await?;
-    Ok(with_roots(state.db(), rows).await?)
-}
-
-/// A library by id, with its roots, or None.
-pub async fn get_library(
-    state: &AppState,
-    _scope: &Scope,
-    library_id: i64,
-) -> ApiResult<Option<Library>> {
-    Ok(load_library(state.db(), library_id).await?)
+    with_roots(state.db(), rows).await
 }
 
 /// A media file by id, or None.
@@ -129,7 +119,8 @@ pub async fn files_for_item(db: &Pool, item_id: i64) -> sqlx::Result<Vec<MediaFi
 }
 
 /// How [`list_library_items`] orders. Ties break on id, so pages never overlap or skip an item.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Sort {
     #[default]
     Title,
@@ -157,7 +148,8 @@ impl Sort {
 }
 
 /// Which items by watch state; a show is watched only when all its episodes are.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum WatchFilter {
     #[default]
     All,
@@ -591,7 +583,7 @@ pub async fn get_item_detail(
     }))
 }
 
-/// An item's cast and crew, in billing order within each kind (Thalia.Metadata.people/1).
+/// An item's cast and crew, in billing order within each kind.
 pub async fn people(db: &Pool, item_id: i64) -> sqlx::Result<Vec<Person>> {
     let row: Option<(Json<Vec<Value>>,)> =
         sqlx::query_as("SELECT people FROM item_metadata WHERE item_id = ?")
@@ -683,7 +675,6 @@ pub struct LibraryFilters {
 
 pub async fn library_filters(
     state: &AppState,
-    _scope: &Scope,
     library_id: i64,
 ) -> ApiResult<LibraryFilters> {
     let genre_rows: Vec<(Json<Vec<String>>,)> = sqlx::query_as(
@@ -959,7 +950,8 @@ pub async fn file_path(state: &AppState, _scope: &Scope, file_id: i64) -> ApiRes
     }
 }
 
-/// `Path.expand/1`: absolute (from the working directory), with `.` and `..` resolved.
+/// Absolute (from the working directory), with `.` and `..` resolved; the filesystem is not
+/// consulted, so symlinks stay as they are.
 pub fn expand(path: &str) -> PathBuf {
     let p = Path::new(path);
     let p = if p.is_absolute() {

@@ -1,7 +1,8 @@
 //! Request-body extractors that answer in the API's error shape instead of axum's plain text.
 
-use axum::extract::rejection::{FormRejection, JsonRejection};
-use axum::extract::{FromRequest, Request};
+use axum::extract::rejection::{FormRejection, JsonRejection, QueryRejection};
+use axum::extract::{FromRequest, FromRequestParts, Request};
+use axum::http::request::Parts;
 use serde::de::DeserializeOwned;
 
 use crate::error::ApiError;
@@ -21,6 +22,31 @@ where
         match axum::Json::<T>::from_request(req, state).await {
             Ok(axum::Json(v)) => Ok(Json(v)),
             Err(e) => Err(json_rejection(e)),
+        }
+    }
+}
+
+/// So a handler can take and return the same `Json`.
+impl<T: serde::Serialize> axum::response::IntoResponse for Json<T> {
+    fn into_response(self) -> axum::response::Response {
+        axum::Json(self.0).into_response()
+    }
+}
+
+/// A typed query string; a value that doesn't fit `T` is a 400 "Invalid request".
+pub struct Query<T>(pub T);
+
+impl<S, T> FromRequestParts<S> for Query<T>
+where
+    T: DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        match axum::extract::Query::<T>::from_request_parts(parts, state).await {
+            Ok(axum::extract::Query(v)) => Ok(Query(v)),
+            Err(e) => Err(query_rejection(e)),
         }
     }
 }
@@ -51,6 +77,10 @@ fn json_rejection(e: JsonRejection) -> ApiError {
         _ => e.body_text(),
     };
     ApiError::invalid_field("body", &message)
+}
+
+fn query_rejection(e: QueryRejection) -> ApiError {
+    ApiError::invalid_field("query", &e.body_text())
 }
 
 fn form_rejection(e: FormRejection) -> ApiError {

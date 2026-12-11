@@ -1,7 +1,5 @@
-//! test/thalia_web/controllers/api/{item_controller,item_json,browse_api}_test.exs: the browsing
-//! API end to end, as an app would use it. JSON responses are checked against
-//! priv/openapi.yaml. (The account, preferences and artwork parts of browse_api are the auth
-//! side's: /me and images.)
+//! The browsing API end to end, as an app would use it. JSON responses are checked against
+//! priv/openapi.yaml.
 
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};

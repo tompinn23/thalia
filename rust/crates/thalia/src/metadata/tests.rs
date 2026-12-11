@@ -14,7 +14,6 @@ use crate::db::Ts;
 use crate::db::models::MetadataProvider;
 use crate::metadata::refresh;
 use crate::scanner::tests::{MEDIA, library, wait_for_completed};
-use crate::scope::Scope;
 use crate::state::AppState;
 use crate::testing;
 
@@ -66,8 +65,12 @@ async fn insert_item(
     .unwrap()
 }
 
-async fn add_provider(state: &AppState, scope: &Scope, kind: &str, url: Option<&str>, key: &str) { crate::metadata::create_provider(state, scope, crate::metadata::ProviderAttrs { kind: Some(kind.into()), name: Some(kind.into()), url: url.map(str::to_string), api_key: Some(key.into()), enabled: None, }) .await
+async fn add_provider(state: &AppState, kind: &str, url: Option<&str>, key: &str) {
+    let new = serde_json::from_value(json!({
+        "kind": kind, "name": kind, "url": url, "api_key": key
+    }))
     .unwrap();
+    crate::metadata::create_provider(state, new).await.unwrap();
 }
 
 async fn meta(state: &AppState, item_id: i64) -> crate::db::models::ItemMetadata {
@@ -118,9 +121,7 @@ async fn sonarr_fills_a_show_its_seasons_and_episodes() {
 
     let t = testing::app().await;
     let lib = library(&t.state, &t.dir.path().join("tv"), "TV", "shows", None).await;
-    let admin = testing::user(&t.state, "root", "admin").await;
-    let scope = Scope::for_user(admin);
-    add_provider(&t.state, &scope, "sonarr", Some(&url), "secret").await;
+    add_provider(&t.state, "sonarr", Some(&url), "secret").await;
 
     let show = insert_item(&t.state, lib, None, "show:firefly", "show", "Firefly", Some(2002), (None, None)) .await;
     let season = insert_item(&t.state, lib, Some(show), "show:firefly/season:1", "season", "Season 1", None, (Some(1), None)) .await;
@@ -214,9 +215,7 @@ async fn radarr_and_fanart_fill_a_movie_and_a_bad_key_is_a_failure_not_a_crash()
         None,
     )
     .await;
-    let admin = testing::user(&t.state, "root", "admin").await;
-    let scope = Scope::for_user(admin);
-    add_provider(&t.state, &scope, "radarr", Some(&radarr_url), "secret").await;
+    add_provider(&t.state, "radarr", Some(&radarr_url), "secret").await;
     // Set straight in the table: the form never keeps a fanart.tv URL, tests point it at a mock.
     let now = Ts::now();
     sqlx::query(
@@ -230,7 +229,7 @@ async fn radarr_and_fanart_fill_a_movie_and_a_bad_key_is_a_failure_not_a_crash()
     .await
     .unwrap();
     // A Sonarr with the wrong key: skipped for the whole refresh.
-    add_provider(&t.state, &scope, "sonarr", Some(&radarr_url), "wrong").await;
+    add_provider(&t.state, "sonarr", Some(&radarr_url), "wrong").await;
     sqlx::query("UPDATE metadata_providers SET position = 3 WHERE kind = 'sonarr'")
         .execute(t.state.db())
         .await
@@ -278,11 +277,9 @@ async fn test_provider_reports_a_rejected_key() {
     );
     let url = serve(radarr).await;
     let t = testing::app().await;
-    let admin = testing::user(&t.state, "root", "admin").await;
-    let scope = Scope::for_user(admin);
-    add_provider(&t.state, &scope, "radarr", Some(&url), "secret").await;
-    add_provider(&t.state, &scope, "radarr", Some(&url), "nope").await;
-    let all = crate::metadata::list_providers(&t.state, &scope)
+    add_provider(&t.state, "radarr", Some(&url), "secret").await;
+    add_provider(&t.state, "radarr", Some(&url), "nope").await;
+    let all = crate::metadata::list_providers(&t.state)
         .await
         .unwrap();
     let find = |k: &str| -> &MetadataProvider {
@@ -300,44 +297,23 @@ async fn test_provider_reports_a_rejected_key() {
 #[tokio::test]
 async fn provider_validation_follows_the_changeset() {
     let t = testing::app().await;
-    let admin = testing::user(&t.state, "root", "admin").await;
-    let scope = Scope::for_user(admin);
-    let bad = |attrs| async {
-        match crate::metadata::create_provider(&t.state, &scope, attrs).await {
+    let new = |body: serde_json::Value| serde_json::from_value(body).unwrap();
+    let bad = |body| async {
+        match crate::metadata::create_provider(&t.state, new(body)).await {
             Err(crate::metadata::ProviderError::Invalid(e)) => e,
             other => panic!("{other:?}"),
         }
     };
-    let e = bad(crate::metadata::ProviderAttrs {
-        kind: Some("sonarr".into()),
-        name: Some("S".into()),
-        url: Some("not a url".into()),
-        api_key: Some(" k ".into()),
-        enabled: None,
-    })
-    .await;
-    assert_eq!(
-        e.get("url"),
-        ["must be an http:// or https:// address, without spaces"]
-    );
-    let e = bad(crate::metadata::ProviderAttrs {
-        kind: Some("local".into()),
-        name: Some("L".into()),
-        ..Default::default()
-    })
-    .await;
-    assert_eq!(e.get("kind"), ["must be Sonarr, Radarr or fanart.tv"]);
+    let e = bad(json!({"kind": "sonarr", "name": "S", "url": "not a url", "api_key": " k "})).await;
+    assert!(e.has("url") && !e.has("api_key"));
+    let e = bad(json!({"kind": "radarr", "name": " ", "url": "http://x"})).await;
+    assert!(e.has("name") && e.has("api_key"));
+    // The local provider can't be added.
+    assert!(serde_json::from_value::<crate::metadata::NewProvider>(json!({"kind": "local", "name": "L"})).is_err());
 
     let ok = crate::metadata::create_provider(
         &t.state,
-        &scope,
-        crate::metadata::ProviderAttrs {
-            kind: Some("fanart".into()),
-            name: Some("F".into()),
-            url: Some("http://ignored".into()),
-            api_key: Some(" key ".into()),
-            enabled: None,
-        },
+        new(json!({"kind": "fanart", "name": "F", "url": "http://ignored", "api_key": " key "})),
     )
     .await
     .unwrap();
@@ -351,13 +327,13 @@ async fn provider_validation_follows_the_changeset() {
         .await
         .unwrap();
     assert!(matches!(
-        crate::metadata::delete_provider(&t.state, &scope, local).await,
+        crate::metadata::delete_provider(&t.state, local).await,
         Err(crate::metadata::ProviderError::LocalProvider)
     ));
-    crate::metadata::reorder_providers(&t.state, &scope, &[ok.id, local])
+    crate::metadata::reorder_providers(&t.state, &[ok.id, local])
         .await
         .unwrap();
-    let order: Vec<i64> = crate::metadata::list_providers(&t.state, &scope)
+    let order: Vec<i64> = crate::metadata::list_providers(&t.state)
         .await
         .unwrap()
         .iter()
@@ -365,7 +341,7 @@ async fn provider_validation_follows_the_changeset() {
         .collect();
     assert_eq!(order, vec![ok.id, local]);
     assert!(matches!(
-        crate::metadata::reorder_providers(&t.state, &scope, &[local]).await,
+        crate::metadata::reorder_providers(&t.state, &[local]).await,
         Err(crate::metadata::ProviderError::NotFound)
     ));
 }
@@ -392,9 +368,7 @@ async fn a_scan_reads_nfo_and_artwork_beside_the_media_and_an_admin_refresh_runs
 
     let mut events = t.state.events.subscribe();
     let lib = library(&t.state, &dir, "Movies", "movies", None).await;
-    let admin = testing::user(&t.state, "root", "admin").await;
-    let scope = Scope::for_user(admin);
-    crate::libraries::start_scan(&t.state, &scope, lib)
+    crate::libraries::start_scan(&t.state, lib)
         .await
         .unwrap();
     wait_for_completed(&mut events, lib).await;
@@ -416,7 +390,7 @@ async fn a_scan_reads_nfo_and_artwork_beside_the_media_and_an_admin_refresh_runs
 
     // The admin's refresh: running, then done.
     let mut events = t.state.events.subscribe();
-    crate::metadata::refresh_library(&t.state, &scope, lib)
+    crate::metadata::refresh_library(&t.state, lib)
         .await
         .unwrap();
     let mut seen = vec![];
@@ -437,7 +411,7 @@ async fn a_scan_reads_nfo_and_artwork_beside_the_media_and_an_admin_refresh_runs
     assert!(t.state.services.metadata_refresher.running().is_empty());
 
     assert!(matches!(
-        crate::metadata::refresh_library(&t.state, &scope, 9999).await,
+        crate::metadata::refresh_library(&t.state, 9999).await,
         Err(crate::metadata::RefreshError::NotFound)
     ));
 }

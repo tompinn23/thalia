@@ -45,7 +45,7 @@ fn sized(mut s: MediaStream, width: i64, height: i64) -> MediaStream {
 
 fn decide(f: &MediaFile, codecs: serde_json::Value) -> Decision {
     let streaming: Vec<String> = codecs.as_object().unwrap().keys().cloned().collect();
-    let request = PlaybackRequest::new(&json!({
+    let request = serde_json::from_value::<PlaybackRequest>(json!({
         "device": {
             "name": "t",
             "codecs": codecs,

@@ -1,5 +1,4 @@
-//! Announces the server on the local network over mDNS / DNS-SD (Thalia.Discovery, with
-//! mdns-sd), so apps find it without an address being typed: service `_calliope._tcp`, named
+//! Announces the server on the local network over mDNS / DNS-SD (with mdns-sd), so apps find it without an address being typed: service `_calliope._tcp`, named
 //! after the server's name, on the API's port. Its TXT records are `id`, `version` and `url` as
 //! [`crate::server::system_info`] gives them, and `api` (`/api/v1`). A client asks that for the
 //! server's other addresses (`endpoints`).

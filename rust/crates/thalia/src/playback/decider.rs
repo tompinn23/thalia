@@ -332,7 +332,7 @@ fn deliver_subtitle(
     let default = SubtitlePolicy::default();
     let policy = device.subtitles.as_ref().unwrap_or(&default);
     let text = text_subtitle(s.codec.as_deref());
-    let burn_text = text && has_video && policy.burn && burns(&policy.burn_text, s.complexity);
+    let burn_text = text && has_video && policy.burn && burns(policy.burn_text.as_str(), s.complexity);
     let complexity = s.complexity.map(Complexity::as_str).unwrap_or("");
 
     if device.codecs.contains_key(codec(s)) {
@@ -559,7 +559,7 @@ fn direct_play(device: &Device, container: Option<&str>, codecs: &[&str]) -> boo
         return false;
     };
     device.direct_play.iter().any(|option| {
-        option.container == container && codecs.iter().all(|c| option.codecs.iter().any(|o| o == c))
+        option.container.as_str() == container && codecs.iter().all(|c| option.codecs.iter().any(|o| o == c))
     })
 }
 

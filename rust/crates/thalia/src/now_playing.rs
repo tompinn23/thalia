@@ -1,5 +1,4 @@
-//! Who is playing what, for the admins' now-playing list (Thalia.NowPlaying,
-//! `server::now_playing`). A player is known from the playback request that started it (the
+//! Who is playing what, for the admins' now-playing list (`server::now_playing`). A player is known from the playback request that started it (the
 //! playback module calls [`NowPlaying::started`]) and the progress reports it sends while it
 //! plays (`media::report_progress` calls [`NowPlaying::progress`]): direct play is a plain file
 //! download, so nothing else says it's still there.
@@ -25,8 +24,7 @@ pub struct Track {
     pub copy: bool,
 }
 
-/// What the playback decision chose, as far as the now-playing list shows it (the parts of
-/// Thalia.Playback.Decision it reads).
+/// What the playback decision chose, as far as the now-playing list shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decision {
     pub file_id: i64,

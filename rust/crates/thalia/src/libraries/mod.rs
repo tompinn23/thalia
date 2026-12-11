@@ -1,33 +1,80 @@
-//! Managing libraries (Thalia.Libraries, admin): adding, renaming and deleting them, their
-//! folders, scans, timed scans, trickplay and naming templates. See `media::Library` and the
-//! `scans` rows (`db::models::Scan`).
+//! Managing libraries (admin): adding, renaming and deleting them, their folders, scans, timed
+//! scans, trickplay and naming templates. See `media::Library` and the `scans` rows
+//! (`db::models::Scan`).
 //!
 //! ## Scans
 //!
-//! [`start_scan`] queues a scan the way Thalia.Scanner did: a `scans` row, `queued`, unless one
-//! is queued or running for the library already, then hands it to the scanner
-//! (`scanner::enqueue`). The scanner keeps the row up to date as it goes and tells subscribers
-//! with [`broadcast_scan`]: `state.events` topic `"scans"`, event `"scan"`, the API's `Scan` as
-//! payload (what `/api/v1/scans/events` streams).
-//!
+//! [`start_scan`] queues a `scans` row, `queued`, unless one is queued or running for the library
+//! already, then hands it to the scanner (`scanner::enqueue`). The scanner keeps the row up to
+//! date as it goes and tells subscribers with [`broadcast_scan`]: `state.events` topic
+//! `"scans"`, event `"scan"`, the API's `Scan` as payload (what `/api/v1/scans/events`
+//! streams).
 
 pub mod naming;
 
 use std::path::{Component, Path};
 
-use serde_json::{Map, Value, json};
+use serde::Deserialize;
+use serde_json::{Value, json};
 
-use crate::db::models::{self, Scan};
+use crate::db::models::Scan;
 use crate::db::{Pool, Ts, TsUsec};
-use crate::error::{ApiError, ApiResult};
+use crate::error::ApiError;
 use crate::media::{self, Library, LibraryNaming};
-use crate::scope::Scope;
 use crate::state::AppState;
+use crate::validation::FieldErrors;
 
 pub const SCANS_TOPIC: &str = "scans";
 const RECENT_SCANS: i64 = 20;
 
-/// The API's `Scan` (ScanJSON.data/1): the payload of scan events too.
+#[derive(Debug, thiserror::Error)]
+pub enum LibraryError {
+    #[error("not found")]
+    NotFound,
+    #[error("invalid: {0}")]
+    Invalid(FieldErrors),
+    /// Folders inside (or around) one another library already reads: 409.
+    #[error("folders overlap: {}", .0.join("; "))]
+    Overlap(Vec<String>),
+    #[error("a library keeps at least one folder")]
+    LastRoot,
+    #[error("trickplay is turned off")]
+    TrickplayDisabled,
+    #[error("library {library_id} is already being scanned (scan {scan_id})")]
+    AlreadyScanning { library_id: i64, scan_id: i64 },
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+    #[error(transparent)]
+    Other(#[from] anyhow::Error),
+}
+
+impl From<FieldErrors> for LibraryError {
+    fn from(e: FieldErrors) -> Self {
+        LibraryError::Invalid(e)
+    }
+}
+
+impl From<LibraryError> for ApiError {
+    fn from(e: LibraryError) -> Self {
+        match e {
+            LibraryError::NotFound => ApiError::not_found(),
+            LibraryError::Invalid(fields) => fields.into(),
+            LibraryError::Overlap(overlaps) => ApiError::conflict(overlaps.join("; ")),
+            LibraryError::LastRoot => ApiError::last_root(),
+            LibraryError::TrickplayDisabled => ApiError::trickplay_disabled(),
+            LibraryError::AlreadyScanning {
+                library_id,
+                scan_id,
+            } => ApiError::already_scanning(library_id, scan_id),
+            LibraryError::Db(e) => e.into(),
+            LibraryError::Other(e) => e.into(),
+        }
+    }
+}
+
+type Result<T, E = LibraryError> = std::result::Result<T, E>;
+
+/// The API's `Scan`; the payload of scan events too.
 pub fn scan_json(scan: &Scan) -> Value {
     json!({
         "id": scan.id,
@@ -53,25 +100,6 @@ pub fn broadcast_scan(state: &AppState, scan: &Scan) {
     state.events.publish(SCANS_TOPIC, "scan", scan_json(scan));
 }
 
-/// A library with its recent scans, for an admin page.
-#[derive(Clone, Debug)]
-pub struct AdminLibrary {
-    pub library: Library,
-    pub scans: Vec<Scan>,
-}
-
-/// Every library, by name, with its newest scans first (at most 20).
-pub async fn list_admin_libraries(state: &AppState, scope: &Scope) -> ApiResult<Vec<AdminLibrary>> {
-    let mut libraries = media::list_libraries(state, scope).await?;
-    libraries.sort_by(|a, b| a.name.cmp(&b.name));
-    let mut out = vec![];
-    for library in libraries {
-        let scans = recent_scans(state.db(), library.id).await?;
-        out.push(AdminLibrary { library, scans });
-    }
-    Ok(out)
-}
-
 async fn recent_scans(db: &Pool, library_id: i64) -> sqlx::Result<Vec<Scan>> {
     sqlx::query_as(
         "SELECT * FROM scans WHERE library_id = ? ORDER BY queued_at DESC, id DESC LIMIT ?",
@@ -82,82 +110,13 @@ async fn recent_scans(db: &Pool, library_id: i64) -> sqlx::Result<Vec<Scan>> {
     .await
 }
 
-async fn fetch_library(db: &Pool, library_id: i64) -> ApiResult<Library> {
+async fn fetch_library(db: &Pool, library_id: i64) -> Result<Library> {
     media::load_library(db, library_id)
         .await?
-        .ok_or_else(ApiError::not_found)
+        .ok_or(LibraryError::NotFound)
 }
 
-// ---- validation, as the Ecto changesets did it ----
-
-/// Errors by field, nested for roots and naming as Ecto's `traverse_errors` nests them.
-#[derive(Default)]
-struct Errors {
-    fields: Map<String, Value>,
-    /// Folders overlapping another library's, which the API answers with 409.
-    overlaps: Vec<String>,
-}
-
-impl Errors {
-    fn add(&mut self, field: &str, message: impl Into<String>) {
-        let entry = self
-            .fields
-            .entry(field.to_string())
-            .or_insert_with(|| Value::Array(vec![]));
-        if let Value::Array(list) = entry {
-            list.push(Value::String(message.into()));
-        }
-    }
-
-    fn overlap(&mut self, field: &str, message: String) {
-        self.add(field, message.clone());
-        self.overlaps.push(message);
-    }
-
-    /// 409 with the overlaps when there are any (they're added last first, as Ecto lists them),
-    /// else 400 with the errors; Ok when there are none.
-    fn result(self) -> ApiResult<()> {
-        if !self.overlaps.is_empty() {
-            let mut overlaps = self.overlaps;
-            overlaps.reverse();
-            return Err(ApiError::conflict(overlaps.join("; ")));
-        }
-        if self.fields.is_empty() {
-            Ok(())
-        } else {
-            Err(ApiError::bad_request("Invalid request").with_details(self.fields))
-        }
-    }
-}
-
-fn validate_interval(errors: &mut Errors, minutes: Option<i64>) {
-    match minutes {
-        Some(n) if n < 5 => errors.add(
-            "scan_interval_minutes",
-            "must be greater than or equal to 5",
-        ),
-        Some(n) if n > 525_600 => errors.add(
-            "scan_interval_minutes",
-            "must be less than or equal to 525600",
-        ),
-        _ => {}
-    }
-}
-
-fn validate_naming(errors: &mut Errors, naming: Option<LibraryNaming>) -> Option<LibraryNaming> {
-    let naming = naming?;
-    match naming::validate(naming) {
-        Ok(n) => Some(n),
-        Err(fields) => {
-            let nested: Map<String, Value> =
-                fields.into_iter().map(|(k, v)| (k, json!(v))).collect();
-            errors.fields.insert("naming".into(), Value::Object(nested));
-            None
-        }
-    }
-}
-
-/// A folder path as stored: expanded (Path.expand/1), and why it can't be used, if it can't.
+/// A folder path as stored (expanded), and why it can't be used, if it can't.
 fn check_root(path: &str) -> (String, Option<String>) {
     let expanded = media::expand(path).to_string_lossy().into_owned();
     let error = match std::fs::read_dir(&expanded) {
@@ -193,79 +152,119 @@ async fn existing_roots(db: &Pool) -> sqlx::Result<Vec<String>> {
     Ok(rows.into_iter().map(|(p,)| p).collect())
 }
 
+/// A folder that can be used: it exists, can be read, and overlaps none of `taken`. Returns the
+/// stored (expanded) path.
+fn check_new_root(
+    field: &str,
+    path: &str,
+    taken: &[String],
+    errors: &mut FieldErrors,
+    overlaps: &mut Vec<String>,
+) -> Option<String> {
+    if path.trim().is_empty() {
+        errors.add(field, "can't be blank");
+        return None;
+    }
+    let (expanded, error) = check_root(path);
+    if let Some(e) = error {
+        errors.add(field, format!("{expanded} {e}"));
+        return None;
+    }
+    for other in taken {
+        if overlap(&expanded, other) {
+            overlaps.push(format!("{expanded} overlaps {other}"));
+        }
+    }
+    Some(expanded)
+}
+
+fn validate_interval(errors: &mut FieldErrors, minutes: Option<i64>) {
+    if let Some(n) = minutes {
+        errors.check(
+            (5..=525_600).contains(&n),
+            "scan_interval_minutes",
+            "must be between 5 and 525600",
+        );
+    }
+}
+
 // ---- libraries ----
 
-/// What a new library is made from (the API's `CreateLibrary`, already typed).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LibraryType {
+    Movies,
+    Shows,
+}
+
+impl LibraryType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LibraryType::Movies => "movies",
+            LibraryType::Shows => "shows",
+        }
+    }
+}
+
+/// The API's `CreateLibrary`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NewLibrary {
-    pub name: Option<String>,
-    /// "movies" or "shows".
-    pub library_type: Option<String>,
-    /// Absolute paths that don't overlap another library's.
+    pub name: String,
+    #[serde(rename = "type")]
+    pub library_type: LibraryType,
     pub roots: Vec<String>,
+    #[serde(default)]
     pub naming: Option<LibraryNaming>,
-    /// 5..525600, or None.
+    #[serde(default)]
     pub scan_interval_minutes: Option<i64>,
+    #[serde(default)]
+    pub auto_trickplay: bool,
+}
+
+/// The API's `LibrarySettings`, replaced as a whole.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySettings {
+    #[serde(default)]
+    pub scan_interval_minutes: Option<i64>,
+    #[serde(default)]
     pub auto_trickplay: bool,
 }
 
 /// Adds a library. A folder overlapping one a library already reads is 409; other invalid
 /// input 400.
-pub async fn create_library(
-    state: &AppState,
-    _scope: &Scope,
-    attrs: NewLibrary,
-) -> ApiResult<Library> {
+pub async fn create_library(state: &AppState, attrs: NewLibrary) -> Result<Library> {
     let db = state.db();
-    let mut errors = Errors::default();
-    let name = attrs.name.filter(|n| !n.trim().is_empty());
-    if name.is_none() {
-        errors.add("name", "can't be blank");
-    }
-    match attrs.library_type.as_deref() {
-        None | Some("") => errors.add("type", "can't be blank"),
-        Some("movies" | "shows") => {}
-        Some(_) => errors.add("type", "is invalid"),
-    }
+    let mut errors = FieldErrors::new();
+    errors.check(!attrs.name.trim().is_empty(), "name", "can't be blank");
     validate_interval(&mut errors, attrs.scan_interval_minutes);
-    let naming = validate_naming(&mut errors, attrs.naming);
-
-    let mut paths = vec![];
-    if attrs.roots.is_empty() {
-        errors.add("roots", "can't be blank");
-    } else {
-        let mut nested = vec![];
-        let mut any = false;
-        for root in &attrs.roots {
-            if root.trim().is_empty() {
-                any = true;
-                nested.push(json!({"path": ["can't be blank"]}));
-                continue;
-            }
-            let (expanded, error) = check_root(root);
-            match error {
-                Some(e) => {
-                    any = true;
-                    nested.push(json!({ "path": [e] }));
+    let naming = match attrs.naming.map(naming::clean).transpose() {
+        Ok(n) => n,
+        Err(e) => {
+            for (field, messages) in e.iter() {
+                for m in messages {
+                    errors.add(format!("naming.{field}"), m);
                 }
-                None => nested.push(json!({})),
             }
-            paths.push(expanded);
+            None
         }
-        if any {
-            errors.fields.insert("roots".into(), Value::Array(nested));
-        }
-    }
+    };
+    errors.check(!attrs.roots.is_empty(), "roots", "can't be blank");
 
-    let existing = existing_roots(db).await?;
-    for (i, path) in paths.iter().enumerate() {
-        for other in existing.iter().chain(paths[..i].iter()) {
-            if overlap(path, other) {
-                errors.overlap("roots", format!("{path} overlaps {other}"));
-            }
+    let taken = existing_roots(db).await?;
+    let mut overlaps = vec![];
+    let mut paths: Vec<String> = vec![];
+    for root in &attrs.roots {
+        let others: Vec<String> = taken.iter().chain(&paths).cloned().collect();
+        if let Some(path) = check_new_root("roots", root, &others, &mut errors, &mut overlaps) {
+            paths.push(path);
         }
     }
-    errors.result()?;
+    errors.into_result()?;
+    if !overlaps.is_empty() {
+        return Err(LibraryError::Overlap(overlaps));
+    }
 
     let now = Ts::now();
     let mut tx = db.begin().await?;
@@ -273,8 +272,8 @@ pub async fn create_library(
         "INSERT INTO libraries (name, type, naming, scan_interval_minutes, auto_trickplay, inserted_at, updated_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
     )
-    .bind(name)
-    .bind(attrs.library_type)
+    .bind(&attrs.name)
+    .bind(attrs.library_type.as_str())
     .bind(naming.map(sqlx::types::Json))
     .bind(attrs.scan_interval_minutes)
     .bind(attrs.auto_trickplay)
@@ -283,40 +282,39 @@ pub async fn create_library(
     .fetch_one(&mut *tx)
     .await?;
     for path in &paths {
-        sqlx::query("INSERT INTO library_roots (library_id, path, inserted_at) VALUES (?, ?, ?)")
-            .bind(id)
-            .bind(path)
-            .bind(now)
-            .execute(&mut *tx)
-            .await
-            .map_err(unique_path)?;
+        insert_root(&mut tx, id, path).await?;
     }
     tx.commit().await?;
     fetch_library(db, id).await
 }
 
-/// `unique_constraint(:path)`: a folder another library has.
-fn unique_path(e: sqlx::Error) -> ApiError {
-    match &e {
-        sqlx::Error::Database(d) if d.is_unique_violation() => {
-            ApiError::invalid_field("path", "has already been taken")
-        }
-        _ => e.into(),
-    }
+async fn insert_root(
+    conn: &mut sqlx::SqliteConnection,
+    library_id: i64,
+    path: &str,
+) -> Result<()> {
+    sqlx::query("INSERT INTO library_roots (library_id, path, inserted_at) VALUES (?, ?, ?)")
+        .bind(library_id)
+        .bind(path)
+        .bind(Ts::now())
+        .execute(conn)
+        .await
+        .map_err(|e| match &e {
+            // Another library has the folder already.
+            sqlx::Error::Database(d) if d.is_unique_violation() => {
+                LibraryError::from(FieldErrors::one("path", "has already been taken"))
+            }
+            _ => e.into(),
+        })?;
+    Ok(())
 }
 
-/// Renames a library.
-pub async fn rename_library(
-    state: &AppState,
-    _scope: &Scope,
-    library_id: i64,
-    name: Option<String>,
-) -> ApiResult<Library> {
+pub async fn rename_library(state: &AppState, library_id: i64, name: &str) -> Result<Library> {
     let db = state.db();
     let library = fetch_library(db, library_id).await?;
-    let Some(name) = name.filter(|n| !n.trim().is_empty()) else {
-        return Err(ApiError::invalid_field("name", "can't be blank"));
-    };
+    if name.trim().is_empty() {
+        return Err(FieldErrors::one("name", "can't be blank").into());
+    }
     if name != library.name {
         sqlx::query("UPDATE libraries SET name = ?, updated_at = ? WHERE id = ?")
             .bind(name)
@@ -331,14 +329,7 @@ pub async fn rename_library(
 /// Deletes a library and everything the server knows about it: its files, titles, scans,
 /// metadata, and users' progress on and list entries for its titles. The files on disk are left
 /// alone. Every table under libraries deletes on cascade.
-///
-/// Thalia stopped the library's scan, metadata refresh and segment detection first; those
-/// queues are other modules' (scanner, metadata, segments), which find the library gone.
-pub async fn delete_library(
-    state: &AppState,
-    _scope: &Scope,
-    library_id: i64,
-) -> ApiResult<Library> {
+pub async fn delete_library(state: &AppState, library_id: i64) -> Result<Library> {
     let db = state.db();
     let library = fetch_library(db, library_id).await?;
     // Stop the library's scan, metadata refresh and intro detection first, so they don't
@@ -355,58 +346,35 @@ pub async fn delete_library(
 
 /// Adds a folder that doesn't overlap another library's, and starts a scan to read it. A scan
 /// already queued or running doesn't see it: the next one does.
-pub async fn add_root(
-    state: &AppState,
-    _scope: &Scope,
-    library_id: i64,
-    path: &str,
-) -> ApiResult<Library> {
+pub async fn add_root(state: &AppState, library_id: i64, path: &str) -> Result<Library> {
     let db = state.db();
     let library = fetch_library(db, library_id).await?;
-    let mut errors = Errors::default();
-    let expanded = if path.trim().is_empty() {
-        errors.add("path", "can't be blank");
-        None
-    } else {
-        let (expanded, error) = check_root(path);
-        if let Some(e) = error {
-            errors.add("path", e);
-        }
-        for other in existing_roots(db).await? {
-            if overlap(&expanded, &other) {
-                errors.overlap("path", format!("{expanded} overlaps {other}"));
-            }
-        }
-        Some(expanded)
-    };
-    errors.result()?;
-    sqlx::query("INSERT INTO library_roots (library_id, path, inserted_at) VALUES (?, ?, ?)")
-        .bind(library.id)
-        .bind(expanded)
-        .bind(Ts::now())
-        .execute(db)
-        .await
-        .map_err(unique_path)?;
+    let mut errors = FieldErrors::new();
+    let mut overlaps = vec![];
+    let taken = existing_roots(db).await?;
+    let expanded = check_new_root("path", path, &taken, &mut errors, &mut overlaps);
+    errors.into_result()?;
+    if !overlaps.is_empty() {
+        return Err(LibraryError::Overlap(overlaps));
+    }
+    if let Some(expanded) = expanded {
+        insert_root(&mut *db.acquire().await?, library.id, &expanded).await?;
+    }
     rescan(state, library.id).await
 }
 
 /// Removes a folder; its files leave the library at the next scan, which this starts. A library
-/// keeps at least one folder (`last_root`).
-pub async fn remove_root(
-    state: &AppState,
-    _scope: &Scope,
-    library_id: i64,
-    root_id: i64,
-) -> ApiResult<Library> {
+/// keeps at least one folder.
+pub async fn remove_root(state: &AppState, library_id: i64, root_id: i64) -> Result<Library> {
     let db = state.db();
     let library = fetch_library(db, library_id).await?;
     let root = library
         .roots
         .iter()
         .find(|r| r.id == root_id)
-        .ok_or_else(ApiError::not_found)?;
+        .ok_or(LibraryError::NotFound)?;
     if library.roots.len() == 1 {
-        return Err(ApiError::last_root());
+        return Err(LibraryError::LastRoot);
     }
     sqlx::query("DELETE FROM library_roots WHERE id = ?")
         .bind(root.id)
@@ -417,37 +385,29 @@ pub async fn remove_root(
 
 /// Scans a library whose folders changed, and returns it with its folders now. A scan already
 /// queued or running is fine: the folders are saved either way.
-async fn rescan(state: &AppState, library_id: i64) -> ApiResult<Library> {
+async fn rescan(state: &AppState, library_id: i64) -> Result<Library> {
     let _queued_or_running = queue_scan(state, library_id).await?;
     fetch_library(state.db(), library_id).await
 }
 
-/// Timed scans and automatic trickplay (the API's `LibrarySettings`), replaced as a whole.
-/// `auto_trickplay` None is "can't be blank".
 pub async fn update_automation(
     state: &AppState,
-    _scope: &Scope,
     library_id: i64,
-    scan_interval_minutes: Option<i64>,
-    auto_trickplay: Option<bool>,
-) -> ApiResult<Library> {
+    settings: LibrarySettings,
+) -> Result<Library> {
     let db = state.db();
     let library = fetch_library(db, library_id).await?;
-    let mut errors = Errors::default();
-    if auto_trickplay.is_none() {
-        errors.add("auto_trickplay", "can't be blank");
-    }
-    validate_interval(&mut errors, scan_interval_minutes);
-    errors.result()?;
-    let auto_trickplay = auto_trickplay.unwrap_or(false);
-    if (scan_interval_minutes, auto_trickplay)
+    let mut errors = FieldErrors::new();
+    validate_interval(&mut errors, settings.scan_interval_minutes);
+    errors.into_result()?;
+    if (settings.scan_interval_minutes, settings.auto_trickplay)
         != (library.scan_interval_minutes, library.auto_trickplay)
     {
         sqlx::query(
             "UPDATE libraries SET scan_interval_minutes = ?, auto_trickplay = ?, updated_at = ? WHERE id = ?",
         )
-        .bind(scan_interval_minutes)
-        .bind(auto_trickplay)
+        .bind(settings.scan_interval_minutes)
+        .bind(settings.auto_trickplay)
         .bind(Ts::now())
         .bind(library.id)
         .execute(db)
@@ -460,18 +420,15 @@ pub async fn update_automation(
 /// or file names. The next scan uses them.
 pub async fn update_naming(
     state: &AppState,
-    _scope: &Scope,
     library_id: i64,
-    naming: Option<LibraryNaming>,
-) -> ApiResult<Library> {
+    naming: LibraryNaming,
+) -> Result<Library> {
     let db = state.db();
     let library = fetch_library(db, library_id).await?;
-    let mut errors = Errors::default();
-    let naming = validate_naming(&mut errors, naming);
-    errors.result()?;
-    if naming != library.naming {
+    let naming = naming::clean(naming)?;
+    if Some(&naming) != library.naming.as_ref() {
         sqlx::query("UPDATE libraries SET naming = ?, updated_at = ? WHERE id = ?")
-            .bind(naming.map(sqlx::types::Json))
+            .bind(sqlx::types::Json(naming))
             .bind(Ts::now())
             .bind(library.id)
             .execute(db)
@@ -482,18 +439,24 @@ pub async fn update_naming(
 
 // ---- scans ----
 
-/// Queues a scan: `already_scanning` (409, with the scan's id) when one is queued or running.
-pub async fn start_scan(state: &AppState, _scope: &Scope, library_id: i64) -> ApiResult<Scan> {
+/// Queues a scan; a library scans once at a time, so one queued or running is an error.
+pub async fn start_scan(state: &AppState, library_id: i64) -> Result<Scan> {
     let library = fetch_library(state.db(), library_id).await?;
     match queue_scan(state, library.id).await? {
         Ok(scan) => Ok(scan),
-        Err(active) => Err(ApiError::already_scanning(library.id, active.id)),
+        Err(active) => Err(LibraryError::AlreadyScanning {
+            library_id: library.id,
+            scan_id: active.id,
+        }),
     }
 }
 
 /// The `scans` row for a new scan, unless one is queued or running already (that one is the
 /// error); a new one is announced and handed to the scanner.
-pub async fn queue_scan(state: &AppState, library_id: i64) -> sqlx::Result<Result<Scan, Scan>> {
+pub async fn queue_scan(
+    state: &AppState,
+    library_id: i64,
+) -> sqlx::Result<std::result::Result<Scan, Scan>> {
     let db = state.db();
     // One statement, so two requests at once can't both queue one.
     let scan: Option<Scan> = sqlx::query_as(
@@ -526,48 +489,33 @@ pub async fn queue_scan(state: &AppState, library_id: i64) -> sqlx::Result<Resul
 }
 
 /// The library's newest scans (at most 20), newest first.
-pub async fn list_scans(state: &AppState, _scope: &Scope, library_id: i64) -> ApiResult<Vec<Scan>> {
+pub async fn list_scans(state: &AppState, library_id: i64) -> Result<Vec<Scan>> {
     let library = fetch_library(state.db(), library_id).await?;
     Ok(recent_scans(state.db(), library.id).await?)
 }
 
 /// Every scan queued or running now, oldest first.
-pub async fn list_active_scans(state: &AppState, _scope: &Scope) -> ApiResult<Vec<Scan>> {
-    Ok(sqlx::query_as(
-        "SELECT * FROM scans WHERE status IN ('queued', 'running') ORDER BY queued_at, id",
-    )
-    .fetch_all(state.db())
-    .await?)
+pub async fn list_active_scans(state: &AppState) -> sqlx::Result<Vec<Scan>> {
+    sqlx::query_as("SELECT * FROM scans WHERE status IN ('queued', 'running') ORDER BY queued_at, id")
+        .fetch_all(state.db())
+        .await
 }
 
-/// One scan, or None.
-pub async fn get_scan(state: &AppState, _scope: &Scope, scan_id: i64) -> ApiResult<Option<Scan>> {
-    Ok(sqlx::query_as("SELECT * FROM scans WHERE id = ?")
+pub async fn get_scan(state: &AppState, scan_id: i64) -> sqlx::Result<Option<Scan>> {
+    sqlx::query_as("SELECT * FROM scans WHERE id = ?")
         .bind(scan_id)
         .fetch_optional(state.db())
-        .await?)
+        .await
 }
 
 /// Queues trickplay (seek-bar thumbnails) for the library's files that have none, retrying those
-/// that failed. Returns how many files were queued (0 when all are made or queued);
-/// `trickplay_disabled` when it's turned off.
-pub async fn queue_trickplay(
-    state: &AppState,
-    _scope: &Scope,
-    library_id: i64,
-) -> ApiResult<usize> {
+/// that failed. Returns how many files were queued (0 when all are made or queued).
+pub async fn queue_trickplay(state: &AppState, library_id: i64) -> Result<usize> {
     let library = fetch_library(state.db(), library_id).await?;
     if !state.settings().trickplay_enabled {
-        return Err(ApiError::trickplay_disabled());
+        return Err(LibraryError::TrickplayDisabled);
     }
     Ok(crate::trickplay::enqueue_library(state, library.id).await?)
-}
-
-/// A library row's naming as the API has it, for callers holding a bare row.
-pub fn naming_of(row: &models::Library) -> Option<LibraryNaming> {
-    row.naming
-        .as_ref()
-        .and_then(|j| serde_json::from_value(j.0.clone()).ok())
 }
 
 #[cfg(test)]

@@ -199,7 +199,7 @@ async fn with_complexity(
         return Ok((files, decision));
     };
     if !(policy.burn
-        && policy.burn_text != "none"
+        && policy.burn_text != crate::media::device::BurnText::None
         && stream.complexity.is_none()
         && decider::text_subtitle(stream.codec.as_deref()))
     {

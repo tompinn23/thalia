@@ -1,12 +1,9 @@
-//! Offline copies (Thalia.Downloads): the server transcodes a movie or episode to a smaller file
-//! the user can save. Stubs in Thalia too: reads return empty data; changes are "not
-//! implemented".
-//!
+//! Offline copies: the server transcodes a movie or episode to a smaller file the user can save.
+//! Not built yet: reads return empty data; changes are "not implemented".
 
 use chrono::{DateTime, Utc};
 
 use crate::error::{ApiError, ApiResult};
-use crate::scope::Scope;
 
 /// A size a download can be made in (the API's `DownloadProfile`). The video is scaled down to
 /// fit `max_width` x `max_height`, never up. Bitrates are caps, in bits/s; `bytes_per_hour` is
@@ -56,21 +53,21 @@ pub struct Download {
 }
 
 /// The sizes a download can be made in.
-pub fn list_profiles(_scope: &Scope) -> Vec<Profile> {
+pub fn list_profiles() -> Vec<Profile> {
     vec![]
 }
 
 /// The user's downloads, newest first.
-pub fn list_downloads(_scope: &Scope) -> Vec<Download> {
+pub fn list_downloads() -> Vec<Download> {
     vec![]
 }
 
 /// Starts making a download of a movie or episode in a profile (high, medium, low).
-pub fn request_download(_scope: &Scope, _item_id: i64, _profile: &str) -> ApiResult<Download> {
+pub fn request_download(_item_id: i64, _profile: &str) -> ApiResult<Download> {
     Err(ApiError::not_implemented())
 }
 
 /// Cancels a download being made, or deletes a finished one.
-pub fn delete_download(_scope: &Scope, _id: &str) -> ApiResult<()> {
+pub fn delete_download(_id: &str) -> ApiResult<()> {
     Err(ApiError::not_implemented())
 }

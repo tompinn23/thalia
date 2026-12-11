@@ -1,4 +1,4 @@
-//! ListController and ItemListJSON: collections and playlists ([`crate::lists`]),
+//! Collections and playlists ([`crate::lists`]),
 //! `/collections` and `/playlists`. For each:
 //!
 //! * `GET /` (`listCollections`, `listPlaylists`), `POST /` (`create...`)
@@ -11,23 +11,26 @@
 //! `library:manage` (and an admin). Playlists are their owner's, and need no scope.
 //!
 
-use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::{Json, Router};
-use serde_json::{Map, Value, json};
+use axum::{Json as JsonOut, Router};
+use serde::Deserialize;
+use serde_json::{Value, json};
 
-use crate::error::{ApiError, ApiResult};
+use crate::error::ApiResult;
 use crate::lists::{self, ItemList, Kind, ListDetails};
 use crate::media::ItemPage;
 use crate::scope::Scope;
 use crate::state::AppState;
+use crate::validation::FieldErrors;
 use crate::web::api::items::page_json;
-use crate::web::api::library_manage::body_params;
 use crate::web::auth::Auth;
+use crate::web::extract::Json;
 use crate::web::params::{self, PageQuery};
+
+const MAX_MEMBERS: usize = 5000;
 
 pub fn routes() -> Router<AppState> {
     let mut r = Router::new();
@@ -38,12 +41,12 @@ pub fn routes() -> Router<AppState> {
         r = r
             .route(
                 path,
-                get(move |s, a| index(s, a, kind)).post(move |s, a, b| create(s, a, b, kind)),
+                get(move |s, a| index(s, a, kind)).post(move |s, a, b| create(s, a, kind, b)),
             )
             .route(
                 &format!("{path}/{{listId}}"),
                 get(move |s, a, p| show(s, a, p, kind))
-                    .patch(move |s, a, p, b| update(s, a, p, b, kind))
+                    .patch(move |s, a, p, b| update(s, a, p, kind, b))
                     .delete(move |s, a, p| delete(s, a, p, kind)),
             )
             .route(
@@ -51,7 +54,7 @@ pub fn routes() -> Router<AppState> {
                 axum::routing::delete(move |s, a, p| remove_item(s, a, p, kind)),
             );
         let items = get(move |s, a, p, q| items(s, a, p, q, kind))
-            .post(move |s, a, p, b| add_items(s, a, p, b, kind));
+            .post(move |s, a, p, b| add_items(s, a, p, kind, b));
         let items = if kind == Kind::Playlist {
             items.put(set_items)
         } else {
@@ -62,41 +65,34 @@ pub fn routes() -> Router<AppState> {
     r
 }
 
-/// Collections: reads take `library:read`, changes `library:manage`. Playlists need no scope.
+/// Collections: reads take `library:read`, changes `library:manage` and an admin. Playlists
+/// need no scope, and are their owner's alone (the queries only find those).
 fn require(scope: &Scope, kind: Kind, read: bool) -> ApiResult<()> {
     match (kind, read) {
         (Kind::Collection, true) => scope.require("library:read"),
-        (Kind::Collection, false) => scope.require("library:manage"),
+        (Kind::Collection, false) => {
+            scope.require("library:manage")?;
+            scope.require_admin()
+        }
         (Kind::Playlist, _) => Ok(()),
     }
 }
 
-async fn index(State(state): State<AppState>, auth: Auth, kind: Kind) -> ApiResult<Json<Value>> {
+async fn index(State(state): State<AppState>, auth: Auth, kind: Kind) -> ApiResult<JsonOut<Value>> {
     require(&auth, kind, true)?;
-    let lists = lists::list_lists(&state, &auth, kind).await?;
-    Ok(Json(lists.iter().map(list_json).collect()))
+    let lists = lists::list_lists(&state, auth.user_id(), kind).await?;
+    Ok(JsonOut(lists.iter().map(list_json).collect()))
 }
 
 async fn create(
     State(state): State<AppState>,
     auth: Auth,
-    body: Bytes,
     kind: Kind,
-) -> ApiResult<(StatusCode, Json<Value>)> {
+    Json(details): Json<ListDetails>,
+) -> ApiResult<(StatusCode, JsonOut<Value>)> {
     require(&auth, kind, false)?;
-    let p = body_params(&body)?;
-    let name = match p.get("name") {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(s)) => s.clone(),
-        Some(_) => return Err(ApiError::invalid_field("name", "is invalid")),
-    };
-    let list = lists::create_list(&state, &auth, kind, &name).await?;
-    let details = ListDetails {
-        name: None,
-        overview: overview(&p)?,
-    };
-    let list = lists::update_list(&state, &auth, kind, list.id, details).await?;
-    Ok((StatusCode::CREATED, Json(list_json(&list))))
+    let list = lists::create_list(&state, auth.user_id(), kind, details).await?;
+    Ok((StatusCode::CREATED, JsonOut(list_json(&list))))
 }
 
 async fn show(
@@ -104,47 +100,24 @@ async fn show(
     auth: Auth,
     Path(list_id): Path<String>,
     kind: Kind,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<JsonOut<Value>> {
     require(&auth, kind, true)?;
     let id = params::id(&list_id)?;
-    let list = lists::get_list(&state, &auth, kind, id)
-        .await?
-        .ok_or_else(ApiError::not_found)?;
-    Ok(Json(list_json(&list.list)))
+    let list = lists::get_list(&state, auth.user_id(), kind, id).await?;
+    Ok(JsonOut(list_json(&list.list)))
 }
 
 async fn update(
     State(state): State<AppState>,
     auth: Auth,
     Path(list_id): Path<String>,
-    body: Bytes,
     kind: Kind,
-) -> ApiResult<Json<Value>> {
+    Json(details): Json<ListDetails>,
+) -> ApiResult<JsonOut<Value>> {
     require(&auth, kind, false)?;
-    let p = body_params(&body)?;
     let id = params::id(&list_id)?;
-    let name = match p.get("name") {
-        None => None,
-        // null is blank, as Ecto casts it.
-        Some(Value::Null) => Some(String::new()),
-        Some(Value::String(s)) => Some(s.clone()),
-        Some(_) => return Err(ApiError::invalid_field("name", "is invalid")),
-    };
-    let details = ListDetails {
-        name,
-        overview: overview(&p)?,
-    };
-    let list = lists::update_list(&state, &auth, kind, id, details).await?;
-    Ok(Json(list_json(&list)))
-}
-
-fn overview(p: &Map<String, Value>) -> ApiResult<Option<Option<String>>> {
-    match p.get("overview") {
-        None => Ok(None),
-        Some(Value::Null) => Ok(Some(None)),
-        Some(Value::String(s)) => Ok(Some(Some(s.clone()))),
-        Some(_) => Err(ApiError::invalid_field("overview", "is invalid")),
-    }
+    let list = lists::update_list(&state, auth.user_id(), kind, id, details).await?;
+    Ok(JsonOut(list_json(&list)))
 }
 
 async fn delete(
@@ -155,7 +128,7 @@ async fn delete(
 ) -> ApiResult<Response> {
     require(&auth, kind, false)?;
     let id = params::id(&list_id)?;
-    lists::delete_list(&state, &auth, kind, id).await?;
+    lists::delete_list(&state, auth.user_id(), kind, id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -165,13 +138,11 @@ async fn items(
     Path(list_id): Path<String>,
     Query(page): Query<PageQuery>,
     kind: Kind,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<JsonOut<Value>> {
     require(&auth, kind, true)?;
     let page = page.page()?;
     let id = params::id(&list_id)?;
-    let list = lists::get_list(&state, &auth, kind, id)
-        .await?
-        .ok_or_else(ApiError::not_found)?;
+    let list = lists::get_list(&state, auth.user_id(), kind, id).await?;
     let total = list.items.len() as i64;
     let items = list
         .items
@@ -179,7 +150,7 @@ async fn items(
         .skip(page.offset as usize)
         .take(page.limit as usize)
         .collect();
-    Ok(Json(page_json(&ItemPage {
+    Ok(JsonOut(page_json(&ItemPage {
         items,
         total,
         limit: page.limit,
@@ -187,19 +158,37 @@ async fn items(
     })))
 }
 
+/// The spec's `ListMembers`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListMembers {
+    item_ids: Vec<i64>,
+}
+
+impl ListMembers {
+    fn validate(&self) -> Result<(), FieldErrors> {
+        let mut errors = FieldErrors::new();
+        errors.check(
+            self.item_ids.len() <= MAX_MEMBERS,
+            "itemIds",
+            "can have at most 5000 items",
+        );
+        errors.into_result()
+    }
+}
+
 async fn add_items(
     State(state): State<AppState>,
     auth: Auth,
     Path(list_id): Path<String>,
-    body: Bytes,
     kind: Kind,
-) -> ApiResult<Json<Value>> {
+    Json(members): Json<ListMembers>,
+) -> ApiResult<JsonOut<Value>> {
     require(&auth, kind, false)?;
-    let p = body_params(&body)?;
+    members.validate()?;
     let id = params::id(&list_id)?;
-    let item_ids = item_ids(&p)?;
-    let added = lists::add_items(&state, &auth, kind, id, &item_ids).await?;
-    Ok(Json(
+    let added = lists::add_items(&state, auth.user_id(), kind, id, &members.item_ids).await?;
+    Ok(JsonOut(
         json!({ "added": added.added, "list": list_json(&added.list) }),
     ))
 }
@@ -208,13 +197,12 @@ async fn set_items(
     State(state): State<AppState>,
     auth: Auth,
     Path(list_id): Path<String>,
-    body: Bytes,
-) -> ApiResult<Json<Value>> {
-    let p = body_params(&body)?;
+    Json(members): Json<ListMembers>,
+) -> ApiResult<JsonOut<Value>> {
+    members.validate()?;
     let id = params::id(&list_id)?;
-    let item_ids = item_ids(&p)?;
-    let list = lists::set_items(&state, &auth, id, &item_ids).await?;
-    Ok(Json(list_json(&list)))
+    let list = lists::set_items(&state, auth.user_id(), id, &members.item_ids).await?;
+    Ok(JsonOut(list_json(&list)))
 }
 
 async fn remove_item(
@@ -226,22 +214,8 @@ async fn remove_item(
     require(&auth, kind, false)?;
     let id = params::id(&list_id)?;
     let item_id = params::id(&item_id)?;
-    lists::remove_item(&state, &auth, kind, id, item_id).await?;
+    lists::remove_item(&state, auth.user_id(), kind, id, item_id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-/// The spec's ListMembers.
-fn item_ids(p: &Map<String, Value>) -> ApiResult<Vec<i64>> {
-    match p.get("itemIds") {
-        Some(Value::Array(ids)) if ids.len() <= 5000 => ids
-            .iter()
-            .map(|v| v.as_i64())
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| ApiError::bad_request("itemIds must be item ids (integers)")),
-        _ => Err(ApiError::bad_request(
-            "itemIds must be a list of up to 5000 item ids",
-        )),
-    }
 }
 
 /// The API's `ItemList`.

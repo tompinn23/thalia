@@ -1,22 +1,23 @@
-//! WatchController: watch state (`playback`), each answering with the item and its new `watch`:
+//! Watch state (`playback`), each answering with the item and its new `watch`:
 //!
 //! * `PUT /items/{itemId}/progress` (`reportProgress`): `{"positionMs": n}`, where the player is
 //! * `PUT /items/{itemId}/played` (`markPlayed`) and `DELETE` (`markUnplayed`): a movie or
 //!   episode, or every episode of a show or season
 //!
 
-use axum::body::Bytes;
+use axum::Router;
 use axum::extract::{Path, State};
 use axum::routing::put;
-use axum::{Json, Router};
-use serde_json::{Map, Value};
+use serde::Deserialize;
+use serde_json::Value;
 
-use crate::error::{ApiError, ApiResult};
+use crate::error::ApiResult;
 use crate::media;
 use crate::state::AppState;
+use crate::validation::FieldErrors;
 use crate::web::api::items::item_json;
-use crate::web::api::library_manage::body_params;
 use crate::web::auth::Auth;
+use crate::web::extract::Json;
 use crate::web::params;
 
 pub fn routes() -> Router<AppState> {
@@ -25,17 +26,25 @@ pub fn routes() -> Router<AppState> {
         .route("/items/{itemId}/played", put(played).delete(unplayed))
 }
 
+/// The spec's `ProgressReport`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProgressReport {
+    position_ms: i64,
+}
+
 async fn progress(
     State(state): State<AppState>,
     auth: Auth,
     Path(item_id): Path<String>,
-    body: Bytes,
+    Json(report): Json<ProgressReport>,
 ) -> ApiResult<Json<Value>> {
     auth.require("playback")?;
-    let p = body_params(&body)?;
+    if report.position_ms < 0 {
+        return Err(FieldErrors::one("positionMs", "must be 0 or more").into());
+    }
     let id = params::id(&item_id)?;
-    let position_ms = position(&p)?;
-    let item = media::report_progress(&state, &auth, id, position_ms).await?;
+    let item = media::report_progress(&state, &auth, id, report.position_ms).await?;
     Ok(Json(item_json(&item)))
 }
 
@@ -65,20 +74,4 @@ async fn set_watched(
     let id = params::id(&item_id)?;
     let item = media::set_watched(&state, &auth, id, watched).await?;
     Ok(Json(item_json(&item)))
-}
-
-/// The spec's ProgressReport: `positionMs`, a whole number of 0 or more.
-fn position(p: &Map<String, Value>) -> ApiResult<i64> {
-    let error = |m: &str| ApiError::invalid([("positionMs".to_string(), vec![m.to_string()])]);
-    let n = match p.get("positionMs") {
-        None | Some(Value::Null) => return Err(error("can't be blank")),
-        Some(Value::String(s)) if s.is_empty() => return Err(error("can't be blank")),
-        Some(Value::Number(n)) => n.as_i64().ok_or_else(|| error("is invalid"))?,
-        Some(Value::String(s)) => s.parse::<i64>().map_err(|_| error("is invalid"))?,
-        Some(_) => return Err(error("is invalid")),
-    };
-    if n < 0 {
-        return Err(error("must be greater than or equal to 0"));
-    }
-    Ok(n)
 }

@@ -1,4 +1,4 @@
-//! ImageController (API):
+//! Artwork:
 //!
 //! * `GET /items/{itemId}/images/{kind}` (`getItemImage`, `library:read`): an item's artwork
 //! * `GET /items/{itemId}/people/{index}/image` (`getPersonImage`): the headshot of someone in
@@ -13,7 +13,7 @@
 use std::path::Path as FsPath;
 
 use axum::Router;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
@@ -23,7 +23,9 @@ use crate::error::{ApiError, ApiResult};
 use crate::image_resizer::{self, MAX_WIDTH};
 use crate::metadata::images;
 use crate::state::AppState;
+use crate::validation::FieldErrors;
 use crate::web::auth::Auth;
+use crate::web::extract::Query;
 use crate::web::params;
 
 const KINDS: [&str; 5] = ["backdrop", "banner", "logo", "poster", "thumb"];
@@ -35,32 +37,25 @@ pub fn routes() -> Router<AppState> {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct BoxQuery {
-    #[serde(rename = "maxWidth")]
-    max_width: Option<String>,
-    #[serde(rename = "maxHeight")]
-    max_height: Option<String>,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
 }
 
 impl BoxQuery {
-    fn bounds(&self) -> ApiResult<(Option<u32>, Option<u32>)> {
-        Ok((
-            bound("maxWidth", self.max_width.as_deref())?,
-            bound("maxHeight", self.max_height.as_deref())?,
-        ))
-    }
-}
-
-/// A `maxWidth`/`maxHeight` parameter: None for none, else 1..=4096.
-fn bound(name: &str, param: Option<&str>) -> ApiResult<Option<u32>> {
-    let Some(text) = param else { return Ok(None) };
-    match text.parse::<i64>() {
-        Ok(n) if (1..=MAX_WIDTH as i64).contains(&n) && !text.starts_with('+') => {
-            Ok(Some(n as u32))
+    /// The bounds to fit the image in: each none or 1..=4096.
+    fn bounds(&self) -> Result<(Option<u32>, Option<u32>), FieldErrors> {
+        let mut errors = FieldErrors::new();
+        for (field, bound) in [("maxWidth", self.max_width), ("maxHeight", self.max_height)] {
+            errors.check(
+                bound.is_none_or(|n| (1..=MAX_WIDTH).contains(&n)),
+                field,
+                format!("must be a whole number from 1 to {MAX_WIDTH}"),
+            );
         }
-        _ => Err(ApiError::bad_request(format!(
-            "{name} must be a whole number from 1 to {MAX_WIDTH}"
-        ))),
+        errors.into_result()?;
+        Ok((self.max_width, self.max_height))
     }
 }
 
@@ -103,7 +98,7 @@ async fn person(
     let index = match index.parse::<i64>() {
         Ok(n) if n >= 0 && !index.starts_with('+') => n as usize,
         _ => {
-            return Err(ApiError::bad_request("index must be a whole number from 0"));
+            return Err(FieldErrors::one("index", "must be a whole number from 0").into());
         }
     };
     let bounds = query.bounds()?;
@@ -183,7 +178,7 @@ async fn send_source(
     Ok(response)
 }
 
-/// `MIME.from_path`, for the extensions artwork has.
+/// The MIME type for the extensions artwork has.
 fn content_type(path: &FsPath) -> &'static str {
     match path
         .extension()

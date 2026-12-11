@@ -1,4 +1,4 @@
-//! NowPlayingController: `GET /now-playing` (`getNowPlaying`, admins): who is playing what
+//! `GET /now-playing` (`getNowPlaying`, admins): who is playing what
 //! ([`crate::server::now_playing`]), as the spec's `NowPlaying`.
 //!
 

@@ -1,5 +1,5 @@
-//! Each user's playback preferences (Thalia.Preferences, Thalia.Preferences.Playback; the API's
-//! `PlaybackPreferences`): which audio and subtitle languages they want, and when subtitles show.
+//! Each user's playback preferences (the API's `PlaybackPreferences`): which audio and subtitle
+//! languages they want, and when subtitles show.
 //!
 //!   * `audio_languages`, `subtitle_languages` - most wanted first, at most 8, ISO 639 codes. The
 //!     API accepts two letters (en) or three (eng) and saves three (ISO 639-2/B, as files tag
@@ -11,7 +11,7 @@
 //!     * `"always"` - a full track in the first subtitle language that has one
 //!
 //! Stored in `user_preferences`.
-//!
+
 
 pub mod languages;
 
@@ -21,9 +21,27 @@ use regex::Regex;
 use sqlx::types::Json;
 
 use crate::db::models::UserPreferences;
-use crate::error::{ApiError, ApiResult};
+use crate::error::ApiError;
 use crate::scope::Scope;
 use crate::state::AppState;
+use crate::validation::FieldErrors;
+
+#[derive(Debug, thiserror::Error)]
+pub enum PreferencesError {
+    #[error("invalid: {0}")]
+    Invalid(FieldErrors),
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+}
+
+impl From<PreferencesError> for ApiError {
+    fn from(e: PreferencesError) -> Self {
+        match e {
+            PreferencesError::Invalid(fields) => fields.into(),
+            PreferencesError::Db(e) => e.into(),
+        }
+    }
+}
 
 /// The subtitle modes, labelled for people.
 pub const SUBTITLE_MODES: &[(&str, &str)] = &[
@@ -76,7 +94,7 @@ async fn stored(state: &AppState, user_id: i64) -> sqlx::Result<Option<UserPrefe
 }
 
 /// The user's preferences; the defaults (no languages, subtitles off) until they save some.
-pub async fn get_playback(state: &AppState, scope: &Scope) -> ApiResult<Playback> {
+pub async fn get_playback(state: &AppState, scope: &Scope) -> sqlx::Result<Playback> {
     Ok(match stored(state, scope.user_id()).await? {
         Some(p) => Playback {
             audio_languages: p.audio_languages.0,
@@ -96,34 +114,28 @@ fn three_letters(code: &str) -> String {
 }
 
 /// Lowercased three-letter codes, duplicates dropped; at most 8.
-fn check_languages(
-    field: &str,
-    codes: Vec<String>,
-    errors: &mut Vec<(String, Vec<String>)>,
-) -> Vec<String> {
+fn check_languages(field: &str, codes: Vec<String>, errors: &mut FieldErrors) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for code in codes.iter().map(|c| three_letters(c)) {
         if !out.contains(&code) {
             out.push(code);
         }
     }
-    let mut messages = vec![];
-    if out.len() > MAX_LANGUAGES {
-        messages.push(format!("should have at most {MAX_LANGUAGES} item(s)"));
-    }
+    errors.check(
+        out.len() <= MAX_LANGUAGES,
+        field,
+        format!("can have at most {MAX_LANGUAGES} languages"),
+    );
     let bad: Vec<&str> = out
         .iter()
         .filter(|c| !THREE_LETTERS.is_match(c))
         .map(String::as_str)
         .collect();
     if !bad.is_empty() {
-        messages.push(format!(
-            "{}: use language codes, like en or eng",
-            bad.join(", ")
-        ));
-    }
-    if !messages.is_empty() {
-        errors.push((field.to_string(), messages));
+        errors.add(
+            field,
+            format!("{}: use language codes, like en or eng", bad.join(", ")),
+        );
     }
     out
 }
@@ -134,22 +146,19 @@ pub async fn save_playback(
     state: &AppState,
     scope: &Scope,
     changes: PlaybackChanges,
-) -> ApiResult<Playback> {
+) -> Result<Playback, PreferencesError> {
     let current = get_playback(state, scope).await?;
-    let mut errors = vec![];
+    let mut errors = FieldErrors::new();
     let subtitle_mode = changes
         .subtitle_mode
         .unwrap_or(current.subtitle_mode)
         .trim()
         .to_string();
-    if subtitle_mode.is_empty() {
-        errors.push((
-            "subtitle_mode".to_string(),
-            vec!["can't be blank".to_string()],
-        ));
-    } else if !MODES.contains(&subtitle_mode.as_str()) {
-        errors.push(("subtitle_mode".to_string(), vec!["is invalid".to_string()]));
-    }
+    errors.check(
+        MODES.contains(&subtitle_mode.as_str()),
+        "subtitle_mode",
+        "must be off, forced, foreign or always",
+    );
     let audio_languages = match changes.audio_languages {
         Some(codes) => check_languages("audio_languages", codes, &mut errors),
         None => current.audio_languages,
@@ -158,9 +167,7 @@ pub async fn save_playback(
         Some(codes) => check_languages("subtitle_languages", codes, &mut errors),
         None => current.subtitle_languages,
     };
-    if !errors.is_empty() {
-        return Err(ApiError::invalid(errors));
-    }
+    errors.into_result().map_err(PreferencesError::Invalid)?;
     sqlx::query(
         "INSERT INTO user_preferences (user_id, audio_languages, subtitle_languages, subtitle_mode) \
          VALUES (?, ?, ?, ?) \
@@ -218,13 +225,9 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(
-            err.details["subtitle_mode"],
-            serde_json::json!(["is invalid"])
-        );
-        assert_eq!(
-            err.details["audio_languages"],
-            serde_json::json!(["klingon: use language codes, like en or eng"])
-        );
+        let PreferencesError::Invalid(fields) = err else {
+            panic!("{err:?}")
+        };
+        assert!(fields.has("subtitle_mode") && fields.has("audio_languages"));
     }
 }

@@ -1,4 +1,4 @@
-//! ScanController: library scans ([`crate::libraries`]):
+//! Library scans ([`crate::libraries`]):
 //!
 //! * `GET /libraries/{libraryId}/scans` (`listScans`, `library:read`): the newest 20
 //! * `POST /libraries/{libraryId}/scans` (`startScan`, `library:manage`): 409 with the queued or
@@ -44,7 +44,7 @@ async fn index(
 ) -> ApiResult<Json<Value>> {
     auth.require("library:read")?;
     let id = params::id(&library_id)?;
-    let scans = libraries::list_scans(&state, &auth, id).await?;
+    let scans = libraries::list_scans(&state, id).await?;
     Ok(Json(scans.iter().map(scan_json).collect()))
 }
 
@@ -55,7 +55,7 @@ async fn create(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     auth.require("library:manage")?;
     let id = params::id(&library_id)?;
-    let scan = libraries::start_scan(&state, &auth, id).await?;
+    let scan = libraries::start_scan(&state, id).await?;
     Ok((StatusCode::ACCEPTED, Json(scan_json(&scan))))
 }
 
@@ -66,7 +66,7 @@ async fn show(
 ) -> ApiResult<Json<Value>> {
     auth.require("library:read")?;
     let id = params::id(&scan_id)?;
-    let scan = libraries::get_scan(&state, &auth, id)
+    let scan = libraries::get_scan(&state, id)
         .await?
         .ok_or_else(ApiError::not_found)?;
     Ok(Json(scan_json(&scan)))
@@ -76,7 +76,7 @@ async fn events(State(state): State<AppState>, auth: Auth) -> ApiResult<Response
     auth.require("library:read")?;
     // Subscribed before the snapshot, so no change falls between the two.
     let rx = state.events.subscribe();
-    let active = libraries::list_active_scans(&state, &auth).await?;
+    let active = libraries::list_active_scans(&state).await?;
     let first: Vec<Bytes> = active.iter().map(event).collect();
     let stream = futures::stream::unfold(
         (first.into_iter(), rx),

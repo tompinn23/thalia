@@ -1,4 +1,4 @@
-//! SystemController: who this server is, and where:
+//! Who this server is, and where:
 //!
 //! * `GET /api/v1/system/info` (`getSystemInfo`): [`crate::server::system_info`]. Needs no
 //!   credentials, so a client can check an address before it signs in.
@@ -36,7 +36,7 @@ async fn info(State(state): State<AppState>) -> ApiResult<Json<Value>> {
 
 async fn addresses(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
-    let addresses = server::detected_addresses(&state, &auth).await;
+    let addresses = server::detected_addresses(&state).await;
     Ok(Json(
         addresses
             .iter()

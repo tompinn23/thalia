@@ -1,9 +1,5 @@
-//! Server settings and status (Thalia.Server, Thalia.Server.Playing): settings, the server's
-//! addresses and identity, and who is playing what. Settings are [`settings`]'s.
-//!
-//! What ffmpeg and the hardware can do (`hardware_report/1`) belongs with the transcode
-//! capabilities and isn't here.
-//!
+//! Server status: the server's addresses and identity, and who is playing what. Settings are
+//! [`settings`]'s. What ffmpeg and the hardware can do belongs with the transcode capabilities.
 
 pub mod settings;
 
@@ -19,7 +15,7 @@ use crate::now_playing::{self, Track};
 use crate::scope::Scope;
 use crate::state::AppState;
 
-pub use settings::Setting;
+pub use settings::{Setting, SettingError};
 
 /// The API's `SystemInfo`. `id` is stable for the life of the server's data; `url` is the
 /// OAuth issuer; `endpoints` is every address apps may try ([`endpoints`]).
@@ -32,22 +28,13 @@ pub struct SystemInfo {
     pub endpoints: Vec<String>,
 }
 
-/// Settings in the given groups (server, playback, thumbnails, security).
-pub async fn list_settings(
-    state: &AppState,
-    _scope: &Scope,
-    groups: &[&str],
-) -> ApiResult<Vec<Setting>> {
-    settings::list(state, groups).await
-}
-
 /// Saves a setting's value; None goes back to the default. Recorded in the audit log.
 pub async fn save_setting(
     state: &AppState,
     scope: &Scope,
     key: &str,
     value: Option<&str>,
-) -> ApiResult<Setting> {
+) -> Result<Setting, SettingError> {
     let setting = settings::save(state, key, value).await?;
     let detail = match value {
         Some(v) => format!("{key} = {v}"),
@@ -57,8 +44,7 @@ pub async fn save_setting(
     Ok(setting)
 }
 
-/// `Security.record("setting_changed", user: scope.user, by: scope, detail: ...)`: the audit
-/// log is the security module's; this writes the same row.
+/// The audit log is the security module's; this writes the same row.
 async fn record_setting_changed(state: &AppState, scope: &Scope, detail: &str) -> sqlx::Result<()> {
     let detail: String = detail.chars().take(500).collect();
     sqlx::query(
@@ -152,7 +138,7 @@ struct InterfaceAddress {
 /// a proxy). Interfaces that are down, loopback and link-local (169.254.x.x) addresses are left
 /// out, and when the server listens on one address (`LISTEN_ADDRESS`) only that one is. Whether
 /// a route works is up to whoever runs it: apps try each.
-pub async fn detected_addresses(state: &AppState, _scope: &Scope) -> Vec<DetectedAddress> {
+pub async fn detected_addresses(state: &AppState) -> Vec<DetectedAddress> {
     let port = state.config.port;
     let addresses = interface_addresses(state);
     let lookups = addresses.iter().map(|a| {
@@ -263,7 +249,7 @@ fn dns_name(_ip: Ipv4Addr) -> Option<String> {
     None
 }
 
-/// One player that is playing something now (Thalia.Server.Playing; the API's `Playing`).
+/// One player that is playing something now (the API's `Playing`).
 #[derive(Clone, Debug)]
 pub struct Playing {
     /// Stays the same through seeks and track changes.

@@ -1,5 +1,5 @@
-//! The server settings admins can change (Thalia.Server.Settings, SavedSetting, Setting; the
-//! API's `SettingEntry`), over the server's own defaults ([`config::Settings`]).
+//! The server settings admins can change (the API's `SettingEntry`), over the server's own
+//! defaults ([`config::Settings`]).
 //!
 //! An admin's change is saved in `server_settings` and put over the defaults when the server
 //! starts ([`apply_saved`], before anything reads them). A setting that's read as it's used takes
@@ -12,15 +12,41 @@
 //! Only what thalia has a setting for is here: calliope's transcode limits, idle timeouts, probe
 //! threads, CORS origins and token lifetimes have nothing behind them yet. The one `ORIGINS`
 //! setting is `server.endpoints`, the addresses `server::endpoints` lists.
-//!
+
 
 use std::collections::HashMap;
 
 use crate::config::Settings;
 use crate::db::Ts;
 use crate::db::models::ServerSetting;
-use crate::error::{ApiError, ApiResult};
+use crate::error::ApiError;
 use crate::state::AppState;
+use crate::validation::FieldErrors;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SettingError {
+    /// Not a setting thalia has.
+    #[error("no such setting")]
+    NotFound,
+    /// The config fixes it.
+    #[error("locked by the config")]
+    Locked,
+    #[error("invalid: {0}")]
+    Invalid(FieldErrors),
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+}
+
+impl From<SettingError> for ApiError {
+    fn from(e: SettingError) -> Self {
+        match e {
+            SettingError::NotFound => ApiError::not_found(),
+            SettingError::Locked => ApiError::locked(),
+            SettingError::Invalid(fields) => fields.into(),
+            SettingError::Db(e) => e.into(),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
@@ -492,7 +518,7 @@ fn setting(state: &AppState, d: &Definition, saved: &HashMap<String, String>) ->
 }
 
 /// Every setting in `groups`, as the server has it now.
-pub async fn list(state: &AppState, groups: &[&str]) -> ApiResult<Vec<Setting>> {
+pub async fn list(state: &AppState, groups: &[&str]) -> sqlx::Result<Vec<Setting>> {
     let saved = saved(state).await?;
     Ok(DEFINITIONS
         .iter()
@@ -502,17 +528,19 @@ pub async fn list(state: &AppState, groups: &[&str]) -> ApiResult<Vec<Setting>> 
 }
 
 /// Saves `key`'s value (text, as the API sends it); None goes back to the default. A setting
-/// read as it's used takes effect at once. Not found for a setting thalia doesn't have, `locked`
-/// for one the config fixes, 400 for a value it can't use.
-pub async fn save(state: &AppState, key: &str, value: Option<&str>) -> ApiResult<Setting> {
-    let d = definition(key).ok_or_else(ApiError::not_found)?;
+/// read as it's used takes effect at once.
+pub async fn save(
+    state: &AppState,
+    key: &str,
+    value: Option<&str>,
+) -> Result<Setting, SettingError> {
+    let d = definition(key).ok_or(SettingError::NotFound)?;
     if locked(state, key) {
-        return Err(ApiError::locked());
+        return Err(SettingError::Locked);
     }
-    let parsed = match value {
-        None => None,
-        Some(v) => Some(parse(d, v).map_err(ApiError::bad_request)?),
-    };
+    let parsed = value
+        .map(|v| parse(d, v).map_err(|e| SettingError::Invalid(FieldErrors::one("value", e))))
+        .transpose()?;
     match &parsed {
         None => {
             sqlx::query("DELETE FROM server_settings WHERE key = ?")

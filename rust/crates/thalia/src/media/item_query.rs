@@ -1,4 +1,4 @@
-//! Loads items with what isn't stored on their row (Thalia.Media.ItemQuery): how many children
+//! Loads items with what isn't stored on their row how many children
 //! and episodes they have, how long they play, what the metadata providers know about them
 //! (`item_metadata`), and one user's watch state (for shows and seasons, rolled up from their
 //! episodes).
