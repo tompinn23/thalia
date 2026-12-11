@@ -33,7 +33,7 @@ pub enum Field {
 }
 
 impl Field {
-    fn group_name(self) -> &'static str {
+    pub fn group_name(self) -> &'static str {
         match self {
             Field::Title => "title",
             Field::Year => "year",

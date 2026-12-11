@@ -51,118 +51,7 @@ use crate::state::AppState;
 
 // --- results: what gets stored --------------------------------------------------------------------
 
-/// A stream's kind.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StreamType {
-    Video,
-    Audio,
-    Subtitle,
-    Data,
-    Attachment,
-    #[default]
-    Unknown,
-}
-
-/// How a video's brightness range is encoded (see [`dynamic_range`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DynamicRange {
-    Sdr,
-    Hdr10,
-    Hlg,
-    DolbyVision,
-    DolbyVisionHdr10,
-    DolbyVisionHlg,
-    DolbyVisionSdr,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FieldOrder {
-    Progressive,
-    Tt,
-    Bb,
-    Tb,
-    Bt,
-}
-
-/// Text subtitles: how demanding they are to draw (ASS/SSA only are measured).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Complexity {
-    Plain,
-    Styled,
-    Typeset,
-}
-
-/// One stream of a file (Thalia.Media.MediaStream): enough for badges (4K, HDR, 5.1, subtitle
-/// languages) and for deciding how to play it. Fields that don't apply to the stream's type are
-/// None. Stored inside its `media_files` row (the `streams` JSON column, Ecto's `embeds_many`)
-/// with exactly these keys, every one present (None as `null`), as Ecto wrote them:
-///
-/// `stream_index`, `type` (video, audio, subtitle, data, attachment, unknown), `codec`,
-/// `profile`, `language`, `title`, `default`, `forced`, `attached_pic`, `external`, `bit_rate`,
-/// `width`, `height`, `frame_rate` (a float), `dynamic_range` (sdr, hdr10, hlg, dolby_vision,
-/// dolby_vision_hdr10, dolby_vision_hlg, dolby_vision_sdr), `bit_depth`, `level`, `field_order`
-/// (progressive, tt, bb, tb, bt), `channels`, `channel_layout`, `sample_rate`, `complexity`
-/// (plain, styled, typeset).
-///
-/// codec: FFmpeg's name (h264, hevc, eac3, subrip, webvtt ...). language: ISO 639-2 as tagged.
-/// attached_pic: cover art stored as a one-picture "video" stream, not playable video.
-/// external: a subtitle file next to the media rather than a stream inside it.
-/// level: FFmpeg's raw codec level (H.264 x10, HEVC x30).
-///
-/// Missing keys read back as Ecto's defaults (`#[serde(default)]`).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MediaStream {
-    pub stream_index: i64,
-    #[serde(rename = "type")]
-    pub kind: StreamType,
-    pub codec: Option<String>,
-    pub profile: Option<String>,
-    pub language: Option<String>,
-    pub title: Option<String>,
-    pub default: bool,
-    pub forced: bool,
-    pub attached_pic: bool,
-    pub external: bool,
-    pub bit_rate: Option<i64>,
-    pub width: Option<i64>,
-    pub height: Option<i64>,
-    pub frame_rate: Option<f64>,
-    pub dynamic_range: Option<DynamicRange>,
-    pub bit_depth: Option<i64>,
-    pub level: Option<i64>,
-    pub field_order: Option<FieldOrder>,
-    pub channels: Option<i64>,
-    pub channel_layout: Option<String>,
-    pub sample_rate: Option<i64>,
-    pub complexity: Option<Complexity>,
-}
-
-impl MediaStream {
-    /// The main video: the default video stream that isn't cover art, else the first such;
-    /// None for none.
-    pub fn main_video(streams: &[MediaStream]) -> Option<&MediaStream> {
-        let mut videos = streams
-            .iter()
-            .filter(|s| s.kind == StreamType::Video && !s.attached_pic);
-        let first = videos.clone().next();
-        videos.find(|s| s.default).or(first)
-    }
-}
-
-/// A chapter of a file, as its container marks it (Thalia.Media.Chapter). Stored in the
-/// `chapters` JSON column with the keys `start_ms`, `end_ms`, `title`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Chapter {
-    pub start_ms: i64,
-    pub end_ms: i64,
-    pub title: Option<String>,
-}
+pub use crate::media::{Chapter, Complexity, DynamicRange, FieldOrder, MediaStream, StreamType};
 
 /// What [`probe`] found: the `media_files` columns `container`, `duration_ms`, `bit_rate`,
 /// `streams` and `chapters`.
@@ -409,7 +298,7 @@ fn stream(raw: &thalia_probe::Stream) -> MediaStream {
         .cloned();
     let mut s = MediaStream {
         stream_index: raw.index as i64,
-        kind,
+        stream_type: kind,
         codec: raw.codec.clone(),
         profile: raw.profile.clone(),
         language,
@@ -1058,23 +947,23 @@ mod tests {
         let s = &result.streams;
         assert_eq!(s.len(), 4);
 
-        assert_eq!(s[0].kind, StreamType::Video);
+        assert_eq!(s[0].stream_type, StreamType::Video);
         assert_eq!(s[0].codec.as_deref(), Some("h264"));
         assert_eq!((s[0].width, s[0].height), (Some(320), Some(180)));
         assert_eq!(s[0].bit_depth, Some(8));
 
-        assert_eq!(s[1].kind, StreamType::Audio);
+        assert_eq!(s[1].stream_type, StreamType::Audio);
         assert_eq!(s[1].language.as_deref(), Some("eng"));
         assert_eq!(s[1].title.as_deref(), Some("Stereo"));
         assert_eq!(s[1].channels, Some(2));
         assert!(s[1].default);
 
-        assert_eq!(s[2].kind, StreamType::Audio);
+        assert_eq!(s[2].stream_type, StreamType::Audio);
         assert_eq!(s[2].language.as_deref(), Some("jpn"));
         assert_eq!(s[2].codec.as_deref(), Some("ac3"));
         assert_eq!(s[2].channel_layout.as_deref(), Some("5.1(side)"));
 
-        assert_eq!(s[3].kind, StreamType::Subtitle);
+        assert_eq!(s[3].stream_type, StreamType::Subtitle);
         assert_eq!(s[3].codec.as_deref(), Some("subrip"));
         assert_eq!(s[3].language.as_deref(), Some("eng"));
         assert!(s[3].forced);
@@ -1143,7 +1032,7 @@ mod tests {
             result.streams[0]
         );
         let partial: MediaStream = serde_json::from_str(r#"{"codec": "h264"}"#).unwrap();
-        assert_eq!(partial.kind, StreamType::Unknown);
+        assert_eq!(partial.stream_type, StreamType::Unknown);
         assert!(!partial.default);
     }
 
@@ -1163,8 +1052,8 @@ mod tests {
     async fn cover_art_is_an_attached_picture() {
         let s = probe("cover.flac").await.streams;
         assert_eq!(s.len(), 2);
-        assert_eq!(s[0].kind, StreamType::Audio);
-        assert_eq!(s[1].kind, StreamType::Video);
+        assert_eq!(s[0].stream_type, StreamType::Audio);
+        assert_eq!(s[1].stream_type, StreamType::Video);
         assert!(s[1].attached_pic);
         assert_eq!(MediaStream::main_video(&s), None);
     }
@@ -1173,7 +1062,7 @@ mod tests {
     async fn webvtt_in_matroska() {
         let s = probe("webvtt.mkv").await.streams;
         assert_eq!(s.len(), 2);
-        assert_eq!(s[1].kind, StreamType::Subtitle);
+        assert_eq!(s[1].stream_type, StreamType::Subtitle);
         assert_eq!(s[1].codec.as_deref(), Some("webvtt"));
     }
 

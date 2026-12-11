@@ -17,7 +17,7 @@ fn pool(size: usize) -> ProbePool {
 async fn probes_in_a_separate_process() {
     let result = pool(2).probe(&hlg()).await.unwrap();
     assert_eq!(result.streams.len(), 1);
-    assert_eq!(result.streams[0].kind, StreamType::Video);
+    assert_eq!(result.streams[0].stream_type, StreamType::Video);
     assert_eq!(result.streams[0].codec.as_deref(), Some("hevc"));
 }
 

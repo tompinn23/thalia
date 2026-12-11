@@ -257,7 +257,7 @@ impl Library {
 
 // ---- media files and their embeds ----
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StreamType {
     Video,
@@ -282,7 +282,7 @@ impl StreamType {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DynamicRange {
     Sdr,
@@ -318,7 +318,7 @@ impl DynamicRange {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FieldOrder {
     Progressive,
@@ -341,7 +341,7 @@ impl FieldOrder {
 }
 
 /// How demanding a text subtitle is to draw (ASS/SSA only are measured).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Complexity {
     Plain,
@@ -362,7 +362,7 @@ impl Complexity {
 /// One stream of a file (Thalia.Media.MediaStream): enough for badges and for deciding how to
 /// play it. Fields that don't apply to the stream's type are None. Stored inside its media file's
 /// `streams` JSON column with these field names.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MediaStream {
     #[serde(default)]
     pub stream_index: i64,
@@ -413,35 +413,6 @@ pub struct MediaStream {
     pub sample_rate: Option<i64>,
     #[serde(default)]
     pub complexity: Option<Complexity>,
-}
-
-impl Default for MediaStream {
-    fn default() -> Self {
-        MediaStream {
-            stream_index: 0,
-            stream_type: StreamType::Unknown,
-            codec: None,
-            profile: None,
-            language: None,
-            title: None,
-            default: false,
-            forced: false,
-            attached_pic: false,
-            external: false,
-            bit_rate: None,
-            width: None,
-            height: None,
-            frame_rate: None,
-            dynamic_range: None,
-            bit_depth: None,
-            level: None,
-            field_order: None,
-            channels: None,
-            channel_layout: None,
-            sample_rate: None,
-            complexity: None,
-        }
-    }
 }
 
 impl MediaStream {
