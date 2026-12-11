@@ -108,22 +108,7 @@ pub fn content_type(format: Format) -> String {
 /// Whether a subtitle codec is text (served as a file, converted) rather than pictures
 /// (`Thalia.Playback.Decider.text_subtitle?/1`).
 pub fn text_subtitle(codec: Option<&str>) -> bool {
-    matches!(
-        codec,
-        Some(
-            "subrip"
-                | "ass"
-                | "ssa"
-                | "webvtt"
-                | "mov_text"
-                | "text"
-                | "microdvd"
-                | "subviewer"
-                | "sami"
-                | "realtext"
-                | "mpl2"
-        )
-    )
+    crate::playback::decider::text_subtitle(codec)
 }
 
 /// What a text stream is extracted to before any conversion: a format that keeps everything it

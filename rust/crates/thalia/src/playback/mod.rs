@@ -5,7 +5,7 @@
 
 pub mod decider;
 pub mod decision;
-mod subtitles;
+use crate::subtitles;
 pub mod track_picker;
 
 use std::time::Instant;
@@ -324,6 +324,10 @@ async fn burn_text(
     let files = subtitles::burn_files(state, &source.file, &source.stream, source.sidecar.as_ref())
         .await
         .map_err(subtitle_error)?;
+    let files = BurnText {
+        ass: files.ass.to_string_lossy().into_owned(),
+        fonts: files.fonts.map(|f| f.to_string_lossy().into_owned()),
+    };
     tracing::info!(
         "Burning text subtitle {} of {} in from {}{}",
         sub.stream_index,
@@ -339,8 +343,12 @@ async fn burn_text(
 }
 
 // `{:error, {:failed, message}}` from Thalia.Subtitles: a 500 with the message.
-fn subtitle_error(message: String) -> ApiError {
-    ApiError::failed(message)
+fn subtitle_error(error: subtitles::Error) -> ApiError {
+    ApiError::failed(match error {
+        subtitles::Error::ImageSubtitle => "image_subtitle".to_string(),
+        subtitles::Error::NotFound => "not_found".to_string(),
+        subtitles::Error::Failed(message) => message,
+    })
 }
 
 async fn deliver(
@@ -410,7 +418,11 @@ fn subtitle_track(
     query: &(dyn Fn(Grant) -> String + Sync),
 ) -> SubtitleTrack {
     let format = if matches!(subtitle.delivery, Delivery::External | Delivery::Convert) {
-        subtitles::format_of_codec(subtitle.codec.as_deref())
+        subtitle
+            .codec
+            .as_deref()
+            .and_then(subtitles::format_of_codec)
+            .map(subtitles::Format::as_str)
     } else {
         None
     };

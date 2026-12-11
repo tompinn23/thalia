@@ -34,12 +34,12 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::capabilities::Caps;
-use super::keyframes;
 use super::plan::{BurnText, Plan};
 use super::playlist;
 use super::segmenting::{self, Segments};
 use crate::db::models::FileKeyframes;
 use crate::ffmpeg::{self, FfmpegProcess};
+use crate::keyframes;
 use crate::media::MediaFile;
 use crate::playback::decision::Decision;
 use crate::probe::ProbeError;
@@ -734,7 +734,9 @@ impl Session {
         let Some(stored) = self.index_keyframes.take() else {
             return;
         };
-        keyframes::distrust(&self.state, &stored).await;
+        if let Err(e) = keyframes::distrust(&self.state, &stored).await {
+            tracing::error!(error = %e, "keyframes: database error");
+        }
         let index = self
             .decision
             .video

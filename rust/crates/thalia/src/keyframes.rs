@@ -20,10 +20,43 @@ use std::path::Path;
 use futures::StreamExt;
 use sqlx::types::Json;
 
+use crate::db::Ts;
 use crate::db::models::{FileKeyframes, MediaFile};
 use crate::media;
 use crate::probe::{self, FailKind, KeyframeTimes, ProbeError};
 use crate::state::AppState;
+
+/// What keyframes are stored against: a file's id, path and version. Both the `media_files`
+/// row and `media::MediaFile` have it.
+pub trait FileVersion: Sync {
+    fn file_id(&self) -> i64;
+    fn file_path(&self) -> &str;
+    fn version(&self) -> (i64, Ts);
+}
+
+impl FileVersion for MediaFile {
+    fn file_id(&self) -> i64 {
+        self.id
+    }
+    fn file_path(&self) -> &str {
+        &self.path
+    }
+    fn version(&self) -> (i64, Ts) {
+        (self.size_bytes, self.mtime)
+    }
+}
+
+impl FileVersion for crate::media::MediaFile {
+    fn file_id(&self) -> i64 {
+        self.id
+    }
+    fn file_path(&self) -> &str {
+        &self.path
+    }
+    fn version(&self) -> (i64, Ts) {
+        (self.size_bytes, self.mtime)
+    }
+}
 
 /// Files read at once: a read from the packets goes through a whole file, so the disk sets the
 /// pace.
@@ -33,24 +66,25 @@ const CONCURRENCY: usize = 2;
 /// stored. A bad index stored is read again from the packets.
 pub async fn fetch(
     state: &AppState,
-    file: &MediaFile,
+    file: &(impl FileVersion + ?Sized),
     stream_index: i64,
 ) -> Result<FileKeyframes, ProbeError> {
     let stored: Option<FileKeyframes> =
         sqlx::query_as("SELECT * FROM file_keyframes WHERE file_id = ? AND stream_index = ?")
-            .bind(file.id)
+            .bind(file.file_id())
             .bind(stream_index)
             .fetch_optional(state.db())
             .await
             .map_err(db_error)?;
 
     if let Some(stored) = stored {
-        let current = stored.size_bytes == file.size_bytes && stored.mtime == file.mtime;
+        let current = (stored.size_bytes, stored.mtime) == file.version();
         if current && (stored.source == "index" || stored.source == "packets") {
             return Ok(stored);
         }
         if current && stored.source == "bad_index" {
-            let read = probe::keyframes(state, Path::new(&file.path), stream_index as i32).await;
+            let read =
+                probe::keyframes(state, Path::new(file.file_path()), stream_index as i32).await;
             return store(state, file, stream_index, "packets", read).await;
         }
     }
@@ -142,10 +176,10 @@ async fn pending(state: &AppState, library_id: i64) -> sqlx::Result<Vec<(MediaFi
 /// From the index, else (none) from the packets.
 async fn read(
     state: &AppState,
-    file: &MediaFile,
+    file: &(impl FileVersion + ?Sized),
     stream_index: i64,
 ) -> Result<FileKeyframes, ProbeError> {
-    let path = Path::new(&file.path);
+    let path = Path::new(file.file_path());
     match probe::index_keyframes(state, path, stream_index as i32).await {
         Err(ProbeError::Failed {
             kind: FailKind::NoIndex,
@@ -160,7 +194,7 @@ async fn read(
 
 async fn store(
     state: &AppState,
-    file: &MediaFile,
+    file: &(impl FileVersion + ?Sized),
     stream_index: i64,
     source: &str,
     read: Result<KeyframeTimes, ProbeError>,
@@ -174,10 +208,10 @@ async fn store(
                  mtime = excluded.mtime, keyframes_ms = excluded.keyframes_ms, source = excluded.source \
                  RETURNING *",
             )
-            .bind(file.id)
+            .bind(file.file_id())
             .bind(stream_index)
-            .bind(file.size_bytes)
-            .bind(file.mtime)
+            .bind(file.version().0)
+            .bind(file.version().1)
             .bind(Json(times.keyframes_ms))
             .bind(source)
             .fetch_one(state.db())
@@ -188,7 +222,7 @@ async fn store(
         Err(error) => {
             tracing::warn!(
                 "Couldn't read the keyframes of {} from its {source}: {error:?}",
-                file.path
+                file.file_path()
             );
             Err(error)
         }

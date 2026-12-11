@@ -7,7 +7,7 @@
 pub mod capabilities;
 pub mod codec_levels;
 pub mod hw_device;
-mod keyframes;
+use crate::keyframes;
 pub mod plan;
 pub mod playlist;
 pub mod segmenting;
