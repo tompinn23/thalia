@@ -1,4 +1,4 @@
-//! HLS sessions for remuxes and transcodes (Thalia.Transcode): each a [`session`] task, found by
+//! HLS sessions for remuxes and transcodes: each a [`session`] task, found by
 //! id in [`Sessions`].
 //!
 //! A session is its owner's (and admins'): to anyone else it doesn't exist. Its segments go in

@@ -4,10 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-
 use crate::db::Ts;
-use crate::testing::fixtures;
 use crate::state::AppState;
+use crate::testing::fixtures;
 
 pub const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../test/fixtures/media");
 
@@ -63,7 +62,9 @@ pub fn ffmpeg(args: &str) {
 /// A `secs`-long, 1 fps, 64x36 black H.264 video at `path`; `extra` holds more ffmpeg arguments
 /// (further inputs, `-map`s, `-c:a`...) split on whitespace and placed before the output options.
 pub fn black_video(path: &Path, secs: u32, extra: &str) {
-    let head = format!("-f lavfi -i color=c=black:s=64x36:r=1:d={secs} {extra} -c:v libx264 -preset ultrafast");
+    let head = format!(
+        "-f lavfi -i color=c=black:s=64x36:r=1:d={secs} {extra} -c:v libx264 -preset ultrafast"
+    );
     let mut args: Vec<&str> = head.split_whitespace().collect();
     args.push(path.to_str().unwrap());
     crate::trickplay::tests::ffmpeg_ok(&args);

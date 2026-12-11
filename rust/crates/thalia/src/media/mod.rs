@@ -673,10 +673,7 @@ pub struct LibraryFilters {
     pub years: Vec<i64>,
 }
 
-pub async fn library_filters(
-    state: &AppState,
-    library_id: i64,
-) -> ApiResult<LibraryFilters> {
+pub async fn library_filters(state: &AppState, library_id: i64) -> ApiResult<LibraryFilters> {
     let genre_rows: Vec<(Json<Vec<String>>,)> = sqlx::query_as(
         "SELECT m.genres FROM items i JOIN item_metadata m ON m.item_id = i.id \
          WHERE i.library_id = ? AND i.parent_id IS NULL",

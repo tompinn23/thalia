@@ -11,10 +11,10 @@
 //! folder and queueing trickplay while it's turned off.
 //!
 
+use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, post, put};
-use axum::Router;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

@@ -1,5 +1,3 @@
-//! Port of lib/thalia/chapter_images.ex, chapter_images/queue.ex.
-//!
 //! A picture of each of a file's chapters, for a player's chapter menu: one frame a little way
 //! into the chapter (10 s, or a quarter of a shorter one), scaled to a fixed width, as JPEG. Kept
 //! under `<data_dir>/chapters`, in a folder named after the file's size and mtime and the width,
@@ -20,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::ffmpeg::Ffmpeg;
+use crate::ffmpeg::{Ffmpeg, seconds as secs};
 use crate::media::{Chapter, MediaFile, MediaStream, StreamType};
 use crate::state::AppState;
 
@@ -171,19 +169,13 @@ async fn pictures(state: &AppState, file: &MediaFile, work: &Path) -> Result<(),
         ffmpeg
             .run(args, TIMEOUT, (), |_, ()| {})
             .await
-            .map_err(|message| {
-                Error::Failed(format!("chapter {index} of {}: {message}", file.path))
-            })?;
+            .map_err(|e| Error::Failed(format!("chapter {index} of {}: {e}", file.path)))?;
     }
     Ok(())
 }
 
 fn picture_at(chapter: &Chapter) -> i64 {
     chapter.start_ms + INTO_CHAPTER_MS.min((chapter.end_ms - chapter.start_ms).max(0) / 4)
-}
-
-fn secs(ms: i64) -> String {
-    format!("{:.3}", ms as f64 / 1000.0)
 }
 
 // --- the queue -------------------------------------------------------------------------------

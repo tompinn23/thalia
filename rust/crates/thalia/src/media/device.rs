@@ -368,11 +368,15 @@ mod tests {
     fn ranges_and_closed_sets_are_checked() {
         let body = |extra: Value| {
             let mut body = json!({"device": {"codecs": {}}});
-            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
             body
         };
-        let err = request(body(json!({"startMs": -1, "maxBitrate": 0, "subtitleStream": -2})))
-            .unwrap_err();
+        let err = request(body(
+            json!({"startMs": -1, "maxBitrate": 0, "subtitleStream": -2}),
+        ))
+        .unwrap_err();
         assert!(err.has("start_ms") && err.has("max_bitrate") && err.has("subtitle_stream"));
         let bad_container = json!({"device": {"codecs": {"h264": {}},
             "directPlay": [{"container": "flv", "codecs": ["h264"]}]}});

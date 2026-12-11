@@ -1,4 +1,3 @@
-//! test/thalia/metadata/refresh_test.exs and the Sonarr/Radarr/fanart providers, against mock
 //! servers on 127.0.0.1 (never the network).
 
 use std::path::Path;
@@ -123,21 +122,79 @@ async fn sonarr_fills_a_show_its_seasons_and_episodes() {
     let lib = library(&t.state, &t.dir.path().join("tv"), "TV", "shows", None).await;
     add_provider(&t.state, "sonarr", Some(&url), "secret").await;
 
-    let show = insert_item(&t.state, lib, None, "show:firefly", "show", "Firefly", Some(2002), (None, None)) .await;
-    let season = insert_item(&t.state, lib, Some(show), "show:firefly/season:1", "season", "Season 1", None, (Some(1), None)) .await;
-    let ep1 = insert_item(&t.state, lib, Some(season), "show:firefly/episode:1:1", "episode", "E1", None, (Some(1), Some(1))) .await;
-    let ep2 = insert_item(&t.state, lib, Some(season), "show:firefly/episode:1:2", "episode", "E2", None, (Some(1), Some(2))) .await;
+    let show = insert_item(
+        &t.state,
+        lib,
+        None,
+        "show:firefly",
+        "show",
+        "Firefly",
+        Some(2002),
+        (None, None),
+    )
+    .await;
+    let season = insert_item(
+        &t.state,
+        lib,
+        Some(show),
+        "show:firefly/season:1",
+        "season",
+        "Season 1",
+        None,
+        (Some(1), None),
+    )
+    .await;
+    let ep1 = insert_item(
+        &t.state,
+        lib,
+        Some(season),
+        "show:firefly/episode:1:1",
+        "episode",
+        "E1",
+        None,
+        (Some(1), Some(1)),
+    )
+    .await;
+    let ep2 = insert_item(
+        &t.state,
+        lib,
+        Some(season),
+        "show:firefly/episode:1:2",
+        "episode",
+        "E2",
+        None,
+        (Some(1), Some(2)),
+    )
+    .await;
 
-    let result = refresh::refresh_all(&t.state, lib, |_, _| {}).await.unwrap();
+    let result = refresh::refresh_all(&t.state, lib, |_, _| {})
+        .await
+        .unwrap();
     assert_eq!((result.shows, result.seasons, result.episodes), (1, 1, 2));
     assert!(result.failures.is_empty(), "{:?}", result.failures);
 
     let m = meta(&t.state, show).await;
-    let strings = (m.title.as_deref(), m.overview.as_deref(), m.status.as_deref(), m.tvdb_id.as_deref());
-    assert_eq!(strings, (Some("Firefly"), Some("Space western."), Some("ended"), Some("78874")));
+    let strings = (
+        m.title.as_deref(),
+        m.overview.as_deref(),
+        m.status.as_deref(),
+        m.tvdb_id.as_deref(),
+    );
+    assert_eq!(
+        strings,
+        (
+            Some("Firefly"),
+            Some("Space western."),
+            Some("ended"),
+            Some("78874")
+        )
+    );
     assert_eq!(m.images.0["poster"], "https://cdn/p.jpg");
     assert_eq!(m.sources.0, vec!["sonarr"]);
-    assert_eq!(meta(&t.state, season).await.images.0["poster"], "https://cdn/s1.jpg");
+    assert_eq!(
+        meta(&t.state, season).await.images.0["poster"],
+        "https://cdn/s1.jpg"
+    );
     assert_eq!(meta(&t.state, ep1).await.title.as_deref(), Some("Serenity"));
     // "TBA" is no title: nobody had anything for the second episode.
     assert_eq!(meta(&t.state, ep2).await.title, None);
@@ -235,9 +292,21 @@ async fn radarr_and_fanart_fill_a_movie_and_a_bad_key_is_a_failure_not_a_crash()
         .await
         .unwrap();
 
-    let movie = insert_item(&t.state, lib, None, "movie:serenity:2005", "movie", "Serenity", Some(2005), (None, None)) .await;
+    let movie = insert_item(
+        &t.state,
+        lib,
+        None,
+        "movie:serenity:2005",
+        "movie",
+        "Serenity",
+        Some(2005),
+        (None, None),
+    )
+    .await;
 
-    let result = refresh::refresh_all(&t.state, lib, |_, _| {}).await.unwrap();
+    let result = refresh::refresh_all(&t.state, lib, |_, _| {})
+        .await
+        .unwrap();
     assert_eq!(result.movies, 1);
     assert_eq!(result.failures.len(), 1, "{:?}", result.failures);
     assert!(
@@ -248,9 +317,19 @@ async fn radarr_and_fanart_fill_a_movie_and_a_bad_key_is_a_failure_not_a_crash()
     assert!(result.failures[0].contains("check the API key"));
 
     let m = meta(&t.state, movie).await;
-    assert_eq!(m.air_date.map(|d| d.to_string()).as_deref(), Some("2005-09-30"));
-    assert_eq!(m.trailer_url.as_deref(), Some("https://www.youtube.com/watch?v=abc"));
-    let collection = (m.collection_id.as_deref(), m.collection_name.as_deref(), m.rating.map(|r| r.0));
+    assert_eq!(
+        m.air_date.map(|d| d.to_string()).as_deref(),
+        Some("2005-09-30")
+    );
+    assert_eq!(
+        m.trailer_url.as_deref(),
+        Some("https://www.youtube.com/watch?v=abc")
+    );
+    let collection = (
+        m.collection_id.as_deref(),
+        m.collection_name.as_deref(),
+        m.rating.map(|r| r.0),
+    );
     assert_eq!(collection, (Some("99"), Some("Firefly"), Some(7.8)));
     assert_eq!(m.images.0["poster"], "https://cdn/m.jpg");
     assert_eq!(m.images.0["logo"], "https://fan/en.png");
@@ -264,9 +343,22 @@ async fn radarr_and_fanart_fill_a_movie_and_a_bad_key_is_a_failure_not_a_crash()
     );
 
     let people = crate::metadata::people(&t.state, movie).await.unwrap();
-    let names: Vec<_> = people.iter().map(|p| (p.name.as_str(), p.kind.as_str())).collect();
-    assert_eq!(names, [("Nathan Fillion", "actor"), ("Gina Torres", "actor"), ("Joss Whedon", "director")]);
-    assert_eq!((people[0].image.as_deref(), people[0].tmdb_id.as_deref()), (Some("https://cdn/nf.jpg"), Some("1")));
+    let names: Vec<_> = people
+        .iter()
+        .map(|p| (p.name.as_str(), p.kind.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("Nathan Fillion", "actor"),
+            ("Gina Torres", "actor"),
+            ("Joss Whedon", "director")
+        ]
+    );
+    assert_eq!(
+        (people[0].image.as_deref(), people[0].tmdb_id.as_deref()),
+        (Some("https://cdn/nf.jpg"), Some("1"))
+    );
 }
 
 #[tokio::test]
@@ -279,9 +371,7 @@ async fn test_provider_reports_a_rejected_key() {
     let t = testing::app().await;
     add_provider(&t.state, "radarr", Some(&url), "secret").await;
     add_provider(&t.state, "radarr", Some(&url), "nope").await;
-    let all = crate::metadata::list_providers(&t.state)
-        .await
-        .unwrap();
+    let all = crate::metadata::list_providers(&t.state).await.unwrap();
     let find = |k: &str| -> &MetadataProvider {
         all.iter()
             .find(|p| p.api_key.as_deref() == Some(k))
@@ -309,7 +399,12 @@ async fn provider_validation_follows_the_changeset() {
     let e = bad(json!({"kind": "radarr", "name": " ", "url": "http://x"})).await;
     assert!(e.has("name") && e.has("api_key"));
     // The local provider can't be added.
-    assert!(serde_json::from_value::<crate::metadata::NewProvider>(json!({"kind": "local", "name": "L"})).is_err());
+    assert!(
+        serde_json::from_value::<crate::metadata::NewProvider>(
+            json!({"kind": "local", "name": "L"})
+        )
+        .is_err()
+    );
 
     let ok = crate::metadata::create_provider(
         &t.state,
@@ -368,9 +463,7 @@ async fn a_scan_reads_nfo_and_artwork_beside_the_media_and_an_admin_refresh_runs
 
     let mut events = t.state.events.subscribe();
     let lib = library(&t.state, &dir, "Movies", "movies", None).await;
-    crate::libraries::start_scan(&t.state, lib)
-        .await
-        .unwrap();
+    crate::libraries::start_scan(&t.state, lib).await.unwrap();
     wait_for_completed(&mut events, lib).await;
 
     let id: i64 = sqlx::query_scalar("SELECT id FROM items WHERE library_id = ?")

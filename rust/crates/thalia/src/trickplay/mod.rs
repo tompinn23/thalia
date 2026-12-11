@@ -1,5 +1,3 @@
-//! Port of lib/thalia/trickplay.ex, trickplay/*.ex.
-//!
 //! [`sheets`] makes and finds one file's thumbnails; [`Queue`] makes them in the background, so
 //! a request never waits for ffmpeg. Files wait in a queue, and up to `workers` of them are made
 //! at once, each by its own ffmpeg at lower priority (see `ffmpeg`).
@@ -340,7 +338,7 @@ async fn unmade(state: &AppState, library_id: i64) -> sqlx::Result<Vec<MediaFile
 }
 
 /// Queues trickplay for a library's files that have none, whether or not it has auto trickplay
-/// on, retrying those ffmpeg failed on (Thalia.Trickplay.Queue.queue_library/1).
+/// on, retrying those ffmpeg failed on.
 /// `libraries::queue_trickplay` checks that trickplay is on first. Returns how many were queued:
 /// files made, queued or being made already don't count.
 pub async fn enqueue_library(state: &AppState, library_id: i64) -> anyhow::Result<usize> {

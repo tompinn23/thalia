@@ -419,8 +419,8 @@ async fn file_titles(state: &AppState, file_ids: Vec<i64>) -> sqlx::Result<HashM
 mod tests {
     use super::*;
     use crate::db::Ts;
-    use crate::testing::fixtures::{item_id, library_fixture};
     use crate::testing;
+    use crate::testing::fixtures::{item_id, library_fixture};
 
     async fn titles(state: &AppState, library_id: i64, c: Category) -> Vec<String> {
         list_problems(state, library_id, c, 100, 0)
@@ -492,10 +492,7 @@ mod tests {
         .unwrap();
 
         let lib = library.id;
-        assert_eq!(
-            titles(state, lib, Category::Unmatched).await,
-            ["Heat"]
-        );
+        assert_eq!(titles(state, lib, Category::Unmatched).await, ["Heat"]);
         assert_eq!(
             titles(state, lib, Category::NoArtwork).await,
             ["Aliens", "Heat"]
@@ -522,12 +519,7 @@ mod tests {
             titles(state, lib, Category::TrickplayFailed).await,
             ["Heat"]
         );
-        assert_eq!(
-            titles(state, lib, Category::MissingFiles)
-                .await
-                .len(),
-            3
-        );
+        assert_eq!(titles(state, lib, Category::MissingFiles).await.len(), 3);
 
         // The file changed since ffmpeg failed on it: the failure no longer counts.
         sqlx::query("UPDATE media_files SET size_bytes = 2 WHERE id = ?")

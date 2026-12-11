@@ -8,9 +8,9 @@ use std::collections::HashMap;
 
 use regex::Regex;
 
-use crate::media::sort_titles;
 use crate::db::Ts;
 use crate::db::models;
+use crate::media::sort_titles;
 use crate::state::AppState;
 
 /// A library of `library_type` ("movies"/"shows") rooted at `root`, holding a file for each of

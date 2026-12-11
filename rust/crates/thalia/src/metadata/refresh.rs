@@ -1,4 +1,4 @@
-//! Port of lib/thalia/metadata/refresh.ex: fills `item_metadata` for a library by asking the
+//! Fills `item_metadata` for a library by asking the
 //! enabled providers, in chain order, about each show (with its seasons and episodes) and each
 //! movie. [`refresh`] runs after every scan; [`refresh_all`] is an admin's "refresh metadata"
 //! (see [`crate::metadata::Refresher`]).

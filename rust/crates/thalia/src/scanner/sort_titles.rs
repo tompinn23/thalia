@@ -1,4 +1,4 @@
-//! Port of lib/thalia/scanner/sort_titles.ex. `of` and `number` are `media::sort_titles`' (search
+//! Sort titles. `of` and `number` are `media::sort_titles`' (search
 //! folds queries the same way); `key_of` is the scanner's own, for item keys.
 
 use std::sync::LazyLock;

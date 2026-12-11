@@ -1,4 +1,4 @@
-//! Port of lib/thalia/scanner/run.ex: one library scan. Walks the library's folders, probes what
+//! One library scan. Walks the library's folders, probes what
 //! is new or changed, brings `media_files` and `subtitle_files` in line with the disk, organizes
 //! the files into items, refreshes their metadata and reads the files' keyframes.
 
@@ -211,16 +211,12 @@ fn mtime_of(meta: &std::fs::Metadata) -> Ts {
     Ts::from(DateTime::<Utc>::from_timestamp(secs, 0).unwrap_or_default())
 }
 
-/// The message of Elixir's `File.Error`, as the scan's `error` shows it.
+/// The message of a file error, as the scan's `error` shows it.
 fn file_error(action: &str, path: &Path, e: &std::io::Error) -> anyhow::Error {
-    let reason = match e.kind() {
-        std::io::ErrorKind::NotFound => "no such file or directory".to_string(),
-        std::io::ErrorKind::PermissionDenied => "permission denied".to_string(),
-        _ => e.to_string().to_lowercase(),
-    };
     anyhow::anyhow!(
-        "could not {action} {:?}: {reason}",
-        path.display().to_string()
+        "could not {action} {:?}: {}",
+        path.display().to_string(),
+        crate::probe::io_reason(e)
     )
 }
 

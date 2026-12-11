@@ -288,11 +288,7 @@ pub async fn create_library(state: &AppState, attrs: NewLibrary) -> Result<Libra
     fetch_library(db, id).await
 }
 
-async fn insert_root(
-    conn: &mut sqlx::SqliteConnection,
-    library_id: i64,
-    path: &str,
-) -> Result<()> {
+async fn insert_root(conn: &mut sqlx::SqliteConnection, library_id: i64, path: &str) -> Result<()> {
     sqlx::query("INSERT INTO library_roots (library_id, path, inserted_at) VALUES (?, ?, ?)")
         .bind(library_id)
         .bind(path)
@@ -496,9 +492,11 @@ pub async fn list_scans(state: &AppState, library_id: i64) -> Result<Vec<Scan>> 
 
 /// Every scan queued or running now, oldest first.
 pub async fn list_active_scans(state: &AppState) -> sqlx::Result<Vec<Scan>> {
-    sqlx::query_as("SELECT * FROM scans WHERE status IN ('queued', 'running') ORDER BY queued_at, id")
-        .fetch_all(state.db())
-        .await
+    sqlx::query_as(
+        "SELECT * FROM scans WHERE status IN ('queued', 'running') ORDER BY queued_at, id",
+    )
+    .fetch_all(state.db())
+    .await
 }
 
 pub async fn get_scan(state: &AppState, scan_id: i64) -> sqlx::Result<Option<Scan>> {

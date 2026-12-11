@@ -281,7 +281,6 @@ async fn an_admin_makes_and_changes_a_library() {
     assert_eq!(roots.len(), 2);
     let res = t.post(&admin, &format!("{lib}/roots"), json!({})).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
-    
 
     let res = t
         .delete(&admin, &format!("{lib}/roots/{}", roots[1]["id"]))

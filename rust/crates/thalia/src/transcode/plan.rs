@@ -1,4 +1,4 @@
-//! What one ffmpeg run of an HLS session does, and its arguments (Thalia.Transcode.Plan). The
+//! What one ffmpeg run of an HLS session does, and its arguments. The
 //! decider says *what* the device gets; this says *how*: which filters, what bit depth, bitrate
 //! and level. Pure: the same inputs always give the same command.
 //!
@@ -24,6 +24,7 @@ use super::capabilities::{Caps, Encoder, ToneMapper, VULKAN_DEVICE, tone_map_fil
 use super::codec_levels;
 use super::hw_device::{HwDevice, Kind};
 use super::segmenting::{self, Segments};
+use crate::ffmpeg::seconds as secs;
 use crate::media::{FieldOrder, MediaFile, MediaStream};
 use crate::playback::decider;
 use crate::playback::decision::{Decision, Delivery, Method, Track};
@@ -1261,10 +1262,6 @@ fn audio_args(audio: Option<&AudioPlan>) -> Vec<String> {
             r
         }
     }
-}
-
-fn secs(ms: i64) -> String {
-    format!("{:.3}", ms as f64 / 1000.0)
 }
 
 #[cfg(test)]

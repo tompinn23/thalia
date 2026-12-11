@@ -1,4 +1,4 @@
-//! Where an HLS session's segments are cut (Thalia.Transcode.Segmenting). The playlist and every
+//! Where an HLS session's segments are cut. The playlist and every
 //! ffmpeg run must agree, whichever segment a run starts from, so the rules live here and both
 //! use them:
 //!

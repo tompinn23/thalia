@@ -1,5 +1,3 @@
-//! Port of lib/thalia/probe.ex, probe/worker.ex, probe/matroska.ex (the pool of `thalia probe-worker` subprocesses).
-//!
 //! What a media file contains, for `media_files`: its container, duration, bit rate,
 //! [`MediaStream`]s and [`Chapter`]s.
 //!
@@ -10,7 +8,7 @@
 //! Subtitles' `complexity` is left None: it needs the track's events, not its stream
 //! parameters, so it's measured when a playback needs it (`subtitles`).
 //!
-//! ## The pool (Thalia.Probe.Worker)
+//! ## The pool
 //!
 //! FFmpeg runs in `thalia probe-worker` subprocesses, so a crash inside it kills a worker instead
 //! of the server. Each worker reads requests from its stdin and answers on its stdout, one JSON
@@ -81,7 +79,7 @@ pub enum FailKind {
     NoIndex,
     NoPacket,
     NoCanvas,
-    /// What raised ArgumentError in Elixir: a path too long or with a NUL, or a stream index the
+    /// A path too long or with a NUL, or a stream index the
     /// file doesn't have.
     Badarg,
     Enomem,
@@ -166,7 +164,7 @@ impl From<ProbeError> for ApiError {
     }
 }
 
-// --- interpretation (Thalia.Probe) ----------------------------------------------------------------
+// --- interpretation ----------------------------------------------------------------
 
 /// AV_PROFILE_UNKNOWN / AV_LEVEL_UNKNOWN in libavcodec/defs.h.
 const UNKNOWN: i32 = -99;
@@ -248,7 +246,7 @@ fn positive(value: i64) -> Option<i64> {
     (value > 0).then_some(value)
 }
 
-/// `div(value * num * 1000, den)`, truncating as Elixir's `div` does, without overflow.
+/// `div(value * num * 1000, den)`, truncating, without overflow.
 fn scaled_ms(value: i64, num: i32, den: i32) -> i64 {
     if den == 0 {
         return 0;
@@ -393,15 +391,16 @@ pub fn composition_size(mut data: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-/// Erlang's `:file.format_error/1` text for the common cases.
-fn posix(e: &std::io::Error) -> String {
+/// Why a file operation failed, in the short lower-case words errors show ("no such file or
+/// directory").
+pub fn io_reason(e: &std::io::Error) -> String {
     match e.kind() {
         std::io::ErrorKind::NotFound => "no such file or directory".into(),
         std::io::ErrorKind::PermissionDenied => "permission denied".into(),
         _ => match e.raw_os_error() {
             Some(21) => "illegal operation on a directory".into(),
             Some(20) => "not a directory".into(),
-            _ => e.to_string(),
+            _ => e.to_string().to_lowercase(),
         },
     }
 }
@@ -410,12 +409,12 @@ async fn has_cues(path: &Path) -> Result<bool, ProbeError> {
     let p = path.to_path_buf();
     match tokio::task::spawn_blocking(move || matroska::cues(&p)).await {
         Ok(Ok(found)) => Ok(found),
-        Ok(Err(e)) => Err(ProbeError::failed(FailKind::OpenFailed, posix(&e))),
+        Ok(Err(e)) => Err(ProbeError::failed(FailKind::OpenFailed, io_reason(&e))),
         Err(_) => Err(ProbeError::Crashed),
     }
 }
 
-// --- the pool (Thalia.Probe.Worker) ----------------------------------------------------------------
+// --- the pool ----------------------------------------------------------------
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// A keyframe read goes through the whole file: minutes for a large one on a slow disk.
@@ -791,7 +790,7 @@ impl ProbePool {
         }
     }
 
-    /// FFmpeg's raw view of `path`, uninterpreted (Thalia.Probe.Worker.probe/2).
+    /// FFmpeg's raw view of `path`, uninterpreted.
     pub async fn probe_raw(&self, path: &Path) -> Result<thalia_probe::Probe, ProbeError> {
         let request = Request::Probe {
             path: WirePath::new(path),
@@ -946,18 +945,45 @@ mod tests {
         assert_eq!(result.duration_ms, Some(2021));
         let s = &result.streams;
         assert_eq!(s.len(), 4);
-        let summary = |i: usize| (s[i].stream_type, s[i].codec.as_deref(), s[i].language.as_deref());
+        let summary = |i: usize| {
+            (
+                s[i].stream_type,
+                s[i].codec.as_deref(),
+                s[i].language.as_deref(),
+            )
+        };
         assert_eq!(summary(0), (StreamType::Video, Some("h264"), None));
-        assert_eq!((s[0].width, s[0].height, s[0].bit_depth), (Some(320), Some(180), Some(8)));
+        assert_eq!(
+            (s[0].width, s[0].height, s[0].bit_depth),
+            (Some(320), Some(180), Some(8))
+        );
         assert_eq!(summary(1).0, StreamType::Audio);
-        assert_eq!((s[1].language.as_deref(), s[1].title.as_deref(), s[1].channels, s[1].default), (Some("eng"), Some("Stereo"), Some(2), true));
+        assert_eq!(
+            (
+                s[1].language.as_deref(),
+                s[1].title.as_deref(),
+                s[1].channels,
+                s[1].default
+            ),
+            (Some("eng"), Some("Stereo"), Some(2), true)
+        );
         assert_eq!(summary(2), (StreamType::Audio, Some("ac3"), Some("jpn")));
         assert_eq!(s[2].channel_layout.as_deref(), Some("5.1(side)"));
-        assert_eq!(summary(3), (StreamType::Subtitle, Some("subrip"), Some("eng")));
+        assert_eq!(
+            summary(3),
+            (StreamType::Subtitle, Some("subrip"), Some("eng"))
+        );
         assert!(s[3].forced);
 
-        let chapter = |start_ms, end_ms, title: &str| Chapter { start_ms, end_ms, title: Some(title.into()) };
-        assert_eq!(result.chapters, vec![chapter(0, 1000, "Opening"), chapter(1000, 2000, "Ending")]);
+        let chapter = |start_ms, end_ms, title: &str| Chapter {
+            start_ms,
+            end_ms,
+            title: Some(title.into()),
+        };
+        assert_eq!(
+            result.chapters,
+            vec![chapter(0, 1000, "Opening"), chapter(1000, 2000, "Ending")]
+        );
     }
 
     #[tokio::test]
@@ -1013,16 +1039,29 @@ mod tests {
 
     #[tokio::test]
     async fn hdr_cover_art_and_webvtt_fixtures() {
-        for (file, range) in [("hdr10.mkv", DynamicRange::Hdr10), ("hlg.mkv", DynamicRange::Hlg)] {
+        for (file, range) in [
+            ("hdr10.mkv", DynamicRange::Hdr10),
+            ("hlg.mkv", DynamicRange::Hlg),
+        ] {
             let s = probe(file).await.streams;
-            assert_eq!((s.len(), s[0].dynamic_range, s[0].bit_depth), (1, Some(range), Some(10)), "{file}");
+            assert_eq!(
+                (s.len(), s[0].dynamic_range, s[0].bit_depth),
+                (1, Some(range), Some(10)),
+                "{file}"
+            );
         }
         let s = probe("cover.flac").await.streams;
-        assert_eq!((s.len(), s[0].stream_type, s[1].stream_type), (2, StreamType::Audio, StreamType::Video));
+        assert_eq!(
+            (s.len(), s[0].stream_type, s[1].stream_type),
+            (2, StreamType::Audio, StreamType::Video)
+        );
         assert!(s[1].attached_pic);
         assert_eq!(MediaStream::main_video(&s), None);
         let s = probe("webvtt.mkv").await.streams;
-        assert_eq!((s.len(), s[1].stream_type, s[1].codec.as_deref()), (2, StreamType::Subtitle, Some("webvtt")));
+        assert_eq!(
+            (s.len(), s[1].stream_type, s[1].codec.as_deref()),
+            (2, StreamType::Subtitle, Some("webvtt"))
+        );
     }
 
     #[tokio::test]
@@ -1057,7 +1096,11 @@ mod tests {
             (Some("bt709"), Some(9), DolbyVision),
             (None, None, Sdr),
         ] {
-            assert_eq!(dynamic_range(transfer, profile), expected, "{transfer:?} {profile:?}");
+            assert_eq!(
+                dynamic_range(transfer, profile),
+                expected,
+                "{transfer:?} {profile:?}"
+            );
         }
     }
 

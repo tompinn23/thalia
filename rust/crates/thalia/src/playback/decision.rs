@@ -1,4 +1,4 @@
-//! How one file plays on one device (Thalia.Playback.Decision, Track, Subtitle), made by
+//! How one file plays on one device, made by
 //! [`super::decider`].
 
 use serde_json::{Map, Value};
@@ -128,7 +128,7 @@ impl Decision {
             None => self.method.as_str().to_string(),
         };
         let bitrate = match self.max_bitrate {
-            Some(b) => format!("{} Mb/s", round1(b as f64 / 1_000_000.0)),
+            Some(b) => super::decider::mbps(b),
             None => "none".into(),
         };
         [
@@ -168,9 +168,4 @@ fn describe_subtitle(subtitle: Option<&Subtitle>) -> String {
                 .unwrap_or_default()
         ),
     }
-}
-
-/// `Float.round(x, 1)` as Elixir prints it: always with a decimal.
-fn round1(x: f64) -> String {
-    format!("{:.1}", (x * 10.0).round() / 10.0)
 }

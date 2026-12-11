@@ -8,17 +8,34 @@ use crate::trickplay::tests::{first_file, scanned};
 
 #[test]
 fn formats_and_codecs() {
-    for (ext, format) in [("srt", Some(Format::Srt)), ("vtt", Some(Format::Vtt)), ("ass", Some(Format::Ass)), ("txt", None)] {
+    for (ext, format) in [
+        ("srt", Some(Format::Srt)),
+        ("vtt", Some(Format::Vtt)),
+        ("ass", Some(Format::Ass)),
+        ("txt", None),
+    ] {
         assert_eq!(format_of_extension(ext), format, "{ext}");
     }
-    for (codec, format) in [("subrip", Some(Format::Srt)), ("ssa", Some(Format::Ass)), ("webvtt", Some(Format::Vtt)), ("mov_text", None)] {
+    for (codec, format) in [
+        ("subrip", Some(Format::Srt)),
+        ("ssa", Some(Format::Ass)),
+        ("webvtt", Some(Format::Vtt)),
+        ("mov_text", None),
+    ] {
         assert_eq!(format_of_codec(codec), format, "{codec}");
     }
     assert_eq!(content_type(Format::Vtt), "text/vtt; charset=utf-8");
-    assert_eq!(content_type(Format::Srt), "application/x-subrip; charset=utf-8");
+    assert_eq!(
+        content_type(Format::Srt),
+        "application/x-subrip; charset=utf-8"
+    );
     assert!(text_subtitle(Some("mov_text")));
     assert!(!text_subtitle(Some("hdmv_pgs_subtitle")) && !text_subtitle(None));
-    for (codec, format) in [("ssa", Format::Ass), ("webvtt", Format::Vtt), ("mov_text", Format::Srt)] {
+    for (codec, format) in [
+        ("ssa", Format::Ass),
+        ("webvtt", Format::Vtt),
+        ("mov_text", Format::Srt),
+    ] {
         assert_eq!(lossless_format(Some(codec)), format, "{codec}");
     }
 }
@@ -39,9 +56,14 @@ async fn an_ass_track_is_measured_and_burned_from_its_ass_form() {
     )
     .unwrap();
     let (ass_path, extra) = (ass.display(), "-map 0:v -map 1:s -c:s ass");
-    scanned(&t, "movies", &["Clip (2020)/Clip (2020).mkv"], |_, target| {
-        black_video(target, 2, &format!("-i {ass_path} {extra}"));
-    })
+    scanned(
+        &t,
+        "movies",
+        &["Clip (2020)/Clip (2020).mkv"],
+        |_, target| {
+            black_video(target, 2, &format!("-i {ass_path} {extra}"));
+        },
+    )
     .await;
     let file = first_file(&t.state).await;
     let stream = file

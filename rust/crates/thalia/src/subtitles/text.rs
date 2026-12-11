@@ -1,5 +1,3 @@
-//! Port of lib/thalia/subtitles/text.ex.
-//!
 //! A subtitle file's text as UTF-8. Subtitle files next to the media come in whatever encoding
 //! their author's editor used: by their byte order mark if they have one, else UTF-8 if they
 //! are valid UTF-8, else Windows-1252 (what most older European subtitles are, and which never

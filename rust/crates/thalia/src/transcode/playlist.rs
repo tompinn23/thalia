@@ -1,9 +1,10 @@
-//! A session's HLS playlists (Thalia.Transcode.Playlist). The media playlist lists every segment
+//! A session's HLS playlists. The media playlist lists every segment
 //! up front as VOD, though ffmpeg writes them only as it gets to them; it comes from the same
 //! boundaries every run is cut on ([`super::segmenting`]), so it agrees with whichever run wrote
 //! a segment. The master playlist names the one variant, so a player knows its codecs, size and
 //! range before fetching any of it.
 
+use crate::ffmpeg::seconds as secs;
 use crate::media::{DynamicRange, MediaFile, MediaStream};
 
 use super::plan::{AudioPlan, Plan, Step, VideoPlan};
@@ -27,7 +28,7 @@ pub fn master(plan: &Plan, file: &MediaFile, media_uri: &str) -> String {
 /// `query` goes after every URI it lists: "" or `?t=<token>`. A player resolves each URI against
 /// the playlist's URL, which drops the playlist's own query, but keeps one in the URI.
 ///
-/// Panics on an empty segment, as the Elixir function raised.
+/// Panics on an empty segment.
 pub fn media(
     starts: &[i64],
     duration_ms: i64,
@@ -282,10 +283,6 @@ fn audio_bitrate(audio: Option<&AudioPlan>, source: Option<&MediaStream>) -> i64
         Some(AudioPlan::Encode(e)) if e.bitrate == 0 => 1_000_000,
         Some(AudioPlan::Encode(e)) => e.bitrate,
     }
-}
-
-fn secs(ms: i64) -> String {
-    format!("{:.3}", ms as f64 / 1000.0)
 }
 
 #[cfg(test)]

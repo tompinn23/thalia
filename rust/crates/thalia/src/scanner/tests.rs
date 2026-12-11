@@ -1,6 +1,4 @@
-//! Scans end to end: test/thalia/scanner_test.exs's scan runs and the DB scan test of
-//! test/thalia/scanner/sidecars_test.exs. Scans run in the app-wide scanner, so tests wait for
-//! the `"scans"` events, as the Elixir tests wait for `{:scan, ...}` messages.
+//! Scans end to end. Scans run in the app-wide scanner, so tests wait for the `"scans"` events.
 
 use std::path::Path;
 use std::time::Duration;
@@ -78,12 +76,6 @@ pub async fn wait_for_completed(events: &mut Receiver<Event>, library_id: i64) -
 async fn scan(state: &AppState, library_id: i64, events: &mut Receiver<Event>) -> Value {
     libraries::start_scan(state, library_id).await.unwrap();
     wait_for_completed(events, library_id).await
-}
-
-fn rand_suffix() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(0);
-    N.fetch_add(1, Ordering::Relaxed)
 }
 
 fn sample() -> std::path::PathBuf {

@@ -132,7 +132,10 @@ mod tests {
 
     #[tokio::test]
     async fn bad_bodies_are_invalid_requests() {
-        assert_eq!(status_and_details(r#"{"name":"x"}"#).await.0, StatusCode::OK);
+        assert_eq!(
+            status_and_details(r#"{"name":"x"}"#).await.0,
+            StatusCode::OK
+        );
         for body in [r#"{"limit":1}"#, r#"{"name":"x","limit":-1}"#, "{"] {
             let (status, details) = status_and_details(body).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");

@@ -1,4 +1,4 @@
-//! Port of lib/thalia/metadata/refresher.ex: runs admins' "refresh metadata"
+//! Runs admins' "refresh metadata"
 //! ([`refresh::refresh_all`]) in the background, one per library at a time, and tells subscribers
 //! how each went, on the `"metadata_refreshes"` topic as `"metadata_refresh"` events:
 //!

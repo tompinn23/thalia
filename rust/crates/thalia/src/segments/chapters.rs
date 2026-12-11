@@ -1,5 +1,3 @@
-//! Port of lib/thalia/segments/chapters.ex.
-//!
 //! Segments from chapter titles: a chapter called "Intro", "Opening", "Credits", "Previously on"
 //! and the like, of a plausible length and in a plausible place. Intros and recaps only count in
 //! episodes; credits in movies too.

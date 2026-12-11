@@ -118,7 +118,10 @@ pub async fn list_providers(state: &AppState) -> sqlx::Result<Vec<MetadataProvid
 /// A pasted value often brings a space or newline along, which would end up in the request;
 /// blank is nothing.
 fn clean(value: Option<&str>) -> Option<String> {
-    value.map(str::trim).filter(|v| !v.is_empty()).map(String::from)
+    value
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(String::from)
 }
 
 /// The name, URL and key a provider of `kind` would have, or what's wrong with them. Fanart

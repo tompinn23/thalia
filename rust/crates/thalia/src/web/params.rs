@@ -31,7 +31,14 @@ impl PageQuery {
     pub fn page(&self) -> Result<Page, FieldErrors> {
         let mut errors = FieldErrors::new();
         let limit = number(&mut errors, "limit", self.limit.as_deref(), 1, 500, 100);
-        let offset = number(&mut errors, "offset", self.offset.as_deref(), 0, i64::MAX, 0);
+        let offset = number(
+            &mut errors,
+            "offset",
+            self.offset.as_deref(),
+            0,
+            i64::MAX,
+            0,
+        );
         errors.into_result()?;
         Ok(Page { limit, offset })
     }
@@ -68,8 +75,20 @@ mod tests {
 
     #[test]
     fn defaults_and_bounds() {
-        assert_eq!(query(None, None).page().unwrap(), Page { limit: 100, offset: 0 });
-        assert_eq!(query(Some("500"), Some("7")).page().unwrap(), Page { limit: 500, offset: 7 });
+        assert_eq!(
+            query(None, None).page().unwrap(),
+            Page {
+                limit: 100,
+                offset: 0
+            }
+        );
+        assert_eq!(
+            query(Some("500"), Some("7")).page().unwrap(),
+            Page {
+                limit: 500,
+                offset: 7
+            }
+        );
         let e = query(Some("0"), Some("-1")).page().unwrap_err();
         assert!(e.has("limit") && e.has("offset"));
         assert!(query(Some("501"), None).page().unwrap_err().has("limit"));

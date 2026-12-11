@@ -451,11 +451,25 @@ mod tests {
     #[tokio::test]
     async fn finds_users_by_username_and_password() {
         let db = db().await;
-        assert!(get_user_by_username(&db, "unknown").await.unwrap().is_none());
+        assert!(
+            get_user_by_username(&db, "unknown")
+                .await
+                .unwrap()
+                .is_none()
+        );
         let user = user_fixture(&db, "alice").await;
-        assert_eq!(get_user_by_username(&db, "ALICE").await.unwrap().unwrap().id, user.id);
+        assert_eq!(
+            get_user_by_username(&db, "ALICE")
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            user.id
+        );
         for (name, password) in [("unknown", "hello world!"), ("alice", "invalid")] {
-            let found = get_user_by_username_and_password(&db, name, password).await.unwrap();
+            let found = get_user_by_username_and_password(&db, name, password)
+                .await
+                .unwrap();
             assert!(found.is_none(), "{name}/{password}");
         }
         let found = get_user_by_username_and_password(&db, "alice", "hello world!").await;
@@ -465,15 +479,24 @@ mod tests {
     #[tokio::test]
     async fn register_user_validates() {
         let db = db().await;
-        let e = register_user(&db, &attrs(json!({}))).await.map_err(errors).unwrap_err();
+        let e = register_user(&db, &attrs(json!({})))
+            .await
+            .map_err(errors)
+            .unwrap_err();
         assert_eq!(e.get("username"), ["can't be blank"]);
         assert_eq!(e.get("password"), ["can't be blank"]);
         assert!(!e.has("email"));
 
         let e = register_user(&db, &attrs(json!({"username": "a b", "password": "short"}))).await;
         let e = errors(e.unwrap_err());
-        assert!(e.get("username").contains(&"only letters, numbers and underscores".to_string()));
-        assert!(e.get("password").contains(&"should be at least 10 character(s)".to_string()));
+        assert!(
+            e.get("username")
+                .contains(&"only letters, numbers and underscores".to_string())
+        );
+        assert!(
+            e.get("password")
+                .contains(&"should be at least 10 character(s)".to_string())
+        );
 
         user_fixture(&db, "bob").await;
         for name in ["bob", "BOB"] {
@@ -485,17 +508,25 @@ mod tests {
     #[tokio::test]
     async fn register_user_with_optional_email() {
         let db = db().await;
-        let u = register(&db, json!({"username": "a1x", "email": ""})).await.unwrap();
+        let u = register(&db, json!({"username": "a1x", "email": ""}))
+            .await
+            .unwrap();
         assert!(u.email.is_none());
         assert!(u.hashed_password.is_some());
         register(&db, json!({"username": "a2x"})).await.unwrap();
 
-        let u = register(&db, json!({"username": "a3x", "email": "a@x.org"})).await.unwrap();
+        let u = register(&db, json!({"username": "a3x", "email": "a@x.org"}))
+            .await
+            .unwrap();
         assert_eq!(u.email.as_deref(), Some("a@x.org"));
 
-        let e = register(&db, json!({"username": "a4x", "email": "not valid"})).await.unwrap_err();
+        let e = register(&db, json!({"username": "a4x", "email": "not valid"}))
+            .await
+            .unwrap_err();
         assert_eq!(e.get("email"), ["must have the @ sign and no spaces"]);
-        let e = register(&db, json!({"username": "a5x", "email": "a@x.org"})).await.unwrap_err();
+        let e = register(&db, json!({"username": "a5x", "email": "a@x.org"}))
+            .await
+            .unwrap_err();
         assert_eq!(e.get("email"), ["has already been taken"]);
     }
 
@@ -513,12 +544,19 @@ mod tests {
     async fn update_user_email_sets_changes_and_removes() {
         let db = db().await;
         let user = user_fixture(&db, "carol").await;
-        let user = update_user_email(&db, &user, &attrs(json!({"email": "c@x.org"}))).await.unwrap();
+        let user = update_user_email(&db, &user, &attrs(json!({"email": "c@x.org"})))
+            .await
+            .unwrap();
         assert_eq!(user.email.as_deref(), Some("c@x.org"));
-        let user = update_user_email(&db, &user, &attrs(json!({"email": ""}))).await.unwrap();
+        let user = update_user_email(&db, &user, &attrs(json!({"email": ""})))
+            .await
+            .unwrap();
         assert!(user.email.is_none());
         let e = update_user_email(&db, &user, &attrs(json!({"email": "with spaces"}))).await;
-        assert_eq!(errors(e.unwrap_err()).get("email"), ["must have the @ sign and no spaces"]);
+        assert_eq!(
+            errors(e.unwrap_err()).get("email"),
+            ["must have the @ sign and no spaces"]
+        );
     }
 
     #[tokio::test]
@@ -534,12 +572,15 @@ mod tests {
         let e = errors(update_user_password(&db, &user, &long).await.unwrap_err());
         assert_eq!(e.get("password"), ["should be at most 72 character(s)"]);
 
-        let token = generate_user_session_token(&db, user.id, None).await.unwrap();
+        let token = generate_user_session_token(&db, user.id, None)
+            .await
+            .unwrap();
         let new = attrs(json!({"password": "new valid password"}));
         let (user, expired) = update_user_password(&db, &user, &new).await.unwrap();
         assert_eq!(expired.len(), 1);
         assert!(session_user(&db, &token).await.is_none());
-        let found = get_user_by_username_and_password(&db, &user.username, "new valid password").await;
+        let found =
+            get_user_by_username_and_password(&db, &user.username, "new valid password").await;
         assert!(found.unwrap().is_some());
     }
 
@@ -548,7 +589,9 @@ mod tests {
         let db = db().await;
         let user = user_fixture(&db, "erin").await;
         let at = Ts::from(Utc::now() - Duration::hours(1));
-        let token = generate_user_session_token(&db, user.id, Some(at)).await.unwrap();
+        let token = generate_user_session_token(&db, user.id, Some(at))
+            .await
+            .unwrap();
         assert_eq!(token.len(), 32);
         let found = session_user(&db, &token).await.unwrap();
         assert_eq!(found.user.id, user.id);
@@ -575,7 +618,9 @@ mod tests {
             .unwrap();
         assert!(session_user(&db, &token).await.is_none());
 
-        let token = generate_user_session_token(&db, user.id, None).await.unwrap();
+        let token = generate_user_session_token(&db, user.id, None)
+            .await
+            .unwrap();
         delete_user_session_token(&db, &token).await.unwrap();
         assert!(session_user(&db, &token).await.is_none());
     }

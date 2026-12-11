@@ -12,7 +12,6 @@
 //!
 //! Stored in `user_preferences`.
 
-
 pub mod languages;
 
 use std::sync::LazyLock;

@@ -1,6 +1,5 @@
-//! What the ffmpeg build can do on this machine, found once at startup
-//! (Thalia.Transcode.Capabilities), and the admin's hardware report (Thalia.Server's
-//! `hardware_report/1`):
+//! What the ffmpeg build can do on this machine, found once at startup, and the admin's hardware report
+//! (`hardware_report`):
 //!
 //!   * `encoders` - for each codec, the encoder that works, best first: a GPU encoder if one
 //!     does, else software. `ffmpeg -encoders` only lists what's compiled in (the build has
@@ -33,7 +32,6 @@ use tokio::sync::OnceCell;
 
 use super::hw_device::{HwDevice, Kind};
 use crate::ffmpeg::Ffmpeg;
-use crate::scope::Scope;
 use crate::state::AppState;
 
 /// An encoder that works here.
@@ -59,8 +57,8 @@ pub struct Caps {
     pub tone_mappers: HashSet<ToneMapper>,
     pub windows: bool,
     pub vaapi_device: String,
-    /// Whether this ffmpeg takes `-readrate_catchup` (FFmpeg 7.1 and later). Not in the Elixir
-    /// struct: its pinned build always does, but a system ffmpeg (6.1 in development and tests)
+    /// Whether this ffmpeg takes `-readrate_catchup` (FFmpeg 7.1 and later). Its pinned
+    /// build always does, but a system ffmpeg (6.1 in development and tests)
     /// refuses the option, so runs leave it out there.
     pub readrate_catchup: bool,
 }
@@ -622,8 +620,8 @@ async fn trial<S: AsRef<str>>(ffmpeg: &Ffmpeg, args: &[S]) -> Result<(), String>
     ffmpeg
         .run(all, TRIAL_TIMEOUT, (), |_, acc| acc)
         .await
-        .map_err(|message| {
-            message
+        .map_err(|e| {
+            e.to_string()
                 .split('\n')
                 .filter(|l| !l.is_empty())
                 .collect::<Vec<_>>()
@@ -631,7 +629,7 @@ async fn trial<S: AsRef<str>>(ffmpeg: &Ffmpeg, args: &[S]) -> Result<(), String>
         })
 }
 
-// ---- the admin's hardware report (Thalia.Server.hardware_report/1) ----
+// ---- the admin's hardware report ----
 
 /// The API's `HardwareReport`: what ffmpeg can do here. `render_device_present` is None on
 /// Windows, which has no render node. Thalia doesn't limit how many transcodes or remuxes run at
@@ -684,7 +682,7 @@ static HARDWARE_FILTERS: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// What ffmpeg can do here, and what's playing now; None while the startup probe runs.
-pub fn hardware_report(state: &AppState, _scope: &Scope) -> Option<HardwareReport> {
+pub fn hardware_report(state: &AppState) -> Option<HardwareReport> {
     let caps = probed(state)?;
     let hardware_enabled = state.settings().transcode_hardware;
     let render_device_present =
@@ -822,14 +820,13 @@ mod tests {
     #[tokio::test]
     async fn probes_the_system_ffmpeg_and_reports() {
         let t = crate::testing::app().await;
-        let admin = crate::testing::user(&t.state, "admin", "admin").await;
-        assert!(hardware_report(&t.state, &Scope::for_user(admin.clone())).is_none());
+        assert!(hardware_report(&t.state).is_none());
         let caps = get(&t.state).await;
         // The system ffmpeg in development has libx264 and the aac encoder.
         assert_eq!(caps.encoders["h264"].name, "libx264");
         assert_eq!(caps.encoders["aac"].kind, Kind::Software);
         assert!(caps.filter("scale"));
-        let report = hardware_report(&t.state, &Scope::for_user(admin)).unwrap();
+        let report = hardware_report(&t.state).unwrap();
         assert!(report.encoders.iter().any(|e| e.encoder == "libx264"));
         assert_eq!(report.load.transcodes, 0);
         assert!(

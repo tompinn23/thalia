@@ -5,9 +5,9 @@
 //!   a setting thalia doesn't have, 409 for one locked by the config, 400 for a value out of
 //!   range
 
+use axum::Router;
 use axum::extract::{Path, State};
 use axum::routing::{get, put};
-use axum::Router;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

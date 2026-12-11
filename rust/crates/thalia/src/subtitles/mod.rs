@@ -1,5 +1,3 @@
-//! Port of lib/thalia/subtitles.ex, subtitles/*.ex.
-//!
 //! Text subtitles as SubRip, ASS or WebVTT files, always UTF-8, and the fonts a file carries for
 //! its ASS subtitles, cached under `<data_dir>/subtitles`.
 //!
@@ -105,7 +103,6 @@ pub fn content_type(format: Format) -> String {
 }
 
 /// Whether a subtitle codec is text (served as a file, converted) rather than pictures
-/// (`Thalia.Playback.Decider.text_subtitle?/1`).
 pub fn text_subtitle(codec: Option<&str>) -> bool {
     crate::playback::decider::text_subtitle(codec)
 }
@@ -443,7 +440,7 @@ async fn ffmpeg(
     Ffmpeg::from_state(state)
         .run(all, timeout, (), |_, ()| {})
         .await
-        .map_err(|message| Error::Failed(format!("{what} failed: {message}")))
+        .map_err(|e| Error::Failed(format!("{what} failed: {e}")))
 }
 
 /// Runs `fun` in a fresh directory inside `dir`, then moves what it wrote into `dir`: what's in

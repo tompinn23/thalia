@@ -179,7 +179,9 @@ pub struct ListDetails {
     pub overview: Option<Option<String>>,
 }
 
-fn present<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<Option<String>>, D::Error> {
+fn present<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Option<String>>, D::Error> {
     Option::<String>::deserialize(d).map(Some)
 }
 
@@ -576,10 +578,14 @@ mod tests {
     async fn only_admins_change_collections_which_hold_shows() {
         let (t, user) = setup().await;
         let admin = testing::user(&t.state, "admin", "admin").await;
-        let res = t.post(&user, "/api/v1/collections", json!({"name": "Space"})).await;
+        let res = t
+            .post(&user, "/api/v1/collections", json!({"name": "Space"}))
+            .await;
         assert_eq!(res.status, StatusCode::FORBIDDEN);
 
-        let res = t.post(&admin, "/api/v1/collections", json!({"name": "Space"})).await;
+        let res = t
+            .post(&admin, "/api/v1/collections", json!({"name": "Space"}))
+            .await;
         assert_eq!(res.status, StatusCode::CREATED);
         let list_id = res.json()["id"].as_i64().unwrap();
         let firefly = item_id(&t.state, "show", "Firefly").await;
@@ -595,9 +601,13 @@ mod tests {
         let lists = t.get_ok(&user, "/api/v1/collections").await;
         assert_eq!(lists[0]["name"], "Space");
         assert_eq!(lists[0]["itemCount"], 1);
-        let res = t.delete(&user, &format!("/api/v1/collections/{list_id}")).await;
+        let res = t
+            .delete(&user, &format!("/api/v1/collections/{list_id}"))
+            .await;
         assert_eq!(res.status, StatusCode::FORBIDDEN);
-        let res = t.delete(&admin, &format!("/api/v1/collections/{list_id}")).await;
+        let res = t
+            .delete(&admin, &format!("/api/v1/collections/{list_id}"))
+            .await;
         assert_eq!(res.status, StatusCode::NO_CONTENT);
     }
 }

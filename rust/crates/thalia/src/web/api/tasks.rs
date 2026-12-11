@@ -9,7 +9,8 @@
 use axum::extract::State;
 use axum::routing::{delete, get};
 use axum::{Json, Router};
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 
 use crate::error::ApiResult;
 use crate::libraries::scan_json;
@@ -23,20 +24,34 @@ pub fn routes() -> Router<AppState> {
         .route("/trickplay/queue", delete(clear_trickplay))
 }
 
-async fn index(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Value>> {
-    auth.require("library:manage")?;
-    let overview = tasks::overview(&state, &auth).await?;
-    Ok(Json(json!({
-        "scans": overview.scans.iter().map(scan_json).collect::<Vec<_>>(),
-        "timers": overview.timers,
-        "trickplay": overview.trickplay,
-        "segments": overview.segments,
-        "metadata": overview.metadata,
-    })))
+#[derive(Serialize)]
+struct Tasks {
+    scans: Vec<Value>,
+    timers: Vec<tasks::Timer>,
+    trickplay: crate::trickplay::TrickplayStatus,
+    segments: crate::segments::SegmentStatus,
+    metadata: tasks::MetadataStatus,
 }
 
-async fn clear_trickplay(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Value>> {
+#[derive(Serialize)]
+struct Dropped {
+    dropped: usize,
+}
+
+async fn index(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Tasks>> {
     auth.require("library:manage")?;
-    let dropped = tasks::clear_trickplay_queue(&state, &auth);
-    Ok(Json(json!({ "dropped": dropped })))
+    let overview = tasks::overview(&state).await?;
+    Ok(Json(Tasks {
+        scans: overview.scans.iter().map(scan_json).collect(),
+        timers: overview.timers,
+        trickplay: overview.trickplay,
+        segments: overview.segments,
+        metadata: overview.metadata,
+    }))
+}
+
+async fn clear_trickplay(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Dropped>> {
+    auth.require("library:manage")?;
+    let dropped = tasks::clear_trickplay_queue(&state);
+    Ok(Json(Dropped { dropped }))
 }

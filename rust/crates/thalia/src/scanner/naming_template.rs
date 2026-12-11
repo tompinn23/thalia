@@ -1,4 +1,4 @@
-//! Port of lib/thalia/scanner/naming_template.ex: a Sonarr/Radarr naming template compiled into
+//! A Sonarr/Radarr naming template compiled into
 //! a regex, so files named by those tools can be read back exactly.
 //!
 //! Syntax, as in Sonarr/Radarr:
@@ -292,18 +292,23 @@ fn literal(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    //! test/thalia/scanner/naming_template_test.exs
     use super::*;
 
     /// Sonarr's standard episode format with media info, as used on a real library.
     const SONARR_EPISODE: &str = "{Series TitleYear} - S{season:00}E{episode:00} - {Episode CleanTitle} [{Quality Full}]{[MediaInfo AudioCodec}{ MediaInfo AudioChannels]}{[MediaInfo VideoCodec]}{-Release Group}";
 
     fn matched(template: &str, name: &str) -> Match {
-        compile(template).unwrap().match_name(name).unwrap_or_else(|| panic!("{name} doesn't match"))
+        compile(template)
+            .unwrap()
+            .match_name(name)
+            .unwrap_or_else(|| panic!("{name} doesn't match"))
     }
 
     fn ids(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
@@ -321,23 +326,63 @@ mod tests {
             }
         );
         for (name, title, episodes, episode_title) in [
-            ("Adventure Time (2010) - S03E05-E06 - Too Young and The Monster [WEBDL-720p][AAC 2.0][h264]", "Adventure Time", vec![5, 6], "Too Young and The Monster"),
-            ("Archer (2009) - S01E08 - L.O.D.R.S.V.P [WEBDL-1080p][AAC 2.0][x264]", "Archer", vec![8], "L.O.D.R.S.V.P"),
-            ("Ghosts (US) (2021) - S05E21-E22 - Up the Creek and Across the Pond [HDTV-720p][AAC 2.0][x264]", "Ghosts (US)", vec![21, 22], "Up the Creek and Across the Pond"),
+            (
+                "Adventure Time (2010) - S03E05-E06 - Too Young and The Monster [WEBDL-720p][AAC 2.0][h264]",
+                "Adventure Time",
+                vec![5, 6],
+                "Too Young and The Monster",
+            ),
+            (
+                "Archer (2009) - S01E08 - L.O.D.R.S.V.P [WEBDL-1080p][AAC 2.0][x264]",
+                "Archer",
+                vec![8],
+                "L.O.D.R.S.V.P",
+            ),
+            (
+                "Ghosts (US) (2021) - S05E21-E22 - Up the Creek and Across the Pond [HDTV-720p][AAC 2.0][x264]",
+                "Ghosts (US)",
+                vec![21, 22],
+                "Up the Creek and Across the Pond",
+            ),
         ] {
             let m = matched(SONARR_EPISODE, name);
-            assert_eq!((m.title.as_deref(), m.episodes, m.episode_title.as_deref()), (Some(title), Some(episodes), Some(episode_title)), "{name}");
+            assert_eq!(
+                (m.title.as_deref(), m.episodes, m.episode_title.as_deref()),
+                (Some(title), Some(episodes), Some(episode_title)),
+                "{name}"
+            );
         }
         // Another naming scheme isn't this one.
-        assert_eq!(compile(SONARR_EPISODE).unwrap().match_name("s03x08-Human Nature (1)-Bluray-1080p.x264.DTS"), None);
+        assert_eq!(
+            compile(SONARR_EPISODE)
+                .unwrap()
+                .match_name("s03x08-Human Nature (1)-Bluray-1080p.x264.DTS"),
+            None
+        );
     }
 
     #[test]
     fn reads_id_idioms() {
-        let plex = matched("{Series TitleYear} {imdb-{ImdbId}}", "Doctor Who (2005) {imdb-tt0436992}");
-        assert_eq!((plex.title.as_deref(), plex.year, plex.ids), (Some("Doctor Who"), Some(2005), ids(&[("imdb", "tt0436992")])));
-        let jellyfin = matched("{Movie CleanTitle} ({Release Year}) [tmdbid-{TmdbId}]", "Alien (1979) [tmdbid-348]");
-        assert_eq!((jellyfin.title.as_deref(), jellyfin.year, jellyfin.ids), (Some("Alien"), Some(1979), ids(&[("tmdb", "348")])));
+        let plex = matched(
+            "{Series TitleYear} {imdb-{ImdbId}}",
+            "Doctor Who (2005) {imdb-tt0436992}",
+        );
+        assert_eq!(
+            (plex.title.as_deref(), plex.year, plex.ids),
+            (
+                Some("Doctor Who"),
+                Some(2005),
+                ids(&[("imdb", "tt0436992")])
+            )
+        );
+        let jellyfin = matched(
+            "{Movie CleanTitle} ({Release Year}) [tmdbid-{TmdbId}]",
+            "Alien (1979) [tmdbid-348]",
+        );
+        assert_eq!(
+            (jellyfin.title.as_deref(), jellyfin.year, jellyfin.ids),
+            (Some("Alien"), Some(1979), ids(&[("tmdb", "348")]))
+        );
     }
 
     #[test]
@@ -350,9 +395,17 @@ mod tests {
 
     #[test]
     fn optional_tokens_may_be_missing() {
-        let template = "{Movie Title} ({Release Year}) {Edition Tags} {[Quality Full]}{-Release Group}";
-        for name in ["Blade Runner (1982) Final Cut [Bluray-2160p]-GRP", "Blade Runner (1982)"] {
-            assert_eq!(matched(template, name).title.as_deref(), Some("Blade Runner"), "{name}");
+        let template =
+            "{Movie Title} ({Release Year}) {Edition Tags} {[Quality Full]}{-Release Group}";
+        for name in [
+            "Blade Runner (1982) Final Cut [Bluray-2160p]-GRP",
+            "Blade Runner (1982)",
+        ] {
+            assert_eq!(
+                matched(template, name).title.as_deref(),
+                Some("Blade Runner"),
+                "{name}"
+            );
         }
     }
 

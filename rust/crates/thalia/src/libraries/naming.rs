@@ -30,9 +30,10 @@ pub fn clean(naming: LibraryNaming) -> Result<LibraryNaming, FieldErrors> {
         let Some(value) = value else { continue };
         match compile(value) {
             Err(reason) => errors.add(field, reason),
-            Ok(template) if !template.captures(required) => {
-                errors.add(field, format!("missing {} from template", required.group_name()))
-            }
+            Ok(template) if !template.captures(required) => errors.add(
+                field,
+                format!("missing {} from template", required.group_name()),
+            ),
             Ok(_) => {}
         }
     }
@@ -51,7 +52,11 @@ mod tests {
     }
 
     fn error_fields(n: LibraryNaming) -> Vec<String> {
-        clean(n).unwrap_err().iter().map(|(f, _)| f.to_string()).collect()
+        clean(n)
+            .unwrap_err()
+            .iter()
+            .map(|(f, _)| f.to_string())
+            .collect()
     }
 
     #[test]

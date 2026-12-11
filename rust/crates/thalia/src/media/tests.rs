@@ -1,8 +1,8 @@
 //! Browsing, watch state and search.
 
-use crate::testing::fixtures::{item_id, library_fixture};
 use super::*;
 use crate::testing;
+use crate::testing::fixtures::{item_id, library_fixture};
 
 struct Setup {
     t: testing::TestApp,

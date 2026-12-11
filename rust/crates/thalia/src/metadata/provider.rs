@@ -1,9 +1,9 @@
-//! Port of lib/thalia/metadata/provider.ex: one layer of the metadata chain: local .nfo files, a
+//! One layer of the metadata chain: local .nfo files, a
 //! Sonarr, a Radarr or fanart.tv. Each is asked about one show, season or movie, and answers
 //! what it knows: an empty [`Info`] when it knows nothing, `Err(reason)` when it couldn't be asked
 //! (the chain moves on, and what was known before is kept).
 //!
-//! The Elixir behaviour's callbacks are the methods of [`Loaded`], one provider as the chain
+//! A provider's operations are the methods of [`Loaded`], one provider as the chain
 //! holds it for a refresh: `load` is [`load`], then `show`, `season` and `movie` per item.
 
 use std::collections::BTreeMap;

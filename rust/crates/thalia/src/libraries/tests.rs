@@ -136,9 +136,7 @@ async fn folders_may_not_overlap_and_a_library_keeps_one() {
         .unwrap_err();
     assert!(matches!(err, LibraryError::LastRoot));
 
-    let lib = rename_library(&t.state, library.id, "Shows")
-        .await
-        .unwrap();
+    let lib = rename_library(&t.state, library.id, "Shows").await.unwrap();
     assert_eq!(lib.name, "Shows");
     delete_library(&t.state, library.id).await.unwrap();
     assert!(
@@ -189,11 +187,19 @@ async fn the_api_checks_what_a_new_library_is_made_of() {
     assert_eq!(res.json()["type"], "movies");
 
     let res = t
-        .post(&user, "/api/v1/libraries", json!({"name": "M", "type": "movies", "roots": []}))
+        .post(
+            &user,
+            "/api/v1/libraries",
+            json!({"name": "M", "type": "movies", "roots": []}),
+        )
         .await;
     assert_eq!(res.status, StatusCode::FORBIDDEN);
     let res = t
-        .put(&admin, &format!("/api/v1/libraries/{}/settings", library.id), json!({"scanIntervalMinutes": "soon"}))
+        .put(
+            &admin,
+            &format!("/api/v1/libraries/{}/settings", library.id),
+            json!({"scanIntervalMinutes": "soon"}),
+        )
         .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
 }

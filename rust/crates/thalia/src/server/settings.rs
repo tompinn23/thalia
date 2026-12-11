@@ -13,7 +13,6 @@
 //! threads, CORS origins and token lifetimes have nothing behind them yet. The one `ORIGINS`
 //! setting is `server.endpoints`, the addresses `server::endpoints` lists.
 
-
 use std::collections::HashMap;
 
 use crate::config::Settings;

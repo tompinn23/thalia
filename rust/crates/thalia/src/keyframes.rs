@@ -1,5 +1,3 @@
-//! Port of lib/thalia/keyframes.ex.
-//!
 //! Where files' main videos have their keyframes: the only places copied video can be cut, so a
 //! remux's segments (`transcode`). Done by the library scan and stored (`file_keyframes`) until
 //! the file changes.
@@ -228,8 +226,7 @@ async fn store(
     }
 }
 
-/// A database failure while storing: reported as the probe's crash, as the Elixir code would have
-/// raised.
+/// A database failure while storing: reported as the probe's crash.
 fn db_error(e: sqlx::Error) -> ProbeError {
     tracing::error!(error = %e, "keyframes: database error");
     ProbeError::Crashed

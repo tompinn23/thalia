@@ -1,4 +1,4 @@
-//! Port of lib/thalia/scanner/organize.ex: builds a library's item tree (show/season/episode or
+//! Builds a library's item tree (show/season/episode or
 //! movie) from its media files' paths.
 //!
 //! Names are read with the library's naming templates first and the built-in
@@ -180,7 +180,7 @@ pub fn plan(library: &PlanLibrary, files: &[PlanFile], templates: &Templates) ->
     plan
 }
 
-/// Elixir's `Path.split/1`: a leading separator is its own part, empty parts are dropped.
+/// A path's parts: a leading separator is its own part, empty parts are dropped.
 fn split_path(path: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let separators: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
@@ -489,12 +489,16 @@ fn episode_key(show_key: &str, season: i64, n: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    //! test/thalia/scanner/organize_test.exs
     use super::*;
 
     fn files(paths: &[&str]) -> Vec<PlanFile> {
         let numbered = paths.iter().zip(1..);
-        numbered.map(|(p, id)| PlanFile { id, path: p.to_string() }).collect()
+        numbered
+            .map(|(p, id)| PlanFile {
+                id,
+                path: p.to_string(),
+            })
+            .collect()
     }
 
     fn compile(source: &str) -> NamingTemplate {
@@ -502,17 +506,27 @@ mod tests {
     }
 
     fn library(library_type: &str, roots: &[&str]) -> PlanLibrary {
-        PlanLibrary { library_type: library_type.into(), roots: roots.iter().map(|r| r.to_string()).collect() }
+        PlanLibrary {
+            library_type: library_type.into(),
+            roots: roots.iter().map(|r| r.to_string()).collect(),
+        }
     }
 
     /// The plan's (key, title) pairs.
     fn titles(plan: &Plan) -> BTreeMap<&str, &str> {
-        plan.nodes.iter().map(|(k, n)| (k.as_str(), n.title.as_str())).collect()
+        plan.nodes
+            .iter()
+            .map(|(k, n)| (k.as_str(), n.title.as_str()))
+            .collect()
     }
 
     /// The plan's (file id, item key) links, sorted.
     fn links(plan: &Plan) -> Vec<(i64, &str)> {
-        let mut links: Vec<_> = plan.links.iter().map(|(id, key)| (*id, key.as_str())).collect();
+        let mut links: Vec<_> = plan
+            .links
+            .iter()
+            .map(|(id, key)| (*id, key.as_str()))
+            .collect();
         links.sort();
         links
     }
@@ -520,7 +534,9 @@ mod tests {
     #[test]
     fn places_movies_by_folder_or_file_name_and_skips_extras_samples_and_strays() {
         let templates = Templates {
-            movie_folder: Some(compile("{Movie CleanTitle} ({Release Year}) {tmdb-{TmdbId}}")),
+            movie_folder: Some(compile(
+                "{Movie CleanTitle} ({Release Year}) {tmdb-{TmdbId}}",
+            )),
             ..Default::default()
         };
         let plan = plan(
@@ -539,13 +555,30 @@ mod tests {
         );
         assert_eq!(
             titles(&plan),
-            BTreeMap::from([("movie:tmdb:348", "Alien"), ("movie:bladerunner:1982", "Blade Runner"), ("movie:up:2009", "Up")])
+            BTreeMap::from([
+                ("movie:tmdb:348", "Alien"),
+                ("movie:bladerunner:1982", "Blade Runner"),
+                ("movie:up:2009", "Up")
+            ])
         );
         assert_eq!(
             links(&plan),
-            [(1, "movie:tmdb:348"), (2, "movie:tmdb:348"), (4, "movie:bladerunner:1982"), (6, "movie:up:2009")]
+            [
+                (1, "movie:tmdb:348"),
+                (2, "movie:tmdb:348"),
+                (4, "movie:bladerunner:1982"),
+                (6, "movie:up:2009")
+            ]
         );
-        assert_eq!((plan.by_template, plan.by_fallback, plan.skipped, plan.unmatched), (2, 2, 2, 2));
+        assert_eq!(
+            (
+                plan.by_template,
+                plan.by_fallback,
+                plan.skipped,
+                plan.unmatched
+            ),
+            (2, 2, 2, 2)
+        );
         assert_eq!(plan.examples.len(), 2);
     }
 
@@ -557,13 +590,18 @@ mod tests {
             &Templates::default(),
         );
         let node = &plan.nodes["movie:imdb:tt0078748"];
-        assert_eq!((node.imdb_id.as_deref(), node.tmdb_id.as_deref(), node.year), (Some("tt0078748"), Some("348"), Some(1979)));
+        assert_eq!(
+            (node.imdb_id.as_deref(), node.tmdb_id.as_deref(), node.year),
+            (Some("tt0078748"), Some("348"), Some(1979))
+        );
     }
 
     #[test]
     fn builds_the_show_season_and_episode_tree() {
         let templates = Templates {
-            episode: Some(compile("{Series TitleYear} - S{season:00}E{episode:00} - {Episode CleanTitle} [{Quality Full}]")),
+            episode: Some(compile(
+                "{Series TitleYear} - S{season:00}E{episode:00} - {Episode CleanTitle} [{Quality Full}]",
+            )),
             ..Default::default()
         };
         let plan = plan(
@@ -578,14 +616,29 @@ mod tests {
         let season = "show:imdb:tt13146488/season:1";
         let node = |key: &str| {
             let n = &plan.nodes[key];
-            (n.item_type, n.title.as_str(), n.parent_key.as_deref(), n.year, (n.season_number, n.episode_number))
+            (
+                n.item_type,
+                n.title.as_str(),
+                n.parent_key.as_deref(),
+                n.year,
+                (n.season_number, n.episode_number),
+            )
         };
-        assert_eq!(node(show), (ItemType::Show, "Peacemaker", None, Some(2022), (None, None)));
+        assert_eq!(
+            node(show),
+            (ItemType::Show, "Peacemaker", None, Some(2022), (None, None))
+        );
         assert_eq!(node(season).0, ItemType::Season);
         assert_eq!(node(season).2, Some(show));
         assert_eq!(
             node("show:imdb:tt13146488/episode:1:4"),
-            (ItemType::Episode, "The Choad Less Traveled", Some(season), None, (Some(1), Some(4)))
+            (
+                ItemType::Episode,
+                "The Choad Less Traveled",
+                Some(season),
+                None,
+                (Some(1), Some(4))
+            )
         );
         let specials = node("show:firefly:/season:0");
         assert_eq!((specials.1, specials.4.0), ("Specials", Some(0)));
@@ -618,14 +671,23 @@ mod tests {
         );
         assert_eq!(
             links(&plan),
-            [(1, "show:firefly:/episode:1:1"), (1, "show:firefly:/episode:1:2"), (2, "show:firefly:/episode:1:1"), (3, "show:firefly:/episode:1:3"), (4, "show:firefly:/episode:1:3")]
+            [
+                (1, "show:firefly:/episode:1:1"),
+                (1, "show:firefly:/episode:1:2"),
+                (2, "show:firefly:/episode:1:1"),
+                (3, "show:firefly:/episode:1:3"),
+                (4, "show:firefly:/episode:1:3")
+            ]
         );
         assert_eq!((plan.skipped, plan.unmatched), (1, 1));
     }
 
     #[test]
     fn rejects_files_without_a_show_name_or_episode_number() {
-        let paths = files(&["E:/TV/(2005)/Season 01/S01E01.mkv", "E:/TV/Firefly/Serenity.mkv"]);
+        let paths = files(&[
+            "E:/TV/(2005)/Season 01/S01E01.mkv",
+            "E:/TV/Firefly/Serenity.mkv",
+        ]);
         let plan = plan(&library("shows", &["E:/TV"]), &paths, &Templates::default());
         assert!(plan.nodes.is_empty());
         assert_eq!(plan.unmatched, 2);
@@ -635,7 +697,11 @@ mod tests {
     fn keeps_at_most_50_unmatched_examples() {
         let paths: Vec<String> = (1..=60).map(|n| format!("D:/Elsewhere/{n}.mkv")).collect();
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-        let plan = plan(&library("movies", &["E:/Movies"]), &files(&paths), &Templates::default());
+        let plan = plan(
+            &library("movies", &["E:/Movies"]),
+            &files(&paths),
+            &Templates::default(),
+        );
         assert_eq!((plan.unmatched, plan.examples.len()), (60, 50));
     }
 
@@ -644,11 +710,27 @@ mod tests {
         let name = |n: &str, year, ids: &[(&str, &str)]| Name {
             name: n.into(),
             year,
-            ids: ids.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            ids: ids
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
         };
-        let who = name("Doctor Who", Some(2005), &[("tvdb", "78804"), ("imdb", "TT0436992")]);
+        let who = name(
+            "Doctor Who",
+            Some(2005),
+            &[("tvdb", "78804"), ("imdb", "TT0436992")],
+        );
         assert_eq!(key(ItemType::Show, &who), "show:imdb:tt0436992");
-        assert_eq!(key(ItemType::Movie, &name("The Amélie Show (US)", Some(2001), &[])), "movie:theamelieshowus:2001");
-        assert_eq!(key(ItemType::Show, &name("Firefly", None, &[])), "show:firefly:");
+        assert_eq!(
+            key(
+                ItemType::Movie,
+                &name("The Amélie Show (US)", Some(2001), &[])
+            ),
+            "movie:theamelieshowus:2001"
+        );
+        assert_eq!(
+            key(ItemType::Show, &name("Firefly", None, &[])),
+            "show:firefly:"
+        );
     }
 }
