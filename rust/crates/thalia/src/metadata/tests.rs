@@ -34,7 +34,39 @@ fn keyed(headers: &HeaderMap, body: Value) -> Result<axum::Json<Value>, StatusCo
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn insert_item(state: &AppState, library_id: i64, parent: Option<i64>, key: &str, kind: &str, title: &str, year: Option<i64>, numbers: (Option<i64>, Option<i64>)) -> i64 { let now = Ts::now(); sqlx::query_scalar("INSERT INTO items (library_id, parent_id, key, type, title, sort_title, year, \ season_number, episode_number, added_at, updated_at) \ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id") .bind(library_id) .bind(parent) .bind(key) .bind(kind) .bind(title) .bind(title.to_lowercase()) .bind(year) .bind(numbers.0) .bind(numbers.1) .bind(now) .bind(now) .fetch_one(state.db()) .await .unwrap() } async fn add_provider(state: &AppState, scope: &Scope, kind: &str, url: Option<&str>, key: &str) { crate::metadata::create_provider(state, scope, crate::metadata::ProviderAttrs { kind: Some(kind.into()), name: Some(kind.into()), url: url.map(str::to_string), api_key: Some(key.into()), enabled: None, }) .await
+async fn insert_item(
+    state: &AppState,
+    library_id: i64,
+    parent: Option<i64>,
+    key: &str,
+    kind: &str,
+    title: &str,
+    year: Option<i64>,
+    numbers: (Option<i64>, Option<i64>),
+) -> i64 {
+    let now = Ts::now();
+    sqlx::query_scalar(
+        "INSERT INTO items (library_id, parent_id, key, type, title, sort_title, year, \
+         season_number, episode_number, added_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    )
+    .bind(library_id)
+    .bind(parent)
+    .bind(key)
+    .bind(kind)
+    .bind(title)
+    .bind(title.to_lowercase())
+    .bind(year)
+    .bind(numbers.0)
+    .bind(numbers.1)
+    .bind(now)
+    .bind(now)
+    .fetch_one(state.db())
+    .await
+    .unwrap()
+}
+
+async fn add_provider(state: &AppState, scope: &Scope, kind: &str, url: Option<&str>, key: &str) { crate::metadata::create_provider(state, scope, crate::metadata::ProviderAttrs { kind: Some(kind.into()), name: Some(kind.into()), url: url.map(str::to_string), api_key: Some(key.into()), enabled: None, }) .await
     .unwrap();
 }
 

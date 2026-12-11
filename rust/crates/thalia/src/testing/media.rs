@@ -61,12 +61,12 @@ pub fn ffmpeg(args: &str) {
 }
 
 /// A `secs`-long, 1 fps, 64x36 black H.264 video at `path`; `extra` holds more ffmpeg arguments
-/// (further inputs, `-map`s, `-c:a`...) placed before the output options.
+/// (further inputs, `-map`s, `-c:a`...) split on whitespace and placed before the output options.
 pub fn black_video(path: &Path, secs: u32, extra: &str) {
-    let out = path.display();
-    ffmpeg(&format!(
-        "-f lavfi -i color=c=black:s=64x36:r=1:d={secs} {extra} -c:v libx264 -preset ultrafast {out}"
-    ));
+    let head = format!("-f lavfi -i color=c=black:s=64x36:r=1:d={secs} {extra} -c:v libx264 -preset ultrafast");
+    let mut args: Vec<&str> = head.split_whitespace().collect();
+    args.push(path.to_str().unwrap());
+    crate::trickplay::tests::ffmpeg_ok(&args);
 }
 
 /// 14 s of 640x360 H.264 with a keyframe every 2 s, and stereo AAC, in Matroska, at `path`.

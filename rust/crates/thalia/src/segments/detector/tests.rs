@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
+use serde_json::json;
 
 use super::*;
 use crate::testing;
@@ -62,7 +63,7 @@ async fn a_movies_credits_from_its_chapter_titles_served_by_the_api() {
     };
     assert_eq!(
         (&segment["type"], &segment["startMs"], &segment["endMs"]),
-        ("credits", 40_000, 60_000)
+        (&json!("credits"), &json!(40_000), &json!(60_000))
     );
     assert_schema(segment, "Segment");
 

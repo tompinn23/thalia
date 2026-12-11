@@ -946,43 +946,18 @@ mod tests {
         assert_eq!(result.duration_ms, Some(2021));
         let s = &result.streams;
         assert_eq!(s.len(), 4);
-
-        assert_eq!(s[0].stream_type, StreamType::Video);
-        assert_eq!(s[0].codec.as_deref(), Some("h264"));
-        assert_eq!((s[0].width, s[0].height), (Some(320), Some(180)));
-        assert_eq!(s[0].bit_depth, Some(8));
-
-        assert_eq!(s[1].stream_type, StreamType::Audio);
-        assert_eq!(s[1].language.as_deref(), Some("eng"));
-        assert_eq!(s[1].title.as_deref(), Some("Stereo"));
-        assert_eq!(s[1].channels, Some(2));
-        assert!(s[1].default);
-
-        assert_eq!(s[2].stream_type, StreamType::Audio);
-        assert_eq!(s[2].language.as_deref(), Some("jpn"));
-        assert_eq!(s[2].codec.as_deref(), Some("ac3"));
+        let summary = |i: usize| (s[i].stream_type, s[i].codec.as_deref(), s[i].language.as_deref());
+        assert_eq!(summary(0), (StreamType::Video, Some("h264"), None));
+        assert_eq!((s[0].width, s[0].height, s[0].bit_depth), (Some(320), Some(180), Some(8)));
+        assert_eq!(summary(1).0, StreamType::Audio);
+        assert_eq!((s[1].language.as_deref(), s[1].title.as_deref(), s[1].channels, s[1].default), (Some("eng"), Some("Stereo"), Some(2), true));
+        assert_eq!(summary(2), (StreamType::Audio, Some("ac3"), Some("jpn")));
         assert_eq!(s[2].channel_layout.as_deref(), Some("5.1(side)"));
-
-        assert_eq!(s[3].stream_type, StreamType::Subtitle);
-        assert_eq!(s[3].codec.as_deref(), Some("subrip"));
-        assert_eq!(s[3].language.as_deref(), Some("eng"));
+        assert_eq!(summary(3), (StreamType::Subtitle, Some("subrip"), Some("eng")));
         assert!(s[3].forced);
 
-        assert_eq!(
-            result.chapters,
-            vec![
-                Chapter {
-                    start_ms: 0,
-                    end_ms: 1000,
-                    title: Some("Opening".into())
-                },
-                Chapter {
-                    start_ms: 1000,
-                    end_ms: 2000,
-                    title: Some("Ending".into())
-                }
-            ]
-        );
+        let chapter = |start_ms, end_ms, title: &str| Chapter { start_ms, end_ms, title: Some(title.into()) };
+        assert_eq!(result.chapters, vec![chapter(0, 1000, "Opening"), chapter(1000, 2000, "Ending")]);
     }
 
     #[tokio::test]
@@ -1037,33 +1012,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hdr10_and_hlg_come_from_the_transfer_characteristic() {
-        let hdr10 = probe("hdr10.mkv").await.streams;
-        assert_eq!(hdr10.len(), 1);
-        assert_eq!(hdr10[0].dynamic_range, Some(DynamicRange::Hdr10));
-        assert_eq!(hdr10[0].bit_depth, Some(10));
-        let hlg = probe("hlg.mkv").await.streams;
-        assert_eq!(hlg.len(), 1);
-        assert_eq!(hlg[0].dynamic_range, Some(DynamicRange::Hlg));
-        assert_eq!(hlg[0].bit_depth, Some(10));
-    }
-
-    #[tokio::test]
-    async fn cover_art_is_an_attached_picture() {
+    async fn hdr_cover_art_and_webvtt_fixtures() {
+        for (file, range) in [("hdr10.mkv", DynamicRange::Hdr10), ("hlg.mkv", DynamicRange::Hlg)] {
+            let s = probe(file).await.streams;
+            assert_eq!((s.len(), s[0].dynamic_range, s[0].bit_depth), (1, Some(range), Some(10)), "{file}");
+        }
         let s = probe("cover.flac").await.streams;
-        assert_eq!(s.len(), 2);
-        assert_eq!(s[0].stream_type, StreamType::Audio);
-        assert_eq!(s[1].stream_type, StreamType::Video);
+        assert_eq!((s.len(), s[0].stream_type, s[1].stream_type), (2, StreamType::Audio, StreamType::Video));
         assert!(s[1].attached_pic);
         assert_eq!(MediaStream::main_video(&s), None);
-    }
-
-    #[tokio::test]
-    async fn webvtt_in_matroska() {
         let s = probe("webvtt.mkv").await.streams;
-        assert_eq!(s.len(), 2);
-        assert_eq!(s[1].stream_type, StreamType::Subtitle);
-        assert_eq!(s[1].codec.as_deref(), Some("webvtt"));
+        assert_eq!((s.len(), s[1].stream_type, s[1].codec.as_deref()), (2, StreamType::Subtitle, Some("webvtt")));
     }
 
     #[tokio::test]
@@ -1088,31 +1047,18 @@ mod tests {
 
     #[test]
     fn dolby_vision_falls_back_as_its_base_layer_says() {
-        assert_eq!(
-            dynamic_range(Some("smpte2084"), Some(1)),
-            DynamicRange::DolbyVisionHdr10
-        );
-        assert_eq!(
-            dynamic_range(Some("smpte2084"), Some(0)),
-            DynamicRange::DolbyVision
-        );
-        assert_eq!(
-            dynamic_range(Some("bt709"), Some(2)),
-            DynamicRange::DolbyVisionSdr
-        );
-        assert_eq!(
-            dynamic_range(Some("arib-std-b67"), Some(4)),
-            DynamicRange::DolbyVisionHlg
-        );
-        assert_eq!(
-            dynamic_range(Some("arib-std-b67"), Some(9)),
-            DynamicRange::DolbyVisionHlg
-        );
-        assert_eq!(
-            dynamic_range(Some("bt709"), Some(9)),
-            DynamicRange::DolbyVision
-        );
-        assert_eq!(dynamic_range(None, None), DynamicRange::Sdr);
+        use DynamicRange::*;
+        for (transfer, profile, expected) in [
+            (Some("smpte2084"), Some(1), DolbyVisionHdr10),
+            (Some("smpte2084"), Some(0), DolbyVision),
+            (Some("bt709"), Some(2), DolbyVisionSdr),
+            (Some("arib-std-b67"), Some(4), DolbyVisionHlg),
+            (Some("arib-std-b67"), Some(9), DolbyVisionHlg),
+            (Some("bt709"), Some(9), DolbyVision),
+            (None, None, Sdr),
+        ] {
+            assert_eq!(dynamic_range(transfer, profile), expected, "{transfer:?} {profile:?}");
+        }
     }
 
     #[tokio::test]
@@ -1211,22 +1157,11 @@ mod tests {
         }
         std::fs::write(&sup, bytes).unwrap();
 
-        let mut args: Vec<String> =
-            "-hide_banner -loglevel error -y -f lavfi -i testsrc2=size=320x180:rate=24:duration=8"
-                .split(' ')
-                .map(String::from)
-                .collect();
-        args.extend(["-i".into(), sup.display().to_string()]);
-        args.extend(
-            "-map 0 -map 1 -c:v libx264 -preset ultrafast -c:s copy"
-                .split(' ')
-                .map(String::from),
-        );
-        args.push(movie.display().to_string());
-        crate::ffmpeg::Ffmpeg::new("ffmpeg", 0)
-            .run(args, Duration::from_secs(60), (), |_, acc| acc)
-            .await
-            .unwrap();
+        crate::testing::media::ffmpeg(&format!(
+            "-f lavfi -i testsrc2=size=320x180:rate=24:duration=8 -i {} -map 0 -map 1 -c:v libx264 -preset ultrafast -c:s copy {}",
+            sup.display(),
+            movie.display()
+        ));
 
         let p = pool();
         assert_eq!(p.pgs_canvas(&movie, 1).await, Ok((1920, 1080)));
