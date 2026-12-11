@@ -17,7 +17,7 @@ use crate::probe::{FailKind, ProbeError, ProbeResult};
 use crate::scanner::organize;
 use crate::scanner::sidecars::{self, Found};
 use crate::state::AppState;
-use crate::{keyframes, metadata};
+use crate::metadata;
 
 /// 2: chapters
 const PROBE_VERSION: i64 = 2;
@@ -127,7 +127,7 @@ pub async fn run(state: &AppState, mut scan: Scan) -> anyhow::Result<Scan> {
 
     // Last, as it reads whole files: the library is browsable meanwhile.
     let mut throttle = Throttle::new();
-    keyframes::read_library(state, scan.library_id, |done, total| {
+    state.keyframes.read_library(scan.library_id, |done, total| {
         scan.keyframes_total = total as i64;
         scan.keyframes_done = done as i64;
         throttle.maybe(state, &scan);

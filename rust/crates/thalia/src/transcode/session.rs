@@ -39,7 +39,6 @@ use super::playlist;
 use super::segmenting::{self, Segments};
 use crate::db::models::FileKeyframes;
 use crate::ffmpeg::{self, FfmpegProcess};
-use crate::keyframes;
 use crate::media::MediaFile;
 use crate::playback::decision::Decision;
 use crate::probe::ProbeError;
@@ -734,7 +733,7 @@ impl Session {
         let Some(stored) = self.index_keyframes.take() else {
             return;
         };
-        if let Err(e) = keyframes::distrust(&self.state, &stored).await {
+        if let Err(e) = self.state.keyframes.distrust(&stored).await {
             tracing::error!(error = %e, "keyframes: database error");
         }
         let index = self
@@ -753,7 +752,7 @@ impl Session {
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let read = tokio::spawn(async move {
-                keyframes::fetch(&state, &file, index)
+                state.keyframes.fetch(&file, index)
                     .await
                     .map_err(|e: ProbeError| e.to_string())
             })

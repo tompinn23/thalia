@@ -20,6 +20,7 @@ pub struct Inner {
     pub events: Events,
     pub probe: crate::probe::Probe,
     pub ffmpeg: crate::ffmpeg::Ffmpeg,
+    pub keyframes: crate::keyframes::Keyframes,
 
     // ---- media, libraries, lists, preferences, server ----
     pub media: crate::media::Media,
@@ -82,6 +83,7 @@ impl AppState {
         let settings = SharedSettings::default();
         let events = Events::default();
         let probe = crate::probe::Probe::new();
+        let keyframes = crate::keyframes::Keyframes::new(db.clone(), probe.clone());
         let ffmpeg = crate::ffmpeg::Ffmpeg::configured(config.ffmpeg_path.clone(), settings.clone());
 
         // ---- media, libraries, lists, preferences, server ----
@@ -126,6 +128,7 @@ impl AppState {
             events,
             probe,
             ffmpeg,
+            keyframes,
             media,
             libraries,
             lists,

@@ -7,7 +7,6 @@
 pub mod capabilities;
 pub mod codec_levels;
 pub mod hw_device;
-use crate::keyframes;
 pub mod plan;
 pub mod playlist;
 pub mod segmenting;
@@ -123,7 +122,7 @@ async fn boundaries(
     match &decision.video {
         Some(video) if video.copy => {
             let started = Instant::now();
-            let stored = keyframes::fetch(state, file, video.stream_index).await?;
+            let stored = state.keyframes.fetch(file, video.stream_index).await?;
             if stored.keyframes_ms.0.is_empty() {
                 return Err(ApiError::unavailable(
                     "The video has no keyframes to cut it at",
