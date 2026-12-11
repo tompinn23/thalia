@@ -7,6 +7,7 @@ pub mod error;
 pub mod events;
 pub mod scope;
 pub mod state;
+pub mod validation;
 #[cfg(test)]
 pub mod testing;
 pub mod web;

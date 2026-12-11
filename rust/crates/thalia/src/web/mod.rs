@@ -6,6 +6,7 @@
 pub mod api;
 pub mod auth;
 pub mod byte_range;
+pub mod extract;
 pub mod json;
 pub mod oauth;
 pub mod pages;
