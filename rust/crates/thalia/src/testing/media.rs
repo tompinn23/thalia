@@ -54,6 +54,21 @@ pub async fn movie(state: &AppState, root: &Path, title: &str, source: &Path) ->
     }
 }
 
+/// Makes a test file with the system ffmpeg (quiet, overwriting): `args` split on whitespace,
+/// so no path in them may contain a space.
+pub fn ffmpeg(args: &str) {
+    crate::trickplay::tests::ffmpeg_ok(&args.split_whitespace().collect::<Vec<_>>());
+}
+
+/// A `secs`-long, 1 fps, 64x36 black H.264 video at `path`; `extra` holds more ffmpeg arguments
+/// (further inputs, `-map`s, `-c:a`...) placed before the output options.
+pub fn black_video(path: &Path, secs: u32, extra: &str) {
+    let out = path.display();
+    ffmpeg(&format!(
+        "-f lavfi -i color=c=black:s=64x36:r=1:d={secs} {extra} -c:v libx264 -preset ultrafast {out}"
+    ));
+}
+
 /// 14 s of 640x360 H.264 with a keyframe every 2 s, and stereo AAC, in Matroska, at `path`.
 pub async fn clip(state: &AppState, path: &Path) {
     let args = [

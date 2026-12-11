@@ -568,6 +568,18 @@ mod tests {
         p.to_string_lossy().into_owned()
     }
 
+    fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn alien(dir: Option<String>, files: Vec<String>) -> MovieRef {
+        MovieRef { item_id: 3, title: "Alien".into(), year: Some(1979), ids: BTreeMap::new(), dir, files }
+    }
+
+    fn season_ref(number: i64, dir: Option<PathBuf>, episode_files: &[(i64, Vec<String>)]) -> SeasonRef {
+        SeasonRef { item_id: 2, number, dir: dir.map(s), episode_files: episode_files.iter().cloned().collect() }
+    }
+
     #[test]
     fn reads_a_shows_tvshow_nfo() {
         let tmp = tempfile::tempdir().unwrap();
@@ -601,10 +613,7 @@ mod tests {
                 rating: Some(8.6),
                 air_date: NaiveDate::from_ymd_opt(2002, 9, 20),
                 network: Some("FOX".into()),
-                ids: BTreeMap::from([
-                    ("tvdb".to_string(), "78874".to_string()),
-                    ("imdb".to_string(), "tt0303461".to_string())
-                ]),
+                ids: map(&[("tvdb", "78874"), ("imdb", "tt0303461")]),
                 ..Default::default()
             }
         );
@@ -645,35 +654,17 @@ mod tests {
             "<episodedetails><title>Bushwhacked</title></episodedetails>",
         );
 
-        let season_ref = SeasonRef {
-            item_id: 2,
-            number: 1,
-            dir: Some(s(season_dir.clone())),
-            episode_files: BTreeMap::from([
-                (1, vec![double.clone()]),
-                (2, vec![double]),
-                (3, vec![single]),
-                (4, vec![]),
-            ]),
-        };
-
-        let answer = season(&show_ref(Some(dir)), &season_ref).unwrap();
+        let files = [(1, vec![double.clone()]), (2, vec![double]), (3, vec![single]), (4, vec![])];
+        let answer = season(&show_ref(Some(dir)), &season_ref(1, Some(season_dir), &files)).unwrap();
         assert_eq!(answer.season.title.as_deref(), Some("Season 1"));
-        assert_eq!(
-            answer.episodes.keys().copied().collect::<Vec<_>>(),
-            [1, 2, 3]
-        );
-        assert_eq!(answer.episodes[&1].title.as_deref(), Some("Serenity"));
-        assert_eq!(
-            answer.episodes[&1].air_date,
-            NaiveDate::from_ymd_opt(2002, 12, 20)
-        );
-        assert_eq!(
-            answer.episodes[&2].title.as_deref(),
-            Some("Serenity, part 2")
-        );
-        assert_eq!(answer.episodes[&2].rating, Some(8.9));
-        assert_eq!(answer.episodes[&3].title.as_deref(), Some("Bushwhacked"));
+        assert_eq!(answer.episodes.keys().copied().collect::<Vec<_>>(), [1, 2, 3]);
+        let episode = |n: i64| {
+            let e = &answer.episodes[&n];
+            (e.title.as_deref(), e.air_date, e.rating)
+        };
+        assert_eq!(episode(1), (Some("Serenity"), NaiveDate::from_ymd_opt(2002, 12, 20), None));
+        assert_eq!(episode(2), (Some("Serenity, part 2"), None, Some(8.9)));
+        assert_eq!(episode(3).0, Some("Bushwhacked"));
     }
 
     #[test]
@@ -695,39 +686,15 @@ mod tests {
         let thumb = image("Season 01/Firefly - S01E01-thumb.jpg");
 
         let info = show(&show_ref(Some(dir))).unwrap();
-        assert_eq!(
-            info.images,
-            BTreeMap::from([
-                ("poster".to_string(), poster),
-                ("backdrop".to_string(), fanart),
-                ("logo".to_string(), logo),
-            ])
-        );
+        assert_eq!(info.images, map(&[("poster", &poster), ("backdrop", &fanart), ("logo", &logo)]));
 
-        let season_ref = SeasonRef {
-            item_id: 2,
-            number: 1,
-            dir: Some(s(season_dir)),
-            episode_files: BTreeMap::from([(1, vec![episode])]),
-        };
-        let answer = season(&show_ref(Some(dir)), &season_ref).unwrap();
+        let one = season_ref(1, Some(season_dir), &[(1, vec![episode])]);
+        let answer = season(&show_ref(Some(dir)), &one).unwrap();
         // season01-poster.jpg in the show's folder before the season folder's own
-        assert_eq!(
-            answer.season.images,
-            BTreeMap::from([
-                ("poster".to_string(), season_poster),
-                ("backdrop".to_string(), season_fanart),
-            ])
-        );
+        assert_eq!(answer.season.images, map(&[("poster", &season_poster), ("backdrop", &season_fanart)]));
         assert_eq!(answer.episodes[&1].images["thumb"], thumb);
 
-        let season_ref = SeasonRef {
-            item_id: 3,
-            number: 0,
-            dir: None,
-            episode_files: BTreeMap::new(),
-        };
-        let answer = season(&show_ref(Some(dir)), &season_ref).unwrap();
+        let answer = season(&show_ref(Some(dir)), &season_ref(0, None, &[])).unwrap();
         assert_eq!(answer.season.images["poster"], specials);
     }
 
@@ -739,25 +706,14 @@ mod tests {
         let named = write(&dir.join("Alien (1979)/Alien (1979)-poster.jpg"), "image");
         let fanart = write(&dir.join("Alien (1979)/fanart.jpg"), "image");
 
-        let movie_ref = MovieRef {
-            item_id: 3,
-            title: "Alien".into(),
-            year: Some(1979),
-            ids: BTreeMap::new(),
-            dir: Some(dirname(&file)),
-            files: vec![file],
-        };
+        let movie_ref = alien(Some(dirname(&file)), vec![file]);
         let info = movie(&movie_ref).unwrap();
         assert_eq!(info.images["poster"], named);
         assert_eq!(info.images["backdrop"], fanart);
 
         // In a library root, the folder's fanart.jpg isn't this movie's
-        let in_root = MovieRef {
-            dir: None,
-            ..movie_ref
-        };
-        let info = movie(&in_root).unwrap();
-        assert_eq!(info.images, BTreeMap::from([("poster".to_string(), named)]));
+        let info = movie(&MovieRef { dir: None, ..movie_ref }).unwrap();
+        assert_eq!(info.images, map(&[("poster", &named)]));
     }
 
     #[test]
@@ -765,24 +721,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let file = s(dir.join("Alien (1979).mkv"));
-        let movie_ref = MovieRef {
-            item_id: 3,
-            title: "Alien".into(),
-            year: Some(1979),
-            ids: BTreeMap::new(),
-            dir: Some(s(dir.to_path_buf())),
-            files: vec![file],
-        };
+        let movie_ref = alien(Some(s(dir.to_path_buf())), vec![file]);
 
         write(
             &dir.join("movie.nfo"),
             "https://www.themoviedb.org/movie/348-alien",
         );
         let info = movie(&movie_ref).unwrap();
-        assert_eq!(
-            info.ids,
-            BTreeMap::from([("tmdb".to_string(), "348".to_string())])
-        );
+        assert_eq!(info.ids, map(&[("tmdb", "348")]));
 
         write(
             &dir.join("Alien (1979).nfo"),
@@ -791,9 +737,6 @@ mod tests {
         let info = movie(&movie_ref).unwrap();
         assert_eq!(info.title.as_deref(), Some("Alien"));
         assert_eq!(info.air_date, NaiveDate::from_ymd_opt(1979, 1, 1));
-        assert_eq!(
-            info.ids,
-            BTreeMap::from([("imdb".to_string(), "tt0078748".to_string())])
-        );
+        assert_eq!(info.ids, map(&[("imdb", "tt0078748")]));
     }
 }

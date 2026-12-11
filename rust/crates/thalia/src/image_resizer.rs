@@ -407,63 +407,37 @@ mod tests {
         image::image_dimensions(path).unwrap()
     }
 
-    #[tokio::test]
-    async fn scales_down_keeping_the_aspect_ratio_and_keeps_the_result() {
-        let dir = tempfile::tempdir().unwrap();
-        let source = image(dir.path(), "800x400.jpg");
-
-        let scaled = resize_in(dir.path(), &source, (Some(200), None))
-            .await
-            .unwrap();
-        assert_eq!(scaled.extension().unwrap(), "jpg");
-        assert_eq!(size(&scaled), (200, 100));
-        assert_eq!(
-            image::guess_format(&std::fs::read(&scaled).unwrap()).unwrap(),
-            ImageFormat::Jpeg
-        );
-
-        // Kept: asking again doesn't scale it again.
-        let made = std::fs::metadata(&scaled).unwrap().modified().unwrap();
-        let again = resize_in(dir.path(), &source, (Some(200), None))
-            .await
-            .unwrap();
-        assert_eq!(again, scaled);
-        assert_eq!(
-            std::fs::metadata(&scaled).unwrap().modified().unwrap(),
-            made
-        );
+    fn format_of(path: &Path) -> ImageFormat {
+        image::guess_format(&std::fs::read(path).unwrap()).unwrap()
     }
 
     #[tokio::test]
-    async fn never_scales_up_and_pngs_stay_png() {
+    async fn scales_down_keeping_the_aspect_ratio_and_the_format_and_keeps_the_result() {
         let dir = tempfile::tempdir().unwrap();
-        let source = image(dir.path(), "100x50.png");
+        let source = image(dir.path(), "800x400.jpg");
+        let scaled = resize_in(dir.path(), &source, (Some(200), None)).await.unwrap();
+        assert_eq!((scaled.extension().unwrap(), size(&scaled), format_of(&scaled)), ("jpg".as_ref(), (200, 100), ImageFormat::Jpeg));
 
-        let scaled = resize_in(dir.path(), &source, (Some(400), None))
-            .await
-            .unwrap();
-        assert_eq!(scaled.extension().unwrap(), "png");
-        assert_eq!(size(&scaled), (100, 50));
-        assert_eq!(
-            image::guess_format(&std::fs::read(&scaled).unwrap()).unwrap(),
-            ImageFormat::Png
-        );
+        // Kept: asking again doesn't scale it again.
+        let made = std::fs::metadata(&scaled).unwrap().modified().unwrap();
+        let again = resize_in(dir.path(), &source, (Some(200), None)).await.unwrap();
+        assert_eq!(again, scaled);
+        assert_eq!(std::fs::metadata(&scaled).unwrap().modified().unwrap(), made);
+
+        // Never up; a PNG stays one.
+        let png = image(dir.path(), "100x50.png");
+        let scaled = resize_in(dir.path(), &png, (Some(400), None)).await.unwrap();
+        assert_eq!((scaled.extension().unwrap(), size(&scaled), format_of(&scaled)), ("png".as_ref(), (100, 50), ImageFormat::Png));
     }
 
     #[tokio::test]
     async fn fits_a_box_whichever_side_bounds_it_or_a_height_alone() {
         let dir = tempfile::tempdir().unwrap();
         let source = image(dir.path(), "680x1000.jpg");
-
         // What the iOS app asks for a poster: 600x900, of which the width bounds this one.
-        let scaled = resize_in(dir.path(), &source, (Some(600), Some(900)))
-            .await
-            .unwrap();
+        let scaled = resize_in(dir.path(), &source, (Some(600), Some(900))).await.unwrap();
         assert_eq!(size(&scaled), (600, 882));
-
-        let tall = resize_in(dir.path(), &source, (None, Some(500)))
-            .await
-            .unwrap();
+        let tall = resize_in(dir.path(), &source, (None, Some(500))).await.unwrap();
         assert_eq!(size(&tall).1, 500);
     }
 

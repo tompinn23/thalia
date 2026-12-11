@@ -8,60 +8,36 @@ use axum::http::{Method, StatusCode};
 
 use super::*;
 use crate::testing;
-use crate::trickplay::tests::{ffmpeg_ok, scanned};
+use crate::testing::media::black_video;
+use crate::trickplay::tests::{first_file, scanned};
 use crate::web::api::items::openapi_check::assert_schema;
 
 fn quiet() -> Progress {
     Arc::new(|_, _, _, _| {})
 }
 
+/// A 60 s "Alien" whose second chapter, from 40 s, is the credits, scanned.
+async fn alien_with_credits_chapter(t: &testing::TestApp) -> crate::db::models::Library {
+    let chapters = t.dir.path().join("chapters.txt");
+    std::fs::write(
+        &chapters,
+        ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=40000\ntitle=The Nostromo\n\
+         [CHAPTER]\nTIMEBASE=1/1000\nSTART=40000\nEND=60000\ntitle=End Credits\n",
+    )
+    .unwrap();
+    let extra = format!("-i {} -map 0:v -map_chapters 1", chapters.display());
+    let paths = ["Alien (1979)/Alien (1979).mkv"];
+    scanned(t, "movies", &paths, |_, target| black_video(target, 60, &extra))
+        .await
+        .0
+}
+
 #[tokio::test]
 async fn a_movies_credits_from_its_chapter_titles_served_by_the_api() {
     let t = testing::app().await;
     let admin = testing::user(&t.state, "admin", "admin").await;
-    let chapters = t.dir.path().join("chapters.txt");
-    std::fs::write(
-        &chapters,
-        ";FFMETADATA1
-[CHAPTER]
-TIMEBASE=1/1000
-START=0
-END=40000
-title=The Nostromo
-[CHAPTER]
-TIMEBASE=1/1000
-START=40000
-END=60000
-title=End Credits
-",
-    )
-    .unwrap();
-    let (library, _) = scanned(
-        &t,
-        "movies",
-        &["Alien (1979)/Alien (1979).mkv"],
-        |_, target| {
-            ffmpeg_ok(&[
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=black:s=64x36:r=1:d=60",
-                "-i",
-                chapters.to_str().unwrap(),
-                "-map",
-                "0:v",
-                "-map_chapters",
-                "1",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "ultrafast",
-                target.to_str().unwrap(),
-            ]);
-        },
-    )
-    .await;
-    let file = crate::trickplay::tests::first_file(&t.state).await;
+    let library = alien_with_credits_chapter(&t).await;
+    let file = first_file(&t.state).await;
     assert_eq!(file.chapters.len(), 2);
     assert_eq!(file.chapters[1].title.as_deref(), Some("End Credits"));
     assert_eq!(file.chapters[1].start_ms, 40_000);
@@ -77,22 +53,18 @@ title=End Credits
         .unwrap();
     assert_eq!(count, 1);
 
-    let res = testing::request(
-        &t.state,
-        Method::GET,
-        &format!("/api/v1/files/{}/segments", file.id),
-        Some(&admin),
-        None,
-    )
-    .await;
+    let path = format!("/api/v1/files/{}/segments", file.id);
+    let res = testing::request(&t.state, Method::GET, &path, Some(&admin), None).await;
     assert_eq!(res.status, StatusCode::OK);
     let body = res.json();
-    let segments = body.as_array().unwrap();
-    assert_eq!(segments.len(), 1);
-    assert_eq!(segments[0]["type"], "credits");
-    assert_eq!(segments[0]["startMs"], 40_000);
-    assert_eq!(segments[0]["endMs"], 60_000);
-    assert_schema(&segments[0], "Segment");
+    let [segment] = body.as_array().unwrap().as_slice() else {
+        panic!("one segment: {body}")
+    };
+    assert_eq!(
+        (&segment["type"], &segment["startMs"], &segment["endMs"]),
+        ("credits", 40_000, 60_000)
+    );
+    assert_schema(segment, "Segment");
 
     // A file that changed is looked through again, and loses what was found before.
     sqlx::query("UPDATE media_files SET size_bytes = size_bytes + 1")
@@ -108,39 +80,8 @@ title=End Credits
 #[tokio::test]
 async fn a_manual_segment_is_never_replaced() {
     let t = testing::app().await;
-    let chapters = t.dir.path().join("chapters.txt");
-    std::fs::write(
-        &chapters,
-        ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=40000\ntitle=Film\n\
-         [CHAPTER]\nTIMEBASE=1/1000\nSTART=40000\nEND=60000\ntitle=End Credits\n",
-    )
-    .unwrap();
-    let (library, _) = scanned(
-        &t,
-        "movies",
-        &["Alien (1979)/Alien (1979).mkv"],
-        |_, target| {
-            ffmpeg_ok(&[
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=black:s=64x36:r=1:d=60",
-                "-i",
-                chapters.to_str().unwrap(),
-                "-map",
-                "0:v",
-                "-map_chapters",
-                "1",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "ultrafast",
-                target.to_str().unwrap(),
-            ]);
-        },
-    )
-    .await;
-    let file = crate::trickplay::tests::first_file(&t.state).await;
+    let library = alien_with_credits_chapter(&t).await;
+    let file = first_file(&t.state).await;
     sqlx::query(
         "INSERT INTO media_segments (file_id, type, start_ms, end_ms, source, confidence, created_at) \
          VALUES (?, 'credits', 41000, 59000, 'manual', 1, '2024-01-01T00:00:00Z')",
@@ -178,26 +119,7 @@ async fn episodes_shared_intro_from_their_audio() {
             200 + 100 * n,
             3 + n
         );
-        ffmpeg_ok(&[
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=black:s=64x36:r=1:d=150",
-            "-filter_complex",
-            &audio,
-            "-map",
-            "0:v",
-            "-map",
-            "[out]",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-c:a",
-            "aac",
-            "-shortest",
-            target.to_str().unwrap(),
-        ]);
+        black_video(target, 150, &format!("-filter_complex {audio} -map [out] -c:a aac -shortest"));
     })
     .await;
 

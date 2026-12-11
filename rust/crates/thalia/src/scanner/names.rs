@@ -274,250 +274,107 @@ mod tests {
     use super::*;
 
     fn name(name: &str, year: Option<i64>, ids: &[(&str, &str)]) -> Name {
-        Name {
-            name: name.into(),
-            year,
-            ids: ids
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
+        let ids = ids.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+        Name { name: name.into(), year, ids: ids.collect() }
+    }
+
+    /// (file name, season, episodes, title)
+    fn assert_episodes(cases: &[(&str, i64, &[i64], Option<&str>)]) {
+        for &(file_name, season, episodes, title) in cases {
+            let r = parse_episode(file_name).unwrap_or_else(|| panic!("no episode in {file_name}"));
+            assert_eq!((r.season, r.episodes.as_slice(), r.title.as_deref()), (season, episodes, title), "{file_name}");
         }
     }
 
-    fn assert_episode(season: i64, episodes: &[i64], title: Option<&str>, file_name: &str) {
-        let r = parse_episode(file_name).unwrap_or_else(|| panic!("no episode in {file_name}"));
-        assert_eq!(r.season, season, "{file_name}");
-        assert_eq!(r.episodes, episodes, "{file_name}");
-        assert_eq!(r.title.as_deref(), title, "{file_name}");
-    }
-
     #[test]
-    fn parses_show_folders() {
-        assert_eq!(
-            parse_name("Peacemaker (2022) {imdb-tt13146488}"),
-            name("Peacemaker", Some(2022), &[("imdb", "tt13146488")])
-        );
-        assert_eq!(
-            parse_name("Ghosts (US) (2021) {imdb-tt11379026}"),
-            name("Ghosts (US)", Some(2021), &[("imdb", "tt11379026")])
-        );
-        assert_eq!(
-            parse_name("The Office (US) (2005)"),
-            name("The Office (US)", Some(2005), &[])
-        );
-        assert_eq!(
-            parse_name("Mr. Robot (2015) [tvdbid-289590] [imdbid-tt4158110]"),
-            name(
-                "Mr. Robot",
-                Some(2015),
-                &[("tvdb", "289590"), ("imdb", "tt4158110")]
-            )
-        );
-        assert_eq!(parse_name("Firefly"), name("Firefly", None, &[]));
-    }
-
-    #[test]
-    fn parses_movie_names() {
-        assert_eq!(
-            parse_name("Alien (1979) {tmdb-348}"),
-            name("Alien", Some(1979), &[("tmdb", "348")])
-        );
-        for (n, title, year) in [
-            ("Alien (1979) [Bluray-1080p][DTS 5.1][x264]", "Alien", 1979),
-            ("Blade Runner 2049 (2017)", "Blade Runner 2049", 2017),
-            (
-                "Blade.Runner.2049.2017.1080p.BluRay.x264-GRP",
-                "Blade Runner 2049",
-                2017,
-            ),
-            (
-                "2001.A.Space.Odyssey.1968.2160p.UHD.BluRay",
-                "2001 A Space Odyssey",
-                1968,
-            ),
-            ("1917 (2019)", "1917", 2019),
-            ("Charlotte's Web (1973)", "Charlotte's Web", 1973),
+    fn parses_show_and_movie_folder_names() {
+        let imdb = |id| [("imdb", id)];
+        for (folder, parsed) in [
+            ("Peacemaker (2022) {imdb-tt13146488}", name("Peacemaker", Some(2022), &imdb("tt13146488"))),
+            ("Ghosts (US) (2021) {imdb-tt11379026}", name("Ghosts (US)", Some(2021), &imdb("tt11379026"))),
+            ("The Office (US) (2005)", name("The Office (US)", Some(2005), &[])),
+            ("Mr. Robot (2015) [tvdbid-289590] [imdbid-tt4158110]", name("Mr. Robot", Some(2015), &[("tvdb", "289590"), ("imdb", "tt4158110")])),
+            ("Firefly", name("Firefly", None, &[])),
+            // Dots in a spaced name are part of the title; only whole scene names are de-dotted.
+            ("The Venture Bros. (2004) {imdb-tt0417373}", name("The Venture Bros.", Some(2004), &imdb("tt0417373"))),
+            ("Alien (1979) {tmdb-348}", name("Alien", Some(1979), &[("tmdb", "348")])),
+            ("Alien (1979) [Bluray-1080p][DTS 5.1][x264]", name("Alien", Some(1979), &[])),
+            ("Blade Runner 2049 (2017)", name("Blade Runner 2049", Some(2017), &[])),
+            ("Blade.Runner.2049.2017.1080p.BluRay.x264-GRP", name("Blade Runner 2049", Some(2017), &[])),
+            ("2001.A.Space.Odyssey.1968.2160p.UHD.BluRay", name("2001 A Space Odyssey", Some(1968), &[])),
+            ("1917 (2019)", name("1917", Some(2019), &[])),
+            ("Charlotte's Web (1973)", name("Charlotte's Web", Some(1973), &[])),
         ] {
-            assert_eq!(parse_name(n), name(title, Some(year), &[]), "{n}");
+            assert_eq!(parse_name(folder), parsed, "{folder}");
         }
     }
 
     #[test]
     fn parses_season_folders() {
-        assert_eq!(parse_season_folder("Season 1"), Some(1));
-        assert_eq!(parse_season_folder("Season 12"), Some(12));
-        assert_eq!(parse_season_folder("S02"), Some(2));
-        assert_eq!(parse_season_folder("Specials"), Some(0));
-        assert_eq!(parse_season_folder("Extras"), None);
+        for (folder, season) in [("Season 1", Some(1)), ("Season 12", Some(12)), ("S02", Some(2)), ("Specials", Some(0)), ("Extras", None)] {
+            assert_eq!(parse_season_folder(folder), season, "{folder}");
+        }
     }
 
     #[test]
     fn parses_sonarr_episodes() {
-        assert_episode(
-            1,
-            &[4],
-            Some("The Choad Less Traveled"),
-            "Peacemaker (2022) - S01E04 - The Choad Less Traveled [Bluray-1080p][DTS-HD MA 5.1][x264]",
-        );
-        assert_episode(
-            0,
-            &[3],
-            Some("Fantasy High LIVE in Brooklyn"),
-            "Dimension 20 (2018) - S00E03 - Fantasy High LIVE in Brooklyn [WEBDL-1080p][AAC 2.0][x264]",
-        );
-        assert_episode(
-            4,
-            &[8],
-            Some("The Vat of Acid Episode"),
-            "Rick and Morty (2013) - S04E08 - The Vat of Acid Episode [WEBDL-1080p][EAC3 2.0][x264]",
-        );
-        assert_episode(1, &[1], None, "Show - S01E01 [WEBDL-1080p]");
+        assert_episodes(&[
+            ("Peacemaker (2022) - S01E04 - The Choad Less Traveled [Bluray-1080p][DTS-HD MA 5.1][x264]", 1, &[4], Some("The Choad Less Traveled")),
+            ("Dimension 20 (2018) - S00E03 - Fantasy High LIVE in Brooklyn [WEBDL-1080p][AAC 2.0][x264]", 0, &[3], Some("Fantasy High LIVE in Brooklyn")),
+            ("Rick and Morty (2013) - S04E08 - The Vat of Acid Episode [WEBDL-1080p][EAC3 2.0][x264]", 4, &[8], Some("The Vat of Acid Episode")),
+            ("Show - S01E01 [WEBDL-1080p]", 1, &[1], None),
+            // Dots in a spaced name are part of the title.
+            ("Archer (2009) - S01E08 - L.O.D.R.S.V.P [WEBDL-1080p][AAC 2.0][x264]", 1, &[8], Some("L.O.D.R.S.V.P")),
+            ("Mr. Robot (2015) - S01E01 - eps1.0_hellofriend.mov [Bluray-1080p][DTS 5.1][x264]", 1, &[1], Some("eps1.0_hellofriend.mov")),
+            ("The Office (US) (2005) - S07E09 - WUPHF.com [WEBDL-1080p][EAC3 5.1][x264]", 7, &[9], Some("WUPHF.com")),
+        ]);
     }
 
     #[test]
     fn parses_multi_episode_files() {
-        assert_episode(
-            3,
-            &[5, 6],
-            Some("Too Young and The Monster"),
-            "Adventure Time (2010) - S03E05-E06 - Too Young and The Monster [WEBDL-720p][AAC 2.0][h264]",
-        );
-        assert_episode(
-            8,
-            &[1, 2, 3],
-            Some("Back in the Red"),
-            "Red Dwarf (1988) - S08E01-E03 - Back in the Red [Bluray-1080p][DTS 2.0][x264]",
-        );
-        assert_episode(
-            7,
-            &(12..=26).collect::<Vec<_>>(),
-            Some("31st Century Fox...Meanwhile"),
-            "Futurama (1999) - S07E12-E26 - 31st Century Fox...Meanwhile [Bluray-1080p][DTS 5.1][x264]",
-        );
-        assert_episode(1, &[1, 2], None, "Show.S01E01E02.720p.HDTV");
-        assert_episode(1, &[1, 2, 3], None, "Show S01E01-02-03 [HDTV]");
-        assert_episode(1, &[1, 2, 3], None, "Show S01E01-03 [HDTV]");
+        assert_episodes(&[
+            ("Adventure Time (2010) - S03E05-E06 - Too Young and The Monster [WEBDL-720p][AAC 2.0][h264]", 3, &[5, 6], Some("Too Young and The Monster")),
+            ("Red Dwarf (1988) - S08E01-E03 - Back in the Red [Bluray-1080p][DTS 2.0][x264]", 8, &[1, 2, 3], Some("Back in the Red")),
+            ("Futurama (1999) - S07E12-E26 - 31st Century Fox...Meanwhile [Bluray-1080p][DTS 5.1][x264]", 7, &(12..=26).collect::<Vec<_>>(), Some("31st Century Fox...Meanwhile")),
+            ("Show.S01E01E02.720p.HDTV", 1, &[1, 2], None),
+            ("Show S01E01-02-03 [HDTV]", 1, &[1, 2, 3], None),
+            ("Show S01E01-03 [HDTV]", 1, &[1, 2, 3], None),
+            ("Show - S01E03-04 - Two Parter", 1, &[3, 4], Some("Two Parter")),
+        ]);
     }
 
     #[test]
-    fn parses_old_style_numbering() {
-        assert_episode(
-            3,
-            &[8],
-            Some("Human Nature (1)"),
-            "s03x08-Human Nature (1)-Bluray-1080p.x264.DTS",
-        );
-        assert_episode(
-            7,
-            &[14],
-            Some("2-D Blacktop"),
-            "s07x14-2-D Blacktop-Bluray-1080p.x264.DTS",
-        );
-        assert_episode(
-            7,
-            &[16],
-            Some("T. - The Terrestrial"),
-            "s07x16-T. - The Terrestrial-Bluray-1080p.x264.DTS",
-        );
-        assert_episode(
-            7,
-            &[15],
-            Some("The Burning Beekeeper"),
-            "s07x15-The Burning Beekeeper-WEBRip-1080p.x264.EAC3",
-        );
-        assert_episode(2, &[3], None, "Show 2x03");
-
-        // A title starting with a number is not a range to it.
-        assert_episode(
-            4,
-            &[4],
-            Some("404 Not Found"),
-            "s04x04-404 Not Found-Bluray-1080p.AVC.DTS-HD.MA",
-        );
-        assert_episode(
-            4,
-            &[4],
-            Some("404 Not Found"),
-            "Mr. Robot (2015) - S04E04-404 Not Found [Bluray-1080p]",
-        );
-        assert_episode(
-            1,
-            &[3, 4],
-            Some("Two Parter"),
-            "Show - S01E03-04 - Two Parter",
-        );
-    }
-
-    /// Dots in a spaced name are part of the title; only whole scene names are de-dotted.
-    #[test]
-    fn keeps_dots_in_titles() {
-        assert_episode(
-            1,
-            &[8],
-            Some("L.O.D.R.S.V.P"),
-            "Archer (2009) - S01E08 - L.O.D.R.S.V.P [WEBDL-1080p][AAC 2.0][x264]",
-        );
-        assert_episode(
-            1,
-            &[1],
-            Some("eps1.0_hellofriend.mov"),
-            "Mr. Robot (2015) - S01E01 - eps1.0_hellofriend.mov [Bluray-1080p][DTS 5.1][x264]",
-        );
-        assert_episode(
-            7,
-            &[9],
-            Some("WUPHF.com"),
-            "The Office (US) (2005) - S07E09 - WUPHF.com [WEBDL-1080p][EAC3 5.1][x264]",
-        );
-        assert_eq!(
-            parse_name("The Venture Bros. (2004) {imdb-tt0417373}"),
-            name("The Venture Bros.", Some(2004), &[("imdb", "tt0417373")])
-        );
-        assert_eq!(
-            parse_name("Mr. Robot (2015)"),
-            name("Mr. Robot", Some(2015), &[])
-        );
-    }
-
-    #[test]
-    fn parses_scene_names() {
-        assert_episode(
-            1,
-            &[1],
-            Some("Pilot"),
-            "The.Office.US.S01E01.Pilot.720p.WEB-DL.DD5.1.H.264-GRP",
-        );
-        assert_episode(5, &[14], None, "show.name.s05e14.1080p.web.h264-grp");
+    fn parses_old_style_and_scene_numbering() {
+        assert_episodes(&[
+            ("s03x08-Human Nature (1)-Bluray-1080p.x264.DTS", 3, &[8], Some("Human Nature (1)")),
+            ("s07x14-2-D Blacktop-Bluray-1080p.x264.DTS", 7, &[14], Some("2-D Blacktop")),
+            ("s07x16-T. - The Terrestrial-Bluray-1080p.x264.DTS", 7, &[16], Some("T. - The Terrestrial")),
+            ("s07x15-The Burning Beekeeper-WEBRip-1080p.x264.EAC3", 7, &[15], Some("The Burning Beekeeper")),
+            ("Show 2x03", 2, &[3], None),
+            // A title starting with a number is not a range to it.
+            ("s04x04-404 Not Found-Bluray-1080p.AVC.DTS-HD.MA", 4, &[4], Some("404 Not Found")),
+            ("Mr. Robot (2015) - S04E04-404 Not Found [Bluray-1080p]", 4, &[4], Some("404 Not Found")),
+            ("The.Office.US.S01E01.Pilot.720p.WEB-DL.DD5.1.H.264-GRP", 1, &[1], Some("Pilot")),
+            ("show.name.s05e14.1080p.web.h264-grp", 5, &[14], None),
+        ]);
     }
 
     #[test]
     fn does_not_mistake_resolutions_or_codecs_for_episodes() {
-        assert_eq!(
-            parse_episode("Some Movie (2010) [Bluray-1920x1080][x264]"),
-            None
-        );
+        assert_eq!(parse_episode("Some Movie (2010) [Bluray-1920x1080][x264]"), None);
         assert_eq!(parse_episode("Movie.2010.1080p.x264"), None);
         assert_eq!(parse_episode("Show S01E02-1080p").unwrap().episodes, [2]);
     }
 
     #[test]
     fn recognises_extras_and_samples() {
-        assert!(extras_dir("Featurettes"));
-        assert!(extras_dir("Behind The Scenes"));
-        assert!(!extras_dir("Specials"));
-        assert!(sample("movie-sample"));
-        assert!(sample("Sample"));
-        assert!(!sample("Samples of Life (2020)"));
+        assert!(extras_dir("Featurettes") && extras_dir("Behind The Scenes") && !extras_dir("Specials"));
+        assert!(sample("movie-sample") && sample("Sample") && !sample("Samples of Life (2020)"));
     }
 
     #[test]
     fn returns_text_before_the_marker() {
-        assert_eq!(
-            parse_episode("Firefly - S01E02 - The Train Job")
-                .unwrap()
-                .before,
-            "Firefly - "
-        );
+        assert_eq!(parse_episode("Firefly - S01E02 - The Train Job").unwrap().before, "Firefly - ");
         assert_eq!(parse_episode("Firefly S01E02").unwrap().title, None);
     }
 }

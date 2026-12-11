@@ -3,29 +3,24 @@
 
 use super::*;
 use crate::testing;
-use crate::trickplay::tests::{ffmpeg_ok, first_file, scanned};
+use crate::testing::media::black_video;
+use crate::trickplay::tests::{first_file, scanned};
 
 #[test]
 fn formats_and_codecs() {
-    assert_eq!(format_of_extension("srt"), Some(Format::Srt));
-    assert_eq!(format_of_extension("vtt"), Some(Format::Vtt));
-    assert_eq!(format_of_extension("ass"), Some(Format::Ass));
-    assert_eq!(format_of_extension("txt"), None);
-    assert_eq!(format_of_codec("subrip"), Some(Format::Srt));
-    assert_eq!(format_of_codec("ssa"), Some(Format::Ass));
-    assert_eq!(format_of_codec("webvtt"), Some(Format::Vtt));
-    assert_eq!(format_of_codec("mov_text"), None);
+    for (ext, format) in [("srt", Some(Format::Srt)), ("vtt", Some(Format::Vtt)), ("ass", Some(Format::Ass)), ("txt", None)] {
+        assert_eq!(format_of_extension(ext), format, "{ext}");
+    }
+    for (codec, format) in [("subrip", Some(Format::Srt)), ("ssa", Some(Format::Ass)), ("webvtt", Some(Format::Vtt)), ("mov_text", None)] {
+        assert_eq!(format_of_codec(codec), format, "{codec}");
+    }
     assert_eq!(content_type(Format::Vtt), "text/vtt; charset=utf-8");
-    assert_eq!(
-        content_type(Format::Srt),
-        "application/x-subrip; charset=utf-8"
-    );
+    assert_eq!(content_type(Format::Srt), "application/x-subrip; charset=utf-8");
     assert!(text_subtitle(Some("mov_text")));
-    assert!(!text_subtitle(Some("hdmv_pgs_subtitle")));
-    assert!(!text_subtitle(None));
-    assert_eq!(lossless_format(Some("ssa")), Format::Ass);
-    assert_eq!(lossless_format(Some("webvtt")), Format::Vtt);
-    assert_eq!(lossless_format(Some("mov_text")), Format::Srt);
+    assert!(!text_subtitle(Some("hdmv_pgs_subtitle")) && !text_subtitle(None));
+    for (codec, format) in [("ssa", Format::Ass), ("webvtt", Format::Vtt), ("mov_text", Format::Srt)] {
+        assert_eq!(lossless_format(Some(codec)), format, "{codec}");
+    }
 }
 
 #[tokio::test]
@@ -43,32 +38,10 @@ async fn an_ass_track_is_measured_and_burned_from_its_ass_form() {
          Dialogue: 0,0:00:00.20,0:00:01.50,Default,,0,0,0,,{\\move(1,2,3,4)}Sign\n",
     )
     .unwrap();
-    scanned(
-        &t,
-        "movies",
-        &["Clip (2020)/Clip (2020).mkv"],
-        |_, target| {
-            ffmpeg_ok(&[
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=black:s=64x36:r=1:d=2",
-                "-i",
-                ass.to_str().unwrap(),
-                "-map",
-                "0:v",
-                "-map",
-                "1:s",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "ultrafast",
-                "-c:s",
-                "ass",
-                target.to_str().unwrap(),
-            ]);
-        },
-    )
+    let (ass_path, extra) = (ass.display(), "-map 0:v -map 1:s -c:s ass");
+    scanned(&t, "movies", &["Clip (2020)/Clip (2020).mkv"], |_, target| {
+        black_video(target, 2, &format!("-i {ass_path} {extra}"));
+    })
     .await;
     let file = first_file(&t.state).await;
     let stream = file

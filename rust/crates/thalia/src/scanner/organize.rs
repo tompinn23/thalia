@@ -493,43 +493,26 @@ mod tests {
     use super::*;
 
     fn files(paths: &[&str]) -> Vec<PlanFile> {
-        paths
-            .iter()
-            .enumerate()
-            .map(|(i, p)| PlanFile {
-                id: i as i64 + 1,
-                path: p.to_string(),
-            })
-            .collect()
+        let numbered = paths.iter().zip(1..);
+        numbered.map(|(p, id)| PlanFile { id, path: p.to_string() }).collect()
     }
 
     fn compile(source: &str) -> NamingTemplate {
         naming_template::compile(source).unwrap()
     }
 
-    fn titles(plan: &Plan) -> BTreeMap<String, String> {
-        plan.nodes
-            .iter()
-            .map(|(k, n)| (k.clone(), n.title.clone()))
-            .collect()
+    fn library(library_type: &str, roots: &[&str]) -> PlanLibrary {
+        PlanLibrary { library_type: library_type.into(), roots: roots.iter().map(|r| r.to_string()).collect() }
     }
 
-    fn movies() -> PlanLibrary {
-        PlanLibrary {
-            library_type: "movies".into(),
-            roots: vec!["E:/Movies".into(), "E:/Movies/Kids".into()],
-        }
+    /// The plan's (key, title) pairs.
+    fn titles(plan: &Plan) -> BTreeMap<&str, &str> {
+        plan.nodes.iter().map(|(k, n)| (k.as_str(), n.title.as_str())).collect()
     }
 
-    fn shows() -> PlanLibrary {
-        PlanLibrary {
-            library_type: "shows".into(),
-            roots: vec!["E:/TV".into()],
-        }
-    }
-
-    fn sorted_links(plan: &Plan) -> Vec<(i64, String)> {
-        let mut links = plan.links.clone();
+    /// The plan's (file id, item key) links, sorted.
+    fn links(plan: &Plan) -> Vec<(i64, &str)> {
+        let mut links: Vec<_> = plan.links.iter().map(|(id, key)| (*id, key.as_str())).collect();
         links.sort();
         links
     }
@@ -537,13 +520,11 @@ mod tests {
     #[test]
     fn places_movies_by_folder_or_file_name_and_skips_extras_samples_and_strays() {
         let templates = Templates {
-            movie_folder: Some(compile(
-                "{Movie CleanTitle} ({Release Year}) {tmdb-{TmdbId}}",
-            )),
+            movie_folder: Some(compile("{Movie CleanTitle} ({Release Year}) {tmdb-{TmdbId}}")),
             ..Default::default()
         };
         let plan = plan(
-            &movies(),
+            &library("movies", &["E:/Movies", "E:/Movies/Kids"]),
             &files(&[
                 "E:/Movies/Alien (1979) {tmdb-348}/Alien.mkv",
                 "E:/Movies/Alien (1979) {tmdb-348}/Alien.Directors.Cut.mkv",
@@ -556,100 +537,65 @@ mod tests {
             ]),
             &templates,
         );
-
         assert_eq!(
             titles(&plan),
-            BTreeMap::from([
-                ("movie:tmdb:348".to_string(), "Alien".to_string()),
-                (
-                    "movie:bladerunner:1982".to_string(),
-                    "Blade Runner".to_string()
-                ),
-                ("movie:up:2009".to_string(), "Up".to_string()),
-            ])
+            BTreeMap::from([("movie:tmdb:348", "Alien"), ("movie:bladerunner:1982", "Blade Runner"), ("movie:up:2009", "Up")])
         );
         assert_eq!(
-            sorted_links(&plan),
-            vec![
-                (1, "movie:tmdb:348".to_string()),
-                (2, "movie:tmdb:348".to_string()),
-                (4, "movie:bladerunner:1982".to_string()),
-                (6, "movie:up:2009".to_string()),
-            ]
+            links(&plan),
+            [(1, "movie:tmdb:348"), (2, "movie:tmdb:348"), (4, "movie:bladerunner:1982"), (6, "movie:up:2009")]
         );
-        assert_eq!(
-            (
-                plan.by_template,
-                plan.by_fallback,
-                plan.skipped,
-                plan.unmatched
-            ),
-            (2, 2, 2, 2)
-        );
+        assert_eq!((plan.by_template, plan.by_fallback, plan.skipped, plan.unmatched), (2, 2, 2, 2));
         assert_eq!(plan.examples.len(), 2);
     }
 
     #[test]
     fn merges_ids_from_the_folder_and_the_file() {
         let plan = plan(
-            &movies(),
+            &library("movies", &["E:/Movies"]),
             &files(&["E:/Movies/Alien (1979) {tmdb-348}/Alien {imdb-tt0078748}.mkv"]),
             &Templates::default(),
         );
         let node = &plan.nodes["movie:imdb:tt0078748"];
-        assert_eq!(node.imdb_id.as_deref(), Some("tt0078748"));
-        assert_eq!(node.tmdb_id.as_deref(), Some("348"));
-        assert_eq!(node.year, Some(1979));
+        assert_eq!((node.imdb_id.as_deref(), node.tmdb_id.as_deref(), node.year), (Some("tt0078748"), Some("348"), Some(1979)));
     }
 
     #[test]
     fn builds_the_show_season_and_episode_tree() {
         let templates = Templates {
-            episode: Some(compile(
-                "{Series TitleYear} - S{season:00}E{episode:00} - {Episode CleanTitle} [{Quality Full}]",
-            )),
+            episode: Some(compile("{Series TitleYear} - S{season:00}E{episode:00} - {Episode CleanTitle} [{Quality Full}]")),
             ..Default::default()
         };
         let plan = plan(
-            &shows(),
+            &library("shows", &["E:/TV"]),
             &files(&[
                 "E:/TV/Peacemaker (2022) {imdb-tt13146488}/Season 01/Peacemaker (2022) - S01E04 - The Choad Less Traveled [Bluray-1080p].mkv",
                 "E:/TV/Firefly/Specials/Firefly.S00E01.Serenity.Pilot.720p.mkv",
             ]),
             &templates,
         );
-
         let show = "show:imdb:tt13146488";
-        let s = &plan.nodes[show];
-        assert_eq!(s.item_type, ItemType::Show);
-        assert_eq!(s.title, "Peacemaker");
-        assert_eq!(s.year, Some(2022));
-        assert_eq!(s.parent_key, None);
-
-        let season = &plan.nodes["show:imdb:tt13146488/season:1"];
-        assert_eq!(season.item_type, ItemType::Season);
-        assert_eq!(season.parent_key.as_deref(), Some(show));
-
-        let ep = &plan.nodes["show:imdb:tt13146488/episode:1:4"];
-        assert_eq!(ep.item_type, ItemType::Episode);
-        assert_eq!(ep.title, "The Choad Less Traveled");
+        let season = "show:imdb:tt13146488/season:1";
+        let node = |key: &str| {
+            let n = &plan.nodes[key];
+            (n.item_type, n.title.as_str(), n.parent_key.as_deref(), n.year, (n.season_number, n.episode_number))
+        };
+        assert_eq!(node(show), (ItemType::Show, "Peacemaker", None, Some(2022), (None, None)));
+        assert_eq!(node(season).0, ItemType::Season);
+        assert_eq!(node(season).2, Some(show));
         assert_eq!(
-            ep.parent_key.as_deref(),
-            Some("show:imdb:tt13146488/season:1")
+            node("show:imdb:tt13146488/episode:1:4"),
+            (ItemType::Episode, "The Choad Less Traveled", Some(season), None, (Some(1), Some(4)))
         );
-        assert_eq!((ep.season_number, ep.episode_number), (Some(1), Some(4)));
-
-        let specials = &plan.nodes["show:firefly:/season:0"];
-        assert_eq!(specials.title, "Specials");
-        assert_eq!(specials.season_number, Some(0));
-
+        let specials = node("show:firefly:/season:0");
+        assert_eq!((specials.1, specials.4.0), ("Specials", Some(0)));
         assert_eq!((plan.by_template, plan.by_fallback), (1, 1));
     }
 
     #[test]
     fn a_real_episode_title_replaces_a_placeholder_but_not_the_other_way_round() {
         let plan = plan(
-            &shows(),
+            &library("shows", &["E:/TV"]),
             &files(&[
                 "E:/TV/Firefly/Season 01/Firefly - S01E01-E02 - Serenity.mkv",
                 "E:/TV/Firefly/Season 01/Firefly - S01E01 - Serenity Part 1.mkv",
@@ -660,49 +606,27 @@ mod tests {
             ]),
             &Templates::default(),
         );
-
         assert_eq!(
             titles(&plan),
             BTreeMap::from([
-                ("show:firefly:".to_string(), "Firefly".to_string()),
-                ("show:firefly:/season:1".to_string(), "Season 1".to_string()),
-                (
-                    "show:firefly:/episode:1:1".to_string(),
-                    "Serenity Part 1".to_string()
-                ),
-                (
-                    "show:firefly:/episode:1:2".to_string(),
-                    "Episode 2".to_string()
-                ),
-                (
-                    "show:firefly:/episode:1:3".to_string(),
-                    "The Train Job".to_string()
-                ),
+                ("show:firefly:", "Firefly"),
+                ("show:firefly:/season:1", "Season 1"),
+                ("show:firefly:/episode:1:1", "Serenity Part 1"),
+                ("show:firefly:/episode:1:2", "Episode 2"),
+                ("show:firefly:/episode:1:3", "The Train Job"),
             ])
         );
         assert_eq!(
-            sorted_links(&plan),
-            vec![
-                (1, "show:firefly:/episode:1:1".to_string()),
-                (1, "show:firefly:/episode:1:2".to_string()),
-                (2, "show:firefly:/episode:1:1".to_string()),
-                (3, "show:firefly:/episode:1:3".to_string()),
-                (4, "show:firefly:/episode:1:3".to_string()),
-            ]
+            links(&plan),
+            [(1, "show:firefly:/episode:1:1"), (1, "show:firefly:/episode:1:2"), (2, "show:firefly:/episode:1:1"), (3, "show:firefly:/episode:1:3"), (4, "show:firefly:/episode:1:3")]
         );
         assert_eq!((plan.skipped, plan.unmatched), (1, 1));
     }
 
     #[test]
     fn rejects_files_without_a_show_name_or_episode_number() {
-        let plan = plan(
-            &shows(),
-            &files(&[
-                "E:/TV/(2005)/Season 01/S01E01.mkv",
-                "E:/TV/Firefly/Serenity.mkv",
-            ]),
-            &Templates::default(),
-        );
+        let paths = files(&["E:/TV/(2005)/Season 01/S01E01.mkv", "E:/TV/Firefly/Serenity.mkv"]);
+        let plan = plan(&library("shows", &["E:/TV"]), &paths, &Templates::default());
         assert!(plan.nodes.is_empty());
         assert_eq!(plan.unmatched, 2);
     }
@@ -711,49 +635,20 @@ mod tests {
     fn keeps_at_most_50_unmatched_examples() {
         let paths: Vec<String> = (1..=60).map(|n| format!("D:/Elsewhere/{n}.mkv")).collect();
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-        let plan = plan(
-            &PlanLibrary {
-                library_type: "movies".into(),
-                roots: vec!["E:/Movies".into()],
-            },
-            &files(&paths),
-            &Templates::default(),
-        );
-        assert_eq!(plan.unmatched, 60);
-        assert_eq!(plan.examples.len(), 50);
+        let plan = plan(&library("movies", &["E:/Movies"]), &files(&paths), &Templates::default());
+        assert_eq!((plan.unmatched, plan.examples.len()), (60, 50));
     }
 
     #[test]
     fn keys_by_external_id_when_there_is_one_else_by_title_and_year() {
-        let name = |n: &str, year: Option<i64>, ids: &[(&str, &str)]| Name {
+        let name = |n: &str, year, ids: &[(&str, &str)]| Name {
             name: n.into(),
             year,
-            ids: ids
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
+            ids: ids.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
         };
-        assert_eq!(
-            key(
-                ItemType::Show,
-                &name(
-                    "Doctor Who",
-                    Some(2005),
-                    &[("tvdb", "78804"), ("imdb", "TT0436992")]
-                )
-            ),
-            "show:imdb:tt0436992"
-        );
-        assert_eq!(
-            key(
-                ItemType::Movie,
-                &name("The Amélie Show (US)", Some(2001), &[])
-            ),
-            "movie:theamelieshowus:2001"
-        );
-        assert_eq!(
-            key(ItemType::Show, &name("Firefly", None, &[])),
-            "show:firefly:"
-        );
+        let who = name("Doctor Who", Some(2005), &[("tvdb", "78804"), ("imdb", "TT0436992")]);
+        assert_eq!(key(ItemType::Show, &who), "show:imdb:tt0436992");
+        assert_eq!(key(ItemType::Movie, &name("The Amélie Show (US)", Some(2001), &[])), "movie:theamelieshowus:2001");
+        assert_eq!(key(ItemType::Show, &name("Firefly", None, &[])), "show:firefly:");
     }
 }

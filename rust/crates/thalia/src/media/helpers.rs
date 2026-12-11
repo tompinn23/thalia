@@ -274,26 +274,15 @@ mod tests {
 
     #[test]
     fn paths() {
-        assert_eq!(
-            item_path(&item(ItemType::Movie, 1)).as_deref(),
-            Some("/movies/1")
-        );
-        assert_eq!(
-            item_path(&item(ItemType::Show, 2)).as_deref(),
-            Some("/shows/2")
-        );
+        let path = |f: fn(&Item) -> Option<String>, t, id| f(&item(t, id));
+        assert_eq!(path(item_path, ItemType::Movie, 1).as_deref(), Some("/movies/1"));
+        assert_eq!(path(item_path, ItemType::Show, 2).as_deref(), Some("/shows/2"));
+        assert_eq!(path(item_path, ItemType::Episode, 4).as_deref(), Some("/watch/4"));
+        assert_eq!(path(play_path, ItemType::Show, 2).as_deref(), Some("/play/2"));
+        assert_eq!(path(play_path, ItemType::Season, 3), None);
         let mut season = item(ItemType::Season, 3);
         season.parent_id = Some(2);
         assert_eq!(item_path(&season).as_deref(), Some("/shows/2?season=3"));
-        assert_eq!(
-            item_path(&item(ItemType::Episode, 4)).as_deref(),
-            Some("/watch/4")
-        );
-        assert_eq!(
-            play_path(&item(ItemType::Show, 2)).as_deref(),
-            Some("/play/2")
-        );
-        assert_eq!(play_path(&item(ItemType::Season, 3)), None);
 
         let mut poster = item(ItemType::Movie, 5);
         poster.images = vec!["poster".into()];
@@ -303,10 +292,9 @@ mod tests {
         );
         assert_eq!(image_url(Some(&poster), "backdrop", 1920), None);
 
-        assert_eq!(parse_id(Some("12")), Some(12));
-        assert_eq!(parse_id(Some("0")), None);
-        assert_eq!(parse_id(Some("12abc")), None);
-        assert_eq!(parse_id(None), None);
+        for (id, parsed) in [(Some("12"), Some(12)), (Some("0"), None), (Some("12abc"), None), (None, None)] {
+            assert_eq!(parse_id(id), parsed, "{id:?}");
+        }
     }
 
     #[test]
@@ -316,67 +304,42 @@ mod tests {
         movie.duration_ms = Some(112 * 60_000);
         assert_eq!(item_subtitle(&movie), "2019 · 1h 52m");
         let mut show = item(ItemType::Show, 2);
-        show.child_count = 3;
-        show.episode_count = Some(24);
-        assert_eq!(item_subtitle(&show), "3 seasons · 24 episodes");
-        show.child_count = 1;
-        show.episode_count = Some(1);
-        assert_eq!(item_subtitle(&show), "1 season · 1 episode");
-
-        assert_eq!(format_duration(45 * 60_000), "45m");
-        assert_eq!(format_duration(125 * 60_000), "2h 5m");
+        for (seasons, episodes, text) in [(3, 24, "3 seasons · 24 episodes"), (1, 1, "1 season · 1 episode")] {
+            (show.child_count, show.episode_count) = (seasons, Some(episodes));
+            assert_eq!(item_subtitle(&show), text);
+        }
+        assert_eq!((format_duration(45 * 60_000), format_duration(125 * 60_000)), ("45m".into(), "2h 5m".into()));
 
         let mut partway = item(ItemType::Movie, 1);
+        let at = |position_ms| Some(WatchState { position_ms, ..Default::default() });
         partway.duration_ms = Some(100_000);
-        partway.watch = Some(WatchState {
-            position_ms: 25_000,
-            ..Default::default()
-        });
+        partway.watch = at(25_000);
         assert_eq!(progress(&partway), Some(0.25));
-        partway.watch = Some(WatchState::default());
+        partway.watch = at(0);
         assert_eq!(progress(&partway), None);
         assert_eq!(progress(&item(ItemType::Movie, 1)), None);
         partway.duration_ms = Some(60 * 60_000);
-        partway.watch = Some(WatchState {
-            position_ms: 60_000,
-            ..Default::default()
-        });
+        partway.watch = at(60_000);
         assert_eq!(time_left(&partway).as_deref(), Some("59m left"));
 
         let mut ep = item(ItemType::Episode, 1);
-        ep.season_number = Some(2);
-        ep.episode_number = Some(5);
-        assert_eq!(episode_label(&ep), "S2 · E5");
-        ep.season_number = Some(0);
-        ep.episode_number = Some(3);
-        assert_eq!(episode_label(&ep), "Special 3");
-        assert_eq!(episode_label(&item(ItemType::Episode, 1)), "");
-        ep.season_number = Some(0);
-        assert_eq!(season_label(&ep), "Specials");
-        ep.season_number = Some(4);
-        assert_eq!(season_label(&ep), "Season 4");
+        assert_eq!(episode_label(&ep), "");
+        for (season, episode, episode_text, season_text) in [(2, 5, "S2 · E5", "Season 2"), (0, 3, "Special 3", "Specials")] {
+            (ep.season_number, ep.episode_number) = (Some(season), Some(episode));
+            assert_eq!((episode_label(&ep).as_str(), season_label(&ep).as_str()), (episode_text, season_text));
+        }
 
-        assert_eq!(initials("The Long Goodbye"), "LG");
-        assert_eq!(initials("alien"), "A");
+        assert_eq!((initials("The Long Goodbye").as_str(), initials("alien").as_str()), ("LG", "A"));
 
         let now = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
-        let at = |h, m, s| Some(Utc.with_ymd_and_hms(2026, 11, 22, h, m, s).unwrap());
-        assert_eq!(ago(None, now), "–");
-        assert_eq!(ago(at(11, 59, 50), now), "just now");
-        assert_eq!(ago(at(11, 55, 0), now), "5 minutes ago");
-        assert_eq!(
-            ago(
-                Some(Utc.with_ymd_and_hms(2026, 11, 19, 12, 0, 0).unwrap()),
-                now
-            ),
-            "3 days ago"
-        );
-        assert_eq!(ago(at(14, 0, 0), now), "in 2 hours");
+        let on = |d, h, m, s| Some(Utc.with_ymd_and_hms(2026, 11, d, h, m, s).unwrap());
+        for (when, text) in [(None, "–"), (on(22, 11, 59, 50), "just now"), (on(22, 11, 55, 0), "5 minutes ago"), (on(19, 12, 0, 0), "3 days ago"), (on(22, 14, 0, 0), "in 2 hours")] {
+            assert_eq!(ago(when, now), text);
+        }
 
-        assert_eq!(interval_label(60), "every hour");
-        assert_eq!(interval_label(360), "every 6 hours");
-        assert_eq!(interval_label(90), "every 90 minutes");
-        assert_eq!(interval_label(10_080), "every week");
+        for (minutes, text) in [(60, "every hour"), (360, "every 6 hours"), (90, "every 90 minutes"), (10_080, "every week")] {
+            assert_eq!(interval_label(minutes), text);
+        }
     }
 
     #[test]

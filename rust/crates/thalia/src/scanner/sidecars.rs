@@ -267,67 +267,27 @@ mod tests {
     }
 
     #[test]
-    fn reads_language_and_flags_from_the_name() {
-        let s = only(&movie(), "Amélie (2001)/Amélie (2001).srt");
-        assert_eq!(
-            (s.file_id, s.codec.as_str(), s.language, s.title),
-            (7, "subrip", None, None)
-        );
-
-        let s = only(&movie(), "Amélie (2001)/Amélie (2001).fr.forced.ass");
-        assert_eq!(s.codec, "ass");
-        assert_eq!(s.language.as_deref(), Some("fre"));
-        assert!(s.forced && !s.default);
-
-        let s = only(&movie(), "Amélie (2001)/Amélie (2001).German.default.srt");
-        assert_eq!(s.language.as_deref(), Some("ger"));
-        assert!(s.default);
-
-        assert_eq!(
-            only(&movie(), "Amélie (2001)/Amélie (2001).deu.srt")
-                .language
-                .as_deref(),
-            Some("ger")
-        );
-
-        let s = only(&movie(), "Amélie (2001)/Amélie (2001).eng.vtt");
-        assert_eq!(
-            (s.language.as_deref(), s.codec.as_str()),
-            (Some("eng"), "webvtt")
-        );
-
-        assert_eq!(
-            only(&movie(), "Amélie (2001)/Amélie (2001).pt-BR.srt")
-                .language
-                .as_deref(),
-            Some("por")
-        );
-    }
-
-    #[test]
-    fn hearing_impaired_and_titles() {
-        let s = only(&movie(), "Amélie (2001)/Amélie (2001).en.sdh.srt");
-        assert_eq!(
-            (s.language.as_deref(), s.title.as_deref()),
-            (Some("eng"), Some("SDH"))
-        );
-
-        // Bazarr's: hi after a language
-        let s = only(&movie(), "Amélie (2001)/Amélie (2001).en.hi.srt");
-        assert_eq!(
-            (s.language.as_deref(), s.title.as_deref()),
-            (Some("eng"), Some("SDH"))
-        );
-
-        // Alone, hi is Hindi
-        let s = only(&movie(), "Amélie (2001)/Amélie (2001).hi.srt");
-        assert_eq!((s.language.as_deref(), s.title), (Some("hin"), None));
-
-        let s = only(
-            &movie(),
-            "Amélie (2001)/Amélie (2001).en.Director's Commentary.srt",
-        );
-        assert_eq!(s.title.as_deref(), Some("Director's Commentary"));
+    fn reads_language_flags_and_title_from_the_name() {
+        // (name after the video's, codec, language, forced, default, title)
+        let cases = [
+            ("srt", "subrip", None, false, false, None),
+            ("fr.forced.ass", "ass", Some("fre"), true, false, None),
+            ("German.default.srt", "subrip", Some("ger"), false, true, None),
+            ("deu.srt", "subrip", Some("ger"), false, false, None),
+            ("eng.vtt", "webvtt", Some("eng"), false, false, None),
+            ("pt-BR.srt", "subrip", Some("por"), false, false, None),
+            ("en.sdh.srt", "subrip", Some("eng"), false, false, Some("SDH")),
+            // Bazarr's: hi after a language
+            ("en.hi.srt", "subrip", Some("eng"), false, false, Some("SDH")),
+            // Alone, hi is Hindi
+            ("hi.srt", "subrip", Some("hin"), false, false, None),
+            ("en.Director's Commentary.srt", "subrip", Some("eng"), false, false, Some("Director's Commentary")),
+        ];
+        for (suffix, codec, language, forced, default, title) in cases {
+            let s = only(&movie(), &format!("Amélie (2001)/Amélie (2001).{suffix}"));
+            let got = (s.file_id, s.codec.as_str(), s.language.as_deref(), s.forced, s.default, s.title.as_deref());
+            assert_eq!(got, (7, codec, language, forced, default, title), "{suffix}");
+        }
     }
 
     #[test]

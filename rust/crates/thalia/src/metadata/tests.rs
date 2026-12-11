@@ -34,51 +34,7 @@ fn keyed(headers: &HeaderMap, body: Value) -> Result<axum::Json<Value>, StatusCo
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn insert_item(
-    state: &AppState,
-    library_id: i64,
-    parent: Option<i64>,
-    key: &str,
-    kind: &str,
-    title: &str,
-    year: Option<i64>,
-    numbers: (Option<i64>, Option<i64>),
-) -> i64 {
-    let now = Ts::now();
-    sqlx::query_scalar(
-        "INSERT INTO items (library_id, parent_id, key, type, title, sort_title, year, \
-         season_number, episode_number, added_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-    )
-    .bind(library_id)
-    .bind(parent)
-    .bind(key)
-    .bind(kind)
-    .bind(title)
-    .bind(title.to_lowercase())
-    .bind(year)
-    .bind(numbers.0)
-    .bind(numbers.1)
-    .bind(now)
-    .bind(now)
-    .fetch_one(state.db())
-    .await
-    .unwrap()
-}
-
-async fn add_provider(state: &AppState, scope: &Scope, kind: &str, url: Option<&str>, key: &str) {
-    crate::metadata::create_provider(
-        state,
-        scope,
-        crate::metadata::ProviderAttrs {
-            kind: Some(kind.into()),
-            name: Some(kind.into()),
-            url: url.map(str::to_string),
-            api_key: Some(key.into()),
-            enabled: None,
-        },
-    )
-    .await
+async fn insert_item(state: &AppState, library_id: i64, parent: Option<i64>, key: &str, kind: &str, title: &str, year: Option<i64>, numbers: (Option<i64>, Option<i64>)) -> i64 { let now = Ts::now(); sqlx::query_scalar("INSERT INTO items (library_id, parent_id, key, type, title, sort_title, year, \ season_number, episode_number, added_at, updated_at) \ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id") .bind(library_id) .bind(parent) .bind(key) .bind(kind) .bind(title) .bind(title.to_lowercase()) .bind(year) .bind(numbers.0) .bind(numbers.1) .bind(now) .bind(now) .fetch_one(state.db()) .await .unwrap() } async fn add_provider(state: &AppState, scope: &Scope, kind: &str, url: Option<&str>, key: &str) { crate::metadata::create_provider(state, scope, crate::metadata::ProviderAttrs { kind: Some(kind.into()), name: Some(kind.into()), url: url.map(str::to_string), api_key: Some(key.into()), enabled: None, }) .await
     .unwrap();
 }
 
@@ -134,68 +90,21 @@ async fn sonarr_fills_a_show_its_seasons_and_episodes() {
     let scope = Scope::for_user(admin);
     add_provider(&t.state, &scope, "sonarr", Some(&url), "secret").await;
 
-    let show = insert_item(
-        &t.state,
-        lib,
-        None,
-        "show:firefly",
-        "show",
-        "Firefly",
-        Some(2002),
-        (None, None),
-    )
-    .await;
-    let season = insert_item(
-        &t.state,
-        lib,
-        Some(show),
-        "show:firefly/season:1",
-        "season",
-        "Season 1",
-        None,
-        (Some(1), None),
-    )
-    .await;
-    let ep1 = insert_item(
-        &t.state,
-        lib,
-        Some(season),
-        "show:firefly/episode:1:1",
-        "episode",
-        "E1",
-        None,
-        (Some(1), Some(1)),
-    )
-    .await;
-    let ep2 = insert_item(
-        &t.state,
-        lib,
-        Some(season),
-        "show:firefly/episode:1:2",
-        "episode",
-        "E2",
-        None,
-        (Some(1), Some(2)),
-    )
-    .await;
+    let show = insert_item(&t.state, lib, None, "show:firefly", "show", "Firefly", Some(2002), (None, None)) .await;
+    let season = insert_item(&t.state, lib, Some(show), "show:firefly/season:1", "season", "Season 1", None, (Some(1), None)) .await;
+    let ep1 = insert_item(&t.state, lib, Some(season), "show:firefly/episode:1:1", "episode", "E1", None, (Some(1), Some(1))) .await;
+    let ep2 = insert_item(&t.state, lib, Some(season), "show:firefly/episode:1:2", "episode", "E2", None, (Some(1), Some(2))) .await;
 
-    let result = refresh::refresh_all(&t.state, lib, |_, _| {})
-        .await
-        .unwrap();
+    let result = refresh::refresh_all(&t.state, lib, |_, _| {}).await.unwrap();
     assert_eq!((result.shows, result.seasons, result.episodes), (1, 1, 2));
     assert!(result.failures.is_empty(), "{:?}", result.failures);
 
     let m = meta(&t.state, show).await;
-    assert_eq!(m.title.as_deref(), Some("Firefly"));
-    assert_eq!(m.overview.as_deref(), Some("Space western."));
-    assert_eq!(m.status.as_deref(), Some("ended"));
-    assert_eq!(m.tvdb_id.as_deref(), Some("78874"));
+    let strings = (m.title.as_deref(), m.overview.as_deref(), m.status.as_deref(), m.tvdb_id.as_deref());
+    assert_eq!(strings, (Some("Firefly"), Some("Space western."), Some("ended"), Some("78874")));
     assert_eq!(m.images.0["poster"], "https://cdn/p.jpg");
     assert_eq!(m.sources.0, vec!["sonarr"]);
-    assert_eq!(
-        meta(&t.state, season).await.images.0["poster"],
-        "https://cdn/s1.jpg"
-    );
+    assert_eq!(meta(&t.state, season).await.images.0["poster"], "https://cdn/s1.jpg");
     assert_eq!(meta(&t.state, ep1).await.title.as_deref(), Some("Serenity"));
     // "TBA" is no title: nobody had anything for the second episode.
     assert_eq!(meta(&t.state, ep2).await.title, None);
@@ -295,21 +204,9 @@ async fn radarr_and_fanart_fill_a_movie_and_a_bad_key_is_a_failure_not_a_crash()
         .await
         .unwrap();
 
-    let movie = insert_item(
-        &t.state,
-        lib,
-        None,
-        "movie:serenity:2005",
-        "movie",
-        "Serenity",
-        Some(2005),
-        (None, None),
-    )
-    .await;
+    let movie = insert_item(&t.state, lib, None, "movie:serenity:2005", "movie", "Serenity", Some(2005), (None, None)) .await;
 
-    let result = refresh::refresh_all(&t.state, lib, |_, _| {})
-        .await
-        .unwrap();
+    let result = refresh::refresh_all(&t.state, lib, |_, _| {}).await.unwrap();
     assert_eq!(result.movies, 1);
     assert_eq!(result.failures.len(), 1, "{:?}", result.failures);
     assert!(
@@ -320,17 +217,10 @@ async fn radarr_and_fanart_fill_a_movie_and_a_bad_key_is_a_failure_not_a_crash()
     assert!(result.failures[0].contains("check the API key"));
 
     let m = meta(&t.state, movie).await;
-    assert_eq!(
-        m.air_date.map(|d| d.to_string()).as_deref(),
-        Some("2005-09-30")
-    );
-    assert_eq!(
-        m.trailer_url.as_deref(),
-        Some("https://www.youtube.com/watch?v=abc")
-    );
-    assert_eq!(m.collection_id.as_deref(), Some("99"));
-    assert_eq!(m.collection_name.as_deref(), Some("Firefly"));
-    assert_eq!(m.rating.map(|r| r.0), Some(7.8));
+    assert_eq!(m.air_date.map(|d| d.to_string()).as_deref(), Some("2005-09-30"));
+    assert_eq!(m.trailer_url.as_deref(), Some("https://www.youtube.com/watch?v=abc"));
+    let collection = (m.collection_id.as_deref(), m.collection_name.as_deref(), m.rating.map(|r| r.0));
+    assert_eq!(collection, (Some("99"), Some("Firefly"), Some(7.8)));
     assert_eq!(m.images.0["poster"], "https://cdn/m.jpg");
     assert_eq!(m.images.0["logo"], "https://fan/en.png");
     assert_eq!(m.sources.0, vec!["radarr", "fanart"]);
@@ -343,20 +233,9 @@ async fn radarr_and_fanart_fill_a_movie_and_a_bad_key_is_a_failure_not_a_crash()
     );
 
     let people = crate::metadata::people(&t.state, movie).await.unwrap();
-    let names: Vec<(&str, &str)> = people
-        .iter()
-        .map(|p| (p.name.as_str(), p.kind.as_str()))
-        .collect();
-    assert_eq!(
-        names,
-        vec![
-            ("Nathan Fillion", "actor"),
-            ("Gina Torres", "actor"),
-            ("Joss Whedon", "director")
-        ]
-    );
-    assert_eq!(people[0].image.as_deref(), Some("https://cdn/nf.jpg"));
-    assert_eq!(people[0].tmdb_id.as_deref(), Some("1"));
+    let names: Vec<_> = people.iter().map(|p| (p.name.as_str(), p.kind.as_str())).collect();
+    assert_eq!(names, [("Nathan Fillion", "actor"), ("Gina Torres", "actor"), ("Joss Whedon", "director")]);
+    assert_eq!((people[0].image.as_deref(), people[0].tmdb_id.as_deref()), (Some("https://cdn/nf.jpg"), Some("1")));
 }
 
 #[tokio::test]
