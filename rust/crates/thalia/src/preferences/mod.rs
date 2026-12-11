@@ -19,10 +19,10 @@ use std::sync::LazyLock;
 use regex::Regex;
 use sqlx::types::Json;
 
+use crate::db::Pool;
 use crate::db::models::UserPreferences;
 use crate::error::ApiError;
 use crate::scope::Scope;
-use crate::state::AppState;
 use crate::validation::FieldErrors;
 
 #[derive(Debug, thiserror::Error)]
@@ -85,23 +85,35 @@ pub struct PlaybackChanges {
     pub subtitle_mode: Option<String>,
 }
 
-async fn stored(state: &AppState, user_id: i64) -> sqlx::Result<Option<UserPreferences>> {
-    sqlx::query_as("SELECT * FROM user_preferences WHERE user_id = ?")
-        .bind(user_id)
-        .fetch_optional(state.db())
-        .await
+/// Each user's playback preferences. Cheap to clone.
+#[derive(Clone)]
+pub struct Preferences {
+    db: Pool,
 }
 
-/// The user's preferences; the defaults (no languages, subtitles off) until they save some.
-pub async fn get_playback(state: &AppState, scope: &Scope) -> sqlx::Result<Playback> {
-    Ok(match stored(state, scope.user_id()).await? {
-        Some(p) => Playback {
-            audio_languages: p.audio_languages.0,
-            subtitle_languages: p.subtitle_languages.0,
-            subtitle_mode: p.subtitle_mode,
-        },
-        None => Playback::default(),
-    })
+impl Preferences {
+    pub fn new(db: Pool) -> Self {
+        Preferences { db }
+    }
+
+    async fn stored(&self, user_id: i64) -> sqlx::Result<Option<UserPreferences>> {
+        sqlx::query_as("SELECT * FROM user_preferences WHERE user_id = ?")
+            .bind(user_id)
+            .fetch_optional(&self.db)
+            .await
+    }
+
+    /// The user's preferences; the defaults (no languages, subtitles off) until they save some.
+    pub async fn get_playback(&self, scope: &Scope) -> sqlx::Result<Playback> {
+        Ok(match self.stored(scope.user_id()).await? {
+            Some(p) => Playback {
+                audio_languages: p.audio_languages.0,
+                subtitle_languages: p.subtitle_languages.0,
+                subtitle_mode: p.subtitle_mode,
+            },
+            None => Playback::default(),
+        })
+    }
 }
 
 static THREE_LETTERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z]{3}$").unwrap());
@@ -141,33 +153,34 @@ fn check_languages(field: &str, codes: Vec<String>, errors: &mut FieldErrors) ->
 
 /// Replaces the user's preferences with `changes`; 400 with the errors by field when they
 /// aren't valid.
-pub async fn save_playback(
-    state: &AppState,
-    scope: &Scope,
-    changes: PlaybackChanges,
-) -> Result<Playback, PreferencesError> {
-    let current = get_playback(state, scope).await?;
-    let mut errors = FieldErrors::new();
-    let subtitle_mode = changes
-        .subtitle_mode
-        .unwrap_or(current.subtitle_mode)
-        .trim()
-        .to_string();
-    errors.check(
-        MODES.contains(&subtitle_mode.as_str()),
-        "subtitle_mode",
-        "must be off, forced, foreign or always",
-    );
-    let audio_languages = match changes.audio_languages {
-        Some(codes) => check_languages("audio_languages", codes, &mut errors),
-        None => current.audio_languages,
-    };
-    let subtitle_languages = match changes.subtitle_languages {
-        Some(codes) => check_languages("subtitle_languages", codes, &mut errors),
-        None => current.subtitle_languages,
-    };
-    errors.into_result().map_err(PreferencesError::Invalid)?;
-    sqlx::query(
+impl Preferences {
+    pub async fn save_playback(
+        &self,
+        scope: &Scope,
+        changes: PlaybackChanges,
+    ) -> Result<Playback, PreferencesError> {
+        let current = self.get_playback(scope).await?;
+        let mut errors = FieldErrors::new();
+        let subtitle_mode = changes
+            .subtitle_mode
+            .unwrap_or(current.subtitle_mode)
+            .trim()
+            .to_string();
+        errors.check(
+            MODES.contains(&subtitle_mode.as_str()),
+            "subtitle_mode",
+            "must be off, forced, foreign or always",
+        );
+        let audio_languages = match changes.audio_languages {
+            Some(codes) => check_languages("audio_languages", codes, &mut errors),
+            None => current.audio_languages,
+        };
+        let subtitle_languages = match changes.subtitle_languages {
+            Some(codes) => check_languages("subtitle_languages", codes, &mut errors),
+            None => current.subtitle_languages,
+        };
+        errors.into_result().map_err(PreferencesError::Invalid)?;
+        sqlx::query(
         "INSERT INTO user_preferences (user_id, audio_languages, subtitle_languages, subtitle_mode) \
          VALUES (?, ?, ?, ?) \
          ON CONFLICT (user_id) DO UPDATE SET audio_languages = excluded.audio_languages, \
@@ -177,13 +190,14 @@ pub async fn save_playback(
     .bind(Json(&audio_languages))
     .bind(Json(&subtitle_languages))
     .bind(&subtitle_mode)
-    .execute(state.db())
+    .execute(&self.db)
     .await?;
-    Ok(Playback {
-        audio_languages,
-        subtitle_languages,
-        subtitle_mode,
-    })
+        Ok(Playback {
+            audio_languages,
+            subtitle_languages,
+            subtitle_mode,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -195,35 +209,36 @@ mod tests {
     async fn languages_are_saved_as_three_letters() {
         let t = testing::app().await;
         let scope = Scope::for_user(testing::user(&t.state, "u", "user").await);
+        let prefs = Preferences::new(t.state.db.clone());
         assert_eq!(
-            get_playback(&t.state, &scope).await.unwrap(),
+            prefs.get_playback(&scope).await.unwrap(),
             Playback::default()
         );
-        let saved = save_playback(
-            &t.state,
-            &scope,
-            PlaybackChanges {
-                audio_languages: Some(vec!["ja".into(), "en".into(), "eng".into()]),
-                subtitle_languages: Some(vec!["en".into()]),
-                subtitle_mode: Some("foreign".into()),
-            },
-        )
-        .await
-        .unwrap();
+        let saved = prefs
+            .save_playback(
+                &scope,
+                PlaybackChanges {
+                    audio_languages: Some(vec!["ja".into(), "en".into(), "eng".into()]),
+                    subtitle_languages: Some(vec!["en".into()]),
+                    subtitle_mode: Some("foreign".into()),
+                },
+            )
+            .await
+            .unwrap();
         assert_eq!(saved.audio_languages, ["jpn", "eng"]);
-        assert_eq!(get_playback(&t.state, &scope).await.unwrap(), saved);
+        assert_eq!(prefs.get_playback(&scope).await.unwrap(), saved);
 
-        let err = save_playback(
-            &t.state,
-            &scope,
-            PlaybackChanges {
-                audio_languages: Some(vec!["klingon".into()]),
-                subtitle_mode: Some("sometimes".into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap_err();
+        let err = prefs
+            .save_playback(
+                &scope,
+                PlaybackChanges {
+                    audio_languages: Some(vec!["klingon".into()]),
+                    subtitle_mode: Some("sometimes".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
         let PreferencesError::Invalid(fields) = err else {
             panic!("{err:?}")
         };

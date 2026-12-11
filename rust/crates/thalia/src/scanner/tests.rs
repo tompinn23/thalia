@@ -23,9 +23,9 @@ pub async fn library(
     interval: Option<i64>,
 ) -> i64 {
     std::fs::create_dir_all(root).unwrap();
-    let library = libraries::create_library(
-        state,
-        NewLibrary {
+    let library = state
+        .libraries
+        .create_library(NewLibrary {
             name: name.to_string(),
             library_type: if library_type == "shows" {
                 LibraryType::Shows
@@ -36,10 +36,9 @@ pub async fn library(
             naming: None,
             scan_interval_minutes: interval,
             auto_trickplay: false,
-        },
-    )
-    .await
-    .unwrap();
+        })
+        .await
+        .unwrap();
     library.id
 }
 

@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::ApiResult;
-use crate::lists::{self, ItemList, Kind, ListDetails};
+use crate::lists::{ItemList, Kind, ListDetails, Lists};
 use crate::media::ItemPage;
 use crate::scope::Scope;
 use crate::state::AppState;
@@ -78,37 +78,37 @@ fn require(scope: &Scope, kind: Kind, read: bool) -> ApiResult<()> {
     }
 }
 
-async fn index(State(state): State<AppState>, auth: Auth, kind: Kind) -> ApiResult<JsonOut<Value>> {
+async fn index(State(lists): State<Lists>, auth: Auth, kind: Kind) -> ApiResult<JsonOut<Value>> {
     require(&auth, kind, true)?;
-    let lists = lists::list_lists(&state, auth.user_id(), kind).await?;
+    let lists = lists.list_lists(auth.user_id(), kind).await?;
     Ok(JsonOut(lists.iter().map(list_json).collect()))
 }
 
 async fn create(
-    State(state): State<AppState>,
+    State(lists): State<Lists>,
     auth: Auth,
     kind: Kind,
     Json(details): Json<ListDetails>,
 ) -> ApiResult<(StatusCode, JsonOut<Value>)> {
     require(&auth, kind, false)?;
-    let list = lists::create_list(&state, auth.user_id(), kind, details).await?;
+    let list = lists.create_list(auth.user_id(), kind, details).await?;
     Ok((StatusCode::CREATED, JsonOut(list_json(&list))))
 }
 
 async fn show(
-    State(state): State<AppState>,
+    State(lists): State<Lists>,
     auth: Auth,
     Path(list_id): Path<String>,
     kind: Kind,
 ) -> ApiResult<JsonOut<Value>> {
     require(&auth, kind, true)?;
     let id = params::id(&list_id)?;
-    let list = lists::get_list(&state, auth.user_id(), kind, id).await?;
+    let list = lists.get_list(auth.user_id(), kind, id).await?;
     Ok(JsonOut(list_json(&list.list)))
 }
 
 async fn update(
-    State(state): State<AppState>,
+    State(lists): State<Lists>,
     auth: Auth,
     Path(list_id): Path<String>,
     kind: Kind,
@@ -116,24 +116,24 @@ async fn update(
 ) -> ApiResult<JsonOut<Value>> {
     require(&auth, kind, false)?;
     let id = params::id(&list_id)?;
-    let list = lists::update_list(&state, auth.user_id(), kind, id, details).await?;
+    let list = lists.update_list(auth.user_id(), kind, id, details).await?;
     Ok(JsonOut(list_json(&list)))
 }
 
 async fn delete(
-    State(state): State<AppState>,
+    State(lists): State<Lists>,
     auth: Auth,
     Path(list_id): Path<String>,
     kind: Kind,
 ) -> ApiResult<Response> {
     require(&auth, kind, false)?;
     let id = params::id(&list_id)?;
-    lists::delete_list(&state, auth.user_id(), kind, id).await?;
+    lists.delete_list(auth.user_id(), kind, id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn items(
-    State(state): State<AppState>,
+    State(lists): State<Lists>,
     auth: Auth,
     Path(list_id): Path<String>,
     Query(page): Query<PageQuery>,
@@ -142,7 +142,7 @@ async fn items(
     require(&auth, kind, true)?;
     let page = page.page()?;
     let id = params::id(&list_id)?;
-    let list = lists::get_list(&state, auth.user_id(), kind, id).await?;
+    let list = lists.get_list(auth.user_id(), kind, id).await?;
     let total = list.items.len() as i64;
     let items = list
         .items
@@ -178,7 +178,7 @@ impl ListMembers {
 }
 
 async fn add_items(
-    State(state): State<AppState>,
+    State(lists): State<Lists>,
     auth: Auth,
     Path(list_id): Path<String>,
     kind: Kind,
@@ -187,26 +187,30 @@ async fn add_items(
     require(&auth, kind, false)?;
     members.validate()?;
     let id = params::id(&list_id)?;
-    let added = lists::add_items(&state, auth.user_id(), kind, id, &members.item_ids).await?;
+    let added = lists
+        .add_items(auth.user_id(), kind, id, &members.item_ids)
+        .await?;
     Ok(JsonOut(
         json!({ "added": added.added, "list": list_json(&added.list) }),
     ))
 }
 
 async fn set_items(
-    State(state): State<AppState>,
+    State(lists): State<Lists>,
     auth: Auth,
     Path(list_id): Path<String>,
     Json(members): Json<ListMembers>,
 ) -> ApiResult<JsonOut<Value>> {
     members.validate()?;
     let id = params::id(&list_id)?;
-    let list = lists::set_items(&state, auth.user_id(), id, &members.item_ids).await?;
+    let list = lists
+        .set_items(auth.user_id(), id, &members.item_ids)
+        .await?;
     Ok(JsonOut(list_json(&list)))
 }
 
 async fn remove_item(
-    State(state): State<AppState>,
+    State(lists): State<Lists>,
     auth: Auth,
     Path((list_id, item_id)): Path<(String, String)>,
     kind: Kind,
@@ -214,7 +218,7 @@ async fn remove_item(
     require(&auth, kind, false)?;
     let id = params::id(&list_id)?;
     let item_id = params::id(&item_id)?;
-    lists::remove_item(&state, auth.user_id(), kind, id, item_id).await?;
+    lists.remove_item(auth.user_id(), kind, id, item_id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

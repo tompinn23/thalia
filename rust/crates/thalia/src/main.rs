@@ -52,7 +52,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "serving");
     // Once serving: an app that finds the server can reach it.
-    thalia::discovery::announce(&state);
+    state.discovery.announce();
     axum::serve(
         listener,
         thalia::web::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),

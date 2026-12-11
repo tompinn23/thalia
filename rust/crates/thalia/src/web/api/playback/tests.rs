@@ -64,7 +64,7 @@ async fn a_movie_plays_directly_by_range() {
     assert_eq!(&r.body[..], &bytes[..]);
 
     // The play shows as now playing.
-    let active = state.services.now_playing.active();
+    let active = state.now_playing.active();
     assert_eq!(active.len(), 1);
     assert_eq!(active[0].decision.method, "direct");
 

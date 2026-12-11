@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use super::trickplay::send_file;
 use crate::chapter_images;
 use crate::error::{ApiResult, OrNotFound};
-use crate::media::{self, MediaFile};
+use crate::media::MediaFile;
 use crate::media_tokens::{self, Grant};
 use crate::state::AppState;
 use crate::web::auth::Auth;
@@ -114,7 +114,7 @@ async fn image(
 
 async fn file(state: &AppState, param: &str) -> ApiResult<MediaFile> {
     let id = params::id(param)?;
-    media::get_file(state, id).await?.or_not_found()
+    state.media.get_file(id).await?.or_not_found()
 }
 
 #[cfg(test)]

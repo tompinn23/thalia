@@ -5,13 +5,13 @@
 
 use chrono::{Duration, NaiveDateTime, NaiveTime};
 
-use crate::state::AppState;
+use crate::config::SharedSettings;
 
 /// When the window open now opened, or None outside it.
-pub fn opened_at_now(state: &AppState) -> Option<NaiveDateTime> {
+pub fn opened_at_now(settings: &SharedSettings) -> Option<NaiveDateTime> {
     opened_at(
         chrono::Local::now().naive_local(),
-        state.settings().nightly_window,
+        settings.get().nightly_window,
     )
 }
 

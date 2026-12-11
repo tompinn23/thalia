@@ -24,7 +24,6 @@ use sqlx::types::Json;
 
 use crate::db::Ts;
 use crate::db::models::MetadataProvider;
-use crate::media;
 use crate::metadata::info::Info;
 use crate::metadata::provider::{self, Kind, Loaded, MovieRef, SeasonRef, ShowRef};
 use crate::state::AppState;
@@ -135,7 +134,9 @@ async fn run(
     all: bool,
     mut progress: impl FnMut(usize, usize),
 ) -> anyhow::Result<RefreshResult> {
-    let library = media::load_library(state.db(), library_id)
+    let library = state
+        .media
+        .load_library(library_id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("library {library_id} not found"))?;
     let (chain, load_failures) = load_chain(enabled_providers(state).await?).await;

@@ -1,24 +1,39 @@
-//! Server status: the server's addresses and identity, and who is playing what. Settings are
-//! [`settings`]'s. What ffmpeg and the hardware can do belongs with the transcode capabilities.
+//! Server status ([`ServerInfo`]): the server's addresses and identity, and who is playing what.
+//! Settings are [`settings`]'s ([`ServerSettings`]). What ffmpeg and the hardware can do belongs with the transcode capabilities.
 
 pub mod settings;
 
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, TimeZone, Utc};
 
+use crate::config::{Config, SharedSettings};
+use crate::db::Pool;
 use crate::db::models::User;
 use crate::error::ApiResult;
-use crate::media::{self, Item};
-use crate::now_playing::{self, Track};
+use crate::media::{Item, Media};
+use crate::now_playing::{self, NowPlaying, Track};
 use crate::scope::Scope;
-use crate::state::AppState;
 
-pub use settings::{Setting, SettingError};
+pub use settings::{ServerSettings, Setting, SettingError};
+
+/// Who and where this server is, and who is playing what on it. Cheap to clone.
+#[derive(Clone)]
+pub struct ServerInfo {
+    db: Pool,
+    settings: SharedSettings,
+    media: Media,
+    now_playing: NowPlaying,
+    data_dir: PathBuf,
+    /// `Config::issuer`.
+    issuer: String,
+    port: u16,
+    listen_address: IpAddr,
+}
 
 /// The API's `SystemInfo`. `id` is stable for the life of the server's data; `url` is the
-/// OAuth issuer; `endpoints` is every address apps may try ([`endpoints`]).
+/// OAuth issuer; `endpoints` is every address apps may try ([`ServerInfo::endpoints`]).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct SystemInfo {
     pub id: String,
@@ -28,67 +43,55 @@ pub struct SystemInfo {
     pub endpoints: Vec<String>,
 }
 
-/// Saves a setting's value; None goes back to the default. Recorded in the audit log.
-pub async fn save_setting(
-    state: &AppState,
-    scope: &Scope,
-    key: &str,
-    value: Option<&str>,
-) -> Result<Setting, SettingError> {
-    let setting = settings::save(state, key, value).await?;
-    let detail = match value {
-        Some(v) => format!("{key} = {v}"),
-        None => format!("{key} back to its default"),
-    };
-    record_setting_changed(state, scope, &detail).await?;
-    Ok(setting)
-}
-
-/// The audit log is the security module's; this writes the same row.
-async fn record_setting_changed(state: &AppState, scope: &Scope, detail: &str) -> sqlx::Result<()> {
-    let detail: String = detail.chars().take(500).collect();
-    sqlx::query(
-        "INSERT INTO audit_events (type, user_id, username, ip, detail, inserted_at) \
-         VALUES ('setting_changed', ?, ?, ?, ?, ?)",
-    )
-    .bind(scope.user.id)
-    .bind(&scope.user.username)
-    .bind(&scope.ip)
-    .bind(detail)
-    .bind(crate::db::Ts::now())
-    .execute(state.db())
-    .await?;
-    Ok(())
-}
-
-/// Who this server is, for anyone: apps ask it at each address they know to find which ones
-/// reach this server (`id`) and which is fastest. `url` is the OAuth issuer (`THALIA_ISSUER`),
-/// a name tokens carry: they're valid whichever address they're used at.
-pub fn system_info(state: &AppState) -> anyhow::Result<SystemInfo> {
-    Ok(SystemInfo {
-        id: server_id(&state.config.data_dir())?,
-        name: state.settings().server_name,
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        url: Some(state.config.issuer()),
-        endpoints: endpoints(state),
-    })
-}
-
-/// The addresses apps may reach the server at: the `server.endpoints` setting, or when an admin
-/// hasn't set it, the issuer and this machine's interface addresses, looked up each time so a
-/// new address shows at once.
-pub fn endpoints(state: &AppState) -> Vec<String> {
-    let saved = state.settings().server_endpoints;
-    if !saved.is_empty() {
-        return saved;
-    }
-    let mut out = vec![state.config.issuer()];
-    for a in interface_addresses(state) {
-        if !out.contains(&a.url) {
-            out.push(a.url);
+impl ServerInfo {
+    pub fn new(
+        config: &Config,
+        db: Pool,
+        settings: SharedSettings,
+        media: Media,
+        now_playing: NowPlaying,
+    ) -> Self {
+        ServerInfo {
+            db,
+            settings,
+            media,
+            now_playing,
+            data_dir: config.data_dir(),
+            issuer: config.issuer(),
+            port: config.port,
+            listen_address: config.listen_address,
         }
     }
-    out
+
+    /// Who this server is, for anyone: apps ask it at each address they know to find which ones
+    /// reach this server (`id`) and which is fastest. `url` is the OAuth issuer (`THALIA_ISSUER`),
+    /// a name tokens carry: they're valid whichever address they're used at.
+    pub fn system_info(&self) -> anyhow::Result<SystemInfo> {
+        Ok(SystemInfo {
+            id: server_id(&self.data_dir)?,
+            name: self.settings.get().server_name,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            url: Some(self.issuer.clone()),
+            endpoints: self.endpoints(),
+        })
+    }
+
+    /// The addresses apps may reach the server at: the `server.endpoints` setting, or when an admin
+    /// hasn't set it, the issuer and this machine's interface addresses, looked up each time so a
+    /// new address shows at once.
+    pub fn endpoints(&self) -> Vec<String> {
+        let saved = self.settings.get().server_endpoints;
+        if !saved.is_empty() {
+            return saved;
+        }
+        let mut out = vec![self.issuer.clone()];
+        for a in self.interface_addresses() {
+            if !out.contains(&a.url) {
+                out.push(a.url);
+            }
+        }
+        out
+    }
 }
 
 /// Made the first time it's asked for and kept in the data folder, so it lasts as long as the
@@ -138,71 +141,73 @@ struct InterfaceAddress {
 /// a proxy). Interfaces that are down, loopback and link-local (169.254.x.x) addresses are left
 /// out, and when the server listens on one address (`LISTEN_ADDRESS`) only that one is. Whether
 /// a route works is up to whoever runs it: apps try each.
-pub async fn detected_addresses(state: &AppState) -> Vec<DetectedAddress> {
-    let port = state.config.port;
-    let addresses = interface_addresses(state);
-    let lookups = addresses.iter().map(|a| {
-        let ip = a.ip;
-        async move {
-            tokio::task::spawn_blocking(move || dns_name(ip))
-                .await
-                .ok()
-                .flatten()
-        }
-    });
-    let names = futures::future::join_all(lookups).await;
+impl ServerInfo {
+    pub async fn detected_addresses(&self) -> Vec<DetectedAddress> {
+        let port = self.port;
+        let addresses = self.interface_addresses();
+        let lookups = addresses.iter().map(|a| {
+            let ip = a.ip;
+            async move {
+                tokio::task::spawn_blocking(move || dns_name(ip))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+        });
+        let names = futures::future::join_all(lookups).await;
 
-    let mut out: Vec<DetectedAddress> = addresses
-        .iter()
-        .map(|a| DetectedAddress {
-            url: a.url.clone(),
-            interface_name: a.interface_name.clone(),
-        })
-        .collect();
-    for (a, name) in addresses.iter().zip(names) {
-        if let Some(name) = name {
-            out.push(DetectedAddress {
-                url: format!("http://{name}:{port}"),
+        let mut out: Vec<DetectedAddress> = addresses
+            .iter()
+            .map(|a| DetectedAddress {
+                url: a.url.clone(),
                 interface_name: a.interface_name.clone(),
-            });
-            out.push(DetectedAddress {
-                url: format!("https://{name}"),
-                interface_name: a.interface_name.clone(),
-            });
+            })
+            .collect();
+        for (a, name) in addresses.iter().zip(names) {
+            if let Some(name) = name {
+                out.push(DetectedAddress {
+                    url: format!("http://{name}:{port}"),
+                    interface_name: a.interface_name.clone(),
+                });
+                out.push(DetectedAddress {
+                    url: format!("https://{name}"),
+                    interface_name: a.interface_name.clone(),
+                });
+            }
         }
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|a| seen.insert(a.url.clone()));
+        out.sort_by_key(|a| a.url.to_lowercase());
+        out
     }
-    let mut seen = std::collections::HashSet::new();
-    out.retain(|a| seen.insert(a.url.clone()));
-    out.sort_by_key(|a| a.url.to_lowercase());
-    out
-}
 
-fn interface_addresses(state: &AppState) -> Vec<InterfaceAddress> {
-    let listen = state.config.listen_address;
-    let every_interface = listen.is_unspecified();
-    let port = state.config.port;
-    let interfaces = match if_addrs::get_if_addrs() {
-        Ok(i) => i,
-        Err(e) => {
-            tracing::error!("listing network interfaces failed: {e}");
-            return vec![];
-        }
-    };
-    interfaces
-        .into_iter()
-        .filter(|i| i.is_oper_up() && !i.is_loopback())
-        .filter_map(|i| match i.ip() {
-            IpAddr::V4(ip) => Some((i.name, ip)),
-            IpAddr::V6(_) => None,
-        })
-        .filter(|(_, ip)| !ip.is_link_local())
-        .filter(|(_, ip)| every_interface || listen == IpAddr::V4(*ip))
-        .map(|(name, ip)| InterfaceAddress {
-            ip,
-            url: format!("http://{ip}:{port}"),
-            interface_name: name,
-        })
-        .collect()
+    fn interface_addresses(&self) -> Vec<InterfaceAddress> {
+        let listen = self.listen_address;
+        let every_interface = listen.is_unspecified();
+        let port = self.port;
+        let interfaces = match if_addrs::get_if_addrs() {
+            Ok(i) => i,
+            Err(e) => {
+                tracing::error!("listing network interfaces failed: {e}");
+                return vec![];
+            }
+        };
+        interfaces
+            .into_iter()
+            .filter(|i| i.is_oper_up() && !i.is_loopback())
+            .filter_map(|i| match i.ip() {
+                IpAddr::V4(ip) => Some((i.name, ip)),
+                IpAddr::V6(_) => None,
+            })
+            .filter(|(_, ip)| !ip.is_link_local())
+            .filter(|(_, ip)| every_interface || listen == IpAddr::V4(*ip))
+            .map(|(name, ip)| InterfaceAddress {
+                ip,
+                url: format!("http://{ip}:{port}"),
+                interface_name: name,
+            })
+            .collect()
+    }
 }
 
 /// The address's reverse DNS name when it's a qualified one (a bare host name isn't one other
@@ -281,53 +286,62 @@ pub struct Playing {
 
 /// Every player playing something now, the longest playing first. A player whose item or
 /// account has gone since (a rescan removed it, an admin deleted it) is left out.
-pub async fn now_playing(state: &AppState, scope: &Scope) -> ApiResult<Vec<Playing>> {
-    let mut out = vec![];
-    for entry in state.services.now_playing.active() {
-        let Some(info) = media::get_watch_info(state, scope, entry.item_id).await? else {
-            continue;
-        };
-        let user: Option<User> = sqlx::query_as("SELECT * FROM users WHERE id = ?")
-            .bind(entry.user_id)
-            .fetch_optional(state.db())
-            .await?;
-        let Some(user) = user else { continue };
-        let ms = |t: i64| Utc.timestamp_millis_opt(t).single().unwrap_or_default();
-        let paused = now_playing::paused(&entry);
-        let d = entry.decision;
-        out.push(Playing {
-            id: entry.id,
-            user_id: entry.user_id,
-            username: Some(user.username),
-            item: info.item,
-            show_title: info.show.map(|s| s.title),
-            file_id: d.file_id,
-            device: entry.device,
-            method: d.method,
-            reasons: d.reasons,
-            session: entry.session,
-            state: if paused { "paused" } else { "playing" }.into(),
-            started_at: ms(entry.started_at),
-            last_seen_at: ms(entry.last_seen_at),
-            position_ms: entry.position_ms,
-            video: d.video,
-            audio: d.audio,
-            subtitle: d.subtitle,
-        });
+impl ServerInfo {
+    pub async fn now_playing(&self, scope: &Scope) -> ApiResult<Vec<Playing>> {
+        let mut out = vec![];
+        for entry in self.now_playing.active() {
+            let Some(info) = self.media.get_watch_info(scope, entry.item_id).await? else {
+                continue;
+            };
+            let user: Option<User> = sqlx::query_as("SELECT * FROM users WHERE id = ?")
+                .bind(entry.user_id)
+                .fetch_optional(&self.db)
+                .await?;
+            let Some(user) = user else { continue };
+            let ms = |t: i64| Utc.timestamp_millis_opt(t).single().unwrap_or_default();
+            let paused = now_playing::paused(&entry);
+            let d = entry.decision;
+            out.push(Playing {
+                id: entry.id,
+                user_id: entry.user_id,
+                username: Some(user.username),
+                item: info.item,
+                show_title: info.show.map(|s| s.title),
+                file_id: d.file_id,
+                device: entry.device,
+                method: d.method,
+                reasons: d.reasons,
+                session: entry.session,
+                state: if paused { "paused" } else { "playing" }.into(),
+                started_at: ms(entry.started_at),
+                last_seen_at: ms(entry.last_seen_at),
+                position_ms: entry.position_ms,
+                video: d.video,
+                audio: d.audio,
+                subtitle: d.subtitle,
+            });
+        }
+        Ok(out)
     }
-    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing;
 
     #[tokio::test]
     async fn the_server_id_lasts() {
-        let t = testing::app().await;
-        let a = system_info(&t.state).unwrap();
-        let b = system_info(&t.state).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::connect_memory().await.unwrap();
+        let info = ServerInfo::new(
+            &Config::for_test(dir.path()),
+            db.clone(),
+            SharedSettings::default(),
+            Media::new(db),
+            NowPlaying::new(),
+        );
+        let a = info.system_info().unwrap();
+        let b = info.system_info().unwrap();
         assert!(!a.id.is_empty());
         assert_eq!(a.id, b.id);
         assert_eq!(a.endpoints[0], "http://localhost:4002");

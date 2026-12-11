@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use crate::error::{ApiError, ApiResult};
 use crate::media::{
-    self, MediaFile, MediaStream, Playback, PlaybackRequest, SubtitlePolicy, SubtitleTrack,
+    MediaFile, MediaStream, Playback, PlaybackRequest, SubtitlePolicy, SubtitleTrack,
 };
 use crate::media_tokens::{self, Grant};
 use crate::probe::{self, FailKind, ProbeError};
@@ -94,19 +94,20 @@ async fn decide_and_deliver(
     item_id: i64,
     request: &PlaybackRequest,
 ) -> ApiResult<Playback> {
-    let prefs = crate::preferences::get_playback(state, scope).await?;
+    let prefs = state.preferences.get_playback(scope).await?;
     let capabilities = transcode::capabilities(state).await;
     let decide = |files: &[MediaFile]| {
         decider::decide(files, request, &prefs, &capabilities).map_err(|_| ApiError::not_found())
     };
 
-    let info = media::get_watch_info(state, scope, item_id)
+    let info = state
+        .media
+        .get_watch_info(scope, item_id)
         .await?
         .ok_or_else(ApiError::not_found)?;
-    let files = media::with_sidecars(state.db(), info.files).await?;
+    let files = state.media.with_sidecars(info.files).await?;
     let decision = decide(&files)?;
-    let (files, decision) =
-        with_complexity(state, files, decision, request, &decide).await?;
+    let (files, decision) = with_complexity(state, files, decision, request, &decide).await?;
     let files = with_canvas(state, files, &decision).await?;
     let burn_text = burn_text(state, &decision).await?;
     let file = files
@@ -145,7 +146,7 @@ async fn decide_and_deliver(
     )
     .await?;
     if playback.method != "unplayable" {
-        state.services.now_playing.started(
+        state.now_playing.started(
             user_id,
             item_id,
             request.device.name.clone(),
@@ -204,7 +205,7 @@ async fn with_complexity(
         return Ok((files, decision));
     }
     let started = Instant::now();
-    let source = media::subtitle_source(state, file.id, index).await?;
+    let source = state.media.subtitle_source(file.id, index).await?;
     let level = subtitles::complexity(state, &source.file, &source.stream, source.sidecar.as_ref())
         .await
         .map_err(subtitle_error)?;
@@ -272,11 +273,13 @@ async fn with_canvas(
         Ok((width, height)) => {
             tracing::info!("Subtitle {index} of {path} is drawn on {width}x{height}");
             let (w, h) = (width as i64, height as i64);
-            media::save_stream(state.db(), file_id, index, |s| {
-                s.width = Some(w);
-                s.height = Some(h);
-            })
-            .await?;
+            state
+                .media
+                .save_stream(file_id, index, |s| {
+                    s.width = Some(w);
+                    s.height = Some(h);
+                })
+                .await?;
             Ok(files
                 .into_iter()
                 .map(|f| {
@@ -302,10 +305,7 @@ async fn with_canvas(
 }
 
 // The files libass paints a burned-in text subtitle from; None for a picture subtitle or none.
-async fn burn_text(
-    state: &AppState,
-    decision: &Decision,
-) -> ApiResult<Option<BurnText>> {
+async fn burn_text(state: &AppState, decision: &Decision) -> ApiResult<Option<BurnText>> {
     let Some(sub) = decision
         .subtitle
         .as_ref()
@@ -313,7 +313,10 @@ async fn burn_text(
     else {
         return Ok(None);
     };
-    let source = media::subtitle_source(state, decision.file_id, sub.stream_index).await?;
+    let source = state
+        .media
+        .subtitle_source(decision.file_id, sub.stream_index)
+        .await?;
     if !decider::text_subtitle(source.stream.codec.as_deref()) {
         return Ok(None);
     }

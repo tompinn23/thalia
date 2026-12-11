@@ -1,6 +1,10 @@
-//! Managing libraries (admin): adding, renaming and deleting them, their folders, scans, timed
-//! scans, trickplay and naming templates. See `media::Library` and the `scans` rows
+//! Managing libraries (admin): adding, renaming and deleting them, their folders, timed scans,
+//! trickplay and naming templates ([`Libraries`]). See `media::Library` and the `scans` rows
 //! (`db::models::Scan`).
+//!
+//! Scans and trickplay queueing ([`scans`]) are the scanner's and trickplay's; they live here
+//! until those are services of their own. Changing a library's folders doesn't scan it: the
+//! caller queues the scan (the HTTP handler does).
 //!
 //! ## Scans
 //!
@@ -11,21 +15,28 @@
 //! streams).
 
 pub mod naming;
+pub mod scans;
 
 use std::path::{Component, Path};
 
 use serde::Deserialize;
-use serde_json::{Value, json};
 
-use crate::db::models::Scan;
-use crate::db::{Pool, Ts, TsUsec};
+use crate::db::{Pool, Ts};
 use crate::error::ApiError;
-use crate::media::{self, Library, LibraryNaming};
-use crate::state::AppState;
+use crate::media::{self, Library, LibraryNaming, Media};
 use crate::validation::FieldErrors;
 
-pub const SCANS_TOPIC: &str = "scans";
-const RECENT_SCANS: i64 = 20;
+pub use scans::{
+    SCANS_TOPIC, broadcast_scan, get_scan, list_active_scans, list_scans, queue_scan,
+    queue_trickplay, scan_json, start_scan,
+};
+
+/// Adding, changing and deleting libraries: the database work only. Cheap to clone.
+#[derive(Clone)]
+pub struct Libraries {
+    db: Pool,
+    media: Media,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {
@@ -74,46 +85,18 @@ impl From<LibraryError> for ApiError {
 
 type Result<T, E = LibraryError> = std::result::Result<T, E>;
 
-/// The API's `Scan`; the payload of scan events too.
-pub fn scan_json(scan: &Scan) -> Value {
-    json!({
-        "id": scan.id,
-        "libraryId": scan.library_id,
-        "status": scan.status,
-        "queuedAt": scan.queued_at,
-        "startedAt": scan.started_at,
-        "finishedAt": scan.finished_at,
-        "filesFound": scan.files_found,
-        "filesAdded": scan.files_added,
-        "filesUpdated": scan.files_updated,
-        "filesUnchanged": scan.files_unchanged,
-        "filesRemoved": scan.files_removed,
-        "filesFailed": scan.files_failed,
-        "keyframesTotal": scan.keyframes_total,
-        "keyframesDone": scan.keyframes_done,
-        "error": scan.error,
-    })
-}
+impl Libraries {
+    pub fn new(db: Pool, media: Media) -> Self {
+        Libraries { db, media }
+    }
 
-/// Tells subscribers a scan changed. Call this from the scanner whenever a scan's row changes.
-pub fn broadcast_scan(state: &AppState, scan: &Scan) {
-    state.events.publish(SCANS_TOPIC, "scan", scan_json(scan));
-}
-
-async fn recent_scans(db: &Pool, library_id: i64) -> sqlx::Result<Vec<Scan>> {
-    sqlx::query_as(
-        "SELECT * FROM scans WHERE library_id = ? ORDER BY queued_at DESC, id DESC LIMIT ?",
-    )
-    .bind(library_id)
-    .bind(RECENT_SCANS)
-    .fetch_all(db)
-    .await
-}
-
-async fn fetch_library(db: &Pool, library_id: i64) -> Result<Library> {
-    media::load_library(db, library_id)
-        .await?
-        .ok_or(LibraryError::NotFound)
+    /// A library with its roots; `NotFound` when there's none.
+    pub async fn fetch_library(&self, library_id: i64) -> Result<Library> {
+        self.media
+            .load_library(library_id)
+            .await?
+            .ok_or(LibraryError::NotFound)
+    }
 }
 
 /// A folder path as stored (expanded), and why it can't be used, if it can't.
@@ -234,41 +217,42 @@ pub struct LibrarySettings {
 
 /// Adds a library. A folder overlapping one a library already reads is 409; other invalid
 /// input 400.
-pub async fn create_library(state: &AppState, attrs: NewLibrary) -> Result<Library> {
-    let db = state.db();
-    let mut errors = FieldErrors::new();
-    errors.check(!attrs.name.trim().is_empty(), "name", "can't be blank");
-    validate_interval(&mut errors, attrs.scan_interval_minutes);
-    let naming = match attrs.naming.map(naming::clean).transpose() {
-        Ok(n) => n,
-        Err(e) => {
-            for (field, messages) in e.iter() {
-                for m in messages {
-                    errors.add(format!("naming.{field}"), m);
+impl Libraries {
+    pub async fn create_library(&self, attrs: NewLibrary) -> Result<Library> {
+        let db = &self.db;
+        let mut errors = FieldErrors::new();
+        errors.check(!attrs.name.trim().is_empty(), "name", "can't be blank");
+        validate_interval(&mut errors, attrs.scan_interval_minutes);
+        let naming = match attrs.naming.map(naming::clean).transpose() {
+            Ok(n) => n,
+            Err(e) => {
+                for (field, messages) in e.iter() {
+                    for m in messages {
+                        errors.add(format!("naming.{field}"), m);
+                    }
                 }
+                None
             }
-            None
-        }
-    };
-    errors.check(!attrs.roots.is_empty(), "roots", "can't be blank");
+        };
+        errors.check(!attrs.roots.is_empty(), "roots", "can't be blank");
 
-    let taken = existing_roots(db).await?;
-    let mut overlaps = vec![];
-    let mut paths: Vec<String> = vec![];
-    for root in &attrs.roots {
-        let others: Vec<String> = taken.iter().chain(&paths).cloned().collect();
-        if let Some(path) = check_new_root("roots", root, &others, &mut errors, &mut overlaps) {
-            paths.push(path);
+        let taken = existing_roots(db).await?;
+        let mut overlaps = vec![];
+        let mut paths: Vec<String> = vec![];
+        for root in &attrs.roots {
+            let others: Vec<String> = taken.iter().chain(&paths).cloned().collect();
+            if let Some(path) = check_new_root("roots", root, &others, &mut errors, &mut overlaps) {
+                paths.push(path);
+            }
         }
-    }
-    errors.into_result()?;
-    if !overlaps.is_empty() {
-        return Err(LibraryError::Overlap(overlaps));
-    }
+        errors.into_result()?;
+        if !overlaps.is_empty() {
+            return Err(LibraryError::Overlap(overlaps));
+        }
 
-    let now = Ts::now();
-    let mut tx = db.begin().await?;
-    let (id,): (i64,) = sqlx::query_as(
+        let now = Ts::now();
+        let mut tx = db.begin().await?;
+        let (id,): (i64,) = sqlx::query_as(
         "INSERT INTO libraries (name, type, naming, scan_interval_minutes, auto_trickplay, inserted_at, updated_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
     )
@@ -281,11 +265,12 @@ pub async fn create_library(state: &AppState, attrs: NewLibrary) -> Result<Libra
     .bind(now)
     .fetch_one(&mut *tx)
     .await?;
-    for path in &paths {
-        insert_root(&mut tx, id, path).await?;
+        for path in &paths {
+            insert_root(&mut tx, id, path).await?;
+        }
+        tx.commit().await?;
+        self.fetch_library(id).await
     }
-    tx.commit().await?;
-    fetch_library(db, id).await
 }
 
 async fn insert_root(conn: &mut sqlx::SqliteConnection, library_id: i64, path: &str) -> Result<()> {
@@ -305,101 +290,93 @@ async fn insert_root(conn: &mut sqlx::SqliteConnection, library_id: i64, path: &
     Ok(())
 }
 
-pub async fn rename_library(state: &AppState, library_id: i64, name: &str) -> Result<Library> {
-    let db = state.db();
-    let library = fetch_library(db, library_id).await?;
-    if name.trim().is_empty() {
-        return Err(FieldErrors::one("name", "can't be blank").into());
+impl Libraries {
+    pub async fn rename_library(&self, library_id: i64, name: &str) -> Result<Library> {
+        let db = &self.db;
+        let library = self.fetch_library(library_id).await?;
+        if name.trim().is_empty() {
+            return Err(FieldErrors::one("name", "can't be blank").into());
+        }
+        if name != library.name {
+            sqlx::query("UPDATE libraries SET name = ?, updated_at = ? WHERE id = ?")
+                .bind(name)
+                .bind(Ts::now())
+                .bind(library.id)
+                .execute(db)
+                .await?;
+        }
+        self.fetch_library(library_id).await
     }
-    if name != library.name {
-        sqlx::query("UPDATE libraries SET name = ?, updated_at = ? WHERE id = ?")
-            .bind(name)
-            .bind(Ts::now())
+
+    /// Deletes a library and everything the server knows about it: its files, titles, scans,
+    /// metadata, and users' progress on and list entries for its titles. The files on disk are left
+    /// alone. Every table under libraries deletes on cascade.
+    ///
+    /// The caller stops the library's scan, metadata refresh and intro detection first, so they
+    /// don't write into a library that is going away (see `web::api::library_manage::delete_library`).
+    pub async fn delete_library(&self, library_id: i64) -> Result<Library> {
+        let db = &self.db;
+        let library = self.fetch_library(library_id).await?;
+        sqlx::query("DELETE FROM libraries WHERE id = ?")
             .bind(library.id)
             .execute(db)
             .await?;
+        Ok(library)
     }
-    fetch_library(db, library_id).await
-}
 
-/// Deletes a library and everything the server knows about it: its files, titles, scans,
-/// metadata, and users' progress on and list entries for its titles. The files on disk are left
-/// alone. Every table under libraries deletes on cascade.
-pub async fn delete_library(state: &AppState, library_id: i64) -> Result<Library> {
-    let db = state.db();
-    let library = fetch_library(db, library_id).await?;
-    // Stop the library's scan, metadata refresh and intro detection first, so they don't
-    // write into a library that is going away.
-    crate::scanner::cancel_scan(state, library.id).await?;
-    state.services.metadata_refresher.cancel(library.id);
-    crate::segments::cancel(state, library.id);
-    sqlx::query("DELETE FROM libraries WHERE id = ?")
-        .bind(library.id)
-        .execute(db)
-        .await?;
-    Ok(library)
-}
-
-/// Adds a folder that doesn't overlap another library's, and starts a scan to read it. A scan
-/// already queued or running doesn't see it: the next one does.
-pub async fn add_root(state: &AppState, library_id: i64, path: &str) -> Result<Library> {
-    let db = state.db();
-    let library = fetch_library(db, library_id).await?;
-    let mut errors = FieldErrors::new();
-    let mut overlaps = vec![];
-    let taken = existing_roots(db).await?;
-    let expanded = check_new_root("path", path, &taken, &mut errors, &mut overlaps);
-    errors.into_result()?;
-    if !overlaps.is_empty() {
-        return Err(LibraryError::Overlap(overlaps));
+    /// Adds a folder that doesn't overlap another library's. The caller starts a scan to read it
+    /// ([`queue_scan`]); a scan already queued or running doesn't see it: the next one does.
+    pub async fn add_root(&self, library_id: i64, path: &str) -> Result<Library> {
+        let db = &self.db;
+        let library = self.fetch_library(library_id).await?;
+        let mut errors = FieldErrors::new();
+        let mut overlaps = vec![];
+        let taken = existing_roots(db).await?;
+        let expanded = check_new_root("path", path, &taken, &mut errors, &mut overlaps);
+        errors.into_result()?;
+        if !overlaps.is_empty() {
+            return Err(LibraryError::Overlap(overlaps));
+        }
+        if let Some(expanded) = expanded {
+            insert_root(&mut *db.acquire().await?, library.id, &expanded).await?;
+        }
+        self.fetch_library(library.id).await
     }
-    if let Some(expanded) = expanded {
-        insert_root(&mut *db.acquire().await?, library.id, &expanded).await?;
+
+    /// Removes a folder; its files leave the library at the next scan, which the caller starts
+    /// ([`queue_scan`]). A library keeps at least one folder.
+    pub async fn remove_root(&self, library_id: i64, root_id: i64) -> Result<Library> {
+        let db = &self.db;
+        let library = self.fetch_library(library_id).await?;
+        let root = library
+            .roots
+            .iter()
+            .find(|r| r.id == root_id)
+            .ok_or(LibraryError::NotFound)?;
+        if library.roots.len() == 1 {
+            return Err(LibraryError::LastRoot);
+        }
+        sqlx::query("DELETE FROM library_roots WHERE id = ?")
+            .bind(root.id)
+            .execute(db)
+            .await?;
+        self.fetch_library(library.id).await
     }
-    rescan(state, library.id).await
-}
 
-/// Removes a folder; its files leave the library at the next scan, which this starts. A library
-/// keeps at least one folder.
-pub async fn remove_root(state: &AppState, library_id: i64, root_id: i64) -> Result<Library> {
-    let db = state.db();
-    let library = fetch_library(db, library_id).await?;
-    let root = library
-        .roots
-        .iter()
-        .find(|r| r.id == root_id)
-        .ok_or(LibraryError::NotFound)?;
-    if library.roots.len() == 1 {
-        return Err(LibraryError::LastRoot);
-    }
-    sqlx::query("DELETE FROM library_roots WHERE id = ?")
-        .bind(root.id)
-        .execute(db)
-        .await?;
-    rescan(state, library.id).await
-}
-
-/// Scans a library whose folders changed, and returns it with its folders now. A scan already
-/// queued or running is fine: the folders are saved either way.
-async fn rescan(state: &AppState, library_id: i64) -> Result<Library> {
-    let _queued_or_running = queue_scan(state, library_id).await?;
-    fetch_library(state.db(), library_id).await
-}
-
-pub async fn update_automation(
-    state: &AppState,
-    library_id: i64,
-    settings: LibrarySettings,
-) -> Result<Library> {
-    let db = state.db();
-    let library = fetch_library(db, library_id).await?;
-    let mut errors = FieldErrors::new();
-    validate_interval(&mut errors, settings.scan_interval_minutes);
-    errors.into_result()?;
-    if (settings.scan_interval_minutes, settings.auto_trickplay)
-        != (library.scan_interval_minutes, library.auto_trickplay)
-    {
-        sqlx::query(
+    pub async fn update_automation(
+        &self,
+        library_id: i64,
+        settings: LibrarySettings,
+    ) -> Result<Library> {
+        let db = &self.db;
+        let library = self.fetch_library(library_id).await?;
+        let mut errors = FieldErrors::new();
+        validate_interval(&mut errors, settings.scan_interval_minutes);
+        errors.into_result()?;
+        if (settings.scan_interval_minutes, settings.auto_trickplay)
+            != (library.scan_interval_minutes, library.auto_trickplay)
+        {
+            sqlx::query(
             "UPDATE libraries SET scan_interval_minutes = ?, auto_trickplay = ?, updated_at = ? WHERE id = ?",
         )
         .bind(settings.scan_interval_minutes)
@@ -408,112 +385,26 @@ pub async fn update_automation(
         .bind(library.id)
         .execute(db)
         .await?;
-    }
-    fetch_library(db, library_id).await
-}
-
-/// Replaces the naming templates (None for none). Each must compile and capture what its folder
-/// or file names. The next scan uses them.
-pub async fn update_naming(
-    state: &AppState,
-    library_id: i64,
-    naming: LibraryNaming,
-) -> Result<Library> {
-    let db = state.db();
-    let library = fetch_library(db, library_id).await?;
-    let naming = naming::clean(naming)?;
-    if Some(&naming) != library.naming.as_ref() {
-        sqlx::query("UPDATE libraries SET naming = ?, updated_at = ? WHERE id = ?")
-            .bind(sqlx::types::Json(naming))
-            .bind(Ts::now())
-            .bind(library.id)
-            .execute(db)
-            .await?;
-    }
-    fetch_library(db, library_id).await
-}
-
-// ---- scans ----
-
-/// Queues a scan; a library scans once at a time, so one queued or running is an error.
-pub async fn start_scan(state: &AppState, library_id: i64) -> Result<Scan> {
-    let library = fetch_library(state.db(), library_id).await?;
-    match queue_scan(state, library.id).await? {
-        Ok(scan) => Ok(scan),
-        Err(active) => Err(LibraryError::AlreadyScanning {
-            library_id: library.id,
-            scan_id: active.id,
-        }),
-    }
-}
-
-/// The `scans` row for a new scan, unless one is queued or running already (that one is the
-/// error); a new one is announced and handed to the scanner.
-pub async fn queue_scan(
-    state: &AppState,
-    library_id: i64,
-) -> sqlx::Result<std::result::Result<Scan, Scan>> {
-    let db = state.db();
-    // One statement, so two requests at once can't both queue one.
-    let scan: Option<Scan> = sqlx::query_as(
-        "INSERT INTO scans (library_id, status, queued_at) \
-         SELECT ?1, 'queued', ?2 \
-         WHERE NOT EXISTS (SELECT 1 FROM scans WHERE library_id = ?1 AND status IN ('queued', 'running')) \
-         RETURNING *",
-    )
-    .bind(library_id)
-    .bind(TsUsec::now())
-    .fetch_optional(db)
-    .await?;
-    match scan {
-        Some(scan) => {
-            broadcast_scan(state, &scan);
-            crate::scanner::enqueue(state, scan.id);
-            Ok(Ok(scan))
         }
-        None => {
-            let active: Scan = sqlx::query_as(
-                "SELECT * FROM scans WHERE library_id = ? AND status IN ('queued', 'running') \
-                 ORDER BY queued_at DESC, id DESC LIMIT 1",
-            )
-            .bind(library_id)
-            .fetch_one(db)
-            .await?;
-            Ok(Err(active))
+        self.fetch_library(library_id).await
+    }
+
+    /// Replaces the naming templates (None for none). Each must compile and capture what its folder
+    /// or file names. The next scan uses them.
+    pub async fn update_naming(&self, library_id: i64, naming: LibraryNaming) -> Result<Library> {
+        let db = &self.db;
+        let library = self.fetch_library(library_id).await?;
+        let naming = naming::clean(naming)?;
+        if Some(&naming) != library.naming.as_ref() {
+            sqlx::query("UPDATE libraries SET naming = ?, updated_at = ? WHERE id = ?")
+                .bind(sqlx::types::Json(naming))
+                .bind(Ts::now())
+                .bind(library.id)
+                .execute(db)
+                .await?;
         }
+        self.fetch_library(library_id).await
     }
-}
-
-/// The library's newest scans (at most 20), newest first.
-pub async fn list_scans(state: &AppState, library_id: i64) -> Result<Vec<Scan>> {
-    let library = fetch_library(state.db(), library_id).await?;
-    Ok(recent_scans(state.db(), library.id).await?)
-}
-
-/// Every scan queued or running now, oldest first.
-pub async fn list_active_scans(state: &AppState) -> sqlx::Result<Vec<Scan>> {
-    sqlx::query_as(
-        "SELECT * FROM scans WHERE status IN ('queued', 'running') ORDER BY queued_at, id",
-    )
-    .fetch_all(state.db())
-    .await
-}
-
-pub async fn get_scan(state: &AppState, scan_id: i64) -> sqlx::Result<Option<Scan>> {
-    sqlx::query_as("SELECT * FROM scans WHERE id = ?")
-        .bind(scan_id)
-        .fetch_optional(state.db())
-        .await
-}
-
-/// Queues trickplay (seek-bar thumbnails) for the library's files that have none, retrying those
-/// that failed. Returns how many files were queued (0 when all are made or queued).
-pub async fn queue_trickplay(state: &AppState, library_id: i64) -> Result<usize> {
-    let library = fetch_library(state.db(), library_id).await?;
-    if !state.settings().trickplay_enabled {
-        return Err(LibraryError::TrickplayDisabled);
-    }
-    Ok(crate::trickplay::enqueue_library(state, library.id).await?)
 }
 
 #[cfg(test)]

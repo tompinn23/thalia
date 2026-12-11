@@ -1,25 +1,27 @@
 //! Library management and scan queueing.
 
 use super::*;
+use serde_json::json;
+
 use crate::testing;
 
 async fn setup() -> (testing::TestApp, Library) {
     let t = testing::app().await;
     let dir = t.dir.path().join("TV");
     std::fs::create_dir_all(&dir).unwrap();
-    let library = create_library(
-        &t.state,
-        NewLibrary {
+    let library = t
+        .state
+        .libraries
+        .create_library(NewLibrary {
             name: "TV".into(),
             library_type: LibraryType::Shows,
             roots: vec![dir.to_string_lossy().into_owned()],
             naming: None,
             scan_interval_minutes: None,
             auto_trickplay: false,
-        },
-    )
-    .await
-    .unwrap();
+        })
+        .await
+        .unwrap();
     (t, library)
 }
 
@@ -30,7 +32,10 @@ async fn naming_templates_are_checked_and_can_be_cleared() {
         season_folder: Some("Season {season:00}".into()),
         ..Default::default()
     };
-    let named = update_naming(&t.state, library.id, naming.clone())
+    let named = t
+        .state
+        .libraries
+        .update_naming(library.id, naming.clone())
         .await
         .unwrap();
     assert_eq!(
@@ -41,9 +46,17 @@ async fn naming_templates_are_checked_and_can_be_cleared() {
         season_folder: Some("Season".into()),
         ..naming
     };
-    let err = update_naming(&t.state, library.id, bad).await.unwrap_err();
+    let err = t
+        .state
+        .libraries
+        .update_naming(library.id, bad)
+        .await
+        .unwrap_err();
     assert!(matches!(&err, LibraryError::Invalid(e) if e.has("season_folder")));
-    let cleared = update_naming(&t.state, library.id, LibraryNaming::default())
+    let cleared = t
+        .state
+        .libraries
+        .update_naming(library.id, LibraryNaming::default())
         .await
         .unwrap();
     assert_eq!(cleared.naming, Some(LibraryNaming::default()));
@@ -56,22 +69,34 @@ async fn automation_is_replaced_as_a_whole() {
         scan_interval_minutes: minutes,
         auto_trickplay,
     };
-    let lib = update_automation(&t.state, library.id, settings(Some(60), true))
+    let lib = t
+        .state
+        .libraries
+        .update_automation(library.id, settings(Some(60), true))
         .await
         .unwrap();
     assert_eq!(
         (lib.scan_interval_minutes, lib.auto_trickplay),
         (Some(60), true)
     );
-    let lib = update_automation(&t.state, library.id, settings(None, false))
+    let lib = t
+        .state
+        .libraries
+        .update_automation(library.id, settings(None, false))
         .await
         .unwrap();
     assert_eq!(lib.scan_interval_minutes, None);
-    let err = update_automation(&t.state, library.id, settings(Some(1), false))
+    let err = t
+        .state
+        .libraries
+        .update_automation(library.id, settings(Some(1), false))
         .await
         .unwrap_err();
     assert!(matches!(&err, LibraryError::Invalid(e) if e.has("scan_interval_minutes")));
-    let err = update_automation(&t.state, -1, settings(None, false))
+    let err = t
+        .state
+        .libraries
+        .update_automation(-1, settings(None, false))
         .await
         .unwrap_err();
     assert!(matches!(err, LibraryError::NotFound));
@@ -113,34 +138,56 @@ async fn folders_may_not_overlap_and_a_library_keeps_one() {
     let (t, library) = setup().await;
     let inside = t.dir.path().join("TV/Inside");
     std::fs::create_dir_all(&inside).unwrap();
-    let err = add_root(&t.state, library.id, &inside.to_string_lossy())
+    let err = t
+        .state
+        .libraries
+        .add_root(library.id, &inside.to_string_lossy())
         .await
         .unwrap_err();
     assert!(matches!(err, LibraryError::Overlap(_)));
-    let err = add_root(&t.state, library.id, "/no/such/folder")
+    let err = t
+        .state
+        .libraries
+        .add_root(library.id, "/no/such/folder")
         .await
         .unwrap_err();
     assert!(matches!(&err, LibraryError::Invalid(e) if e.has("path")));
 
     let more = t.dir.path().join("More");
     std::fs::create_dir_all(&more).unwrap();
-    let lib = add_root(&t.state, library.id, &more.to_string_lossy())
+    let lib = t
+        .state
+        .libraries
+        .add_root(library.id, &more.to_string_lossy())
         .await
         .unwrap();
     assert_eq!(lib.roots.len(), 2);
-    let lib = remove_root(&t.state, library.id, lib.roots[1].id)
+    let lib = t
+        .state
+        .libraries
+        .remove_root(library.id, lib.roots[1].id)
         .await
         .unwrap();
-    let err = remove_root(&t.state, library.id, lib.roots[0].id)
+    let err = t
+        .state
+        .libraries
+        .remove_root(library.id, lib.roots[0].id)
         .await
         .unwrap_err();
     assert!(matches!(err, LibraryError::LastRoot));
 
-    let lib = rename_library(&t.state, library.id, "Shows").await.unwrap();
+    let lib = t
+        .state
+        .libraries
+        .rename_library(library.id, "Shows")
+        .await
+        .unwrap();
     assert_eq!(lib.name, "Shows");
-    delete_library(&t.state, library.id).await.unwrap();
+    t.state.libraries.delete_library(library.id).await.unwrap();
     assert!(
-        media::load_library(t.state.db(), library.id)
+        t.state
+            .media
+            .load_library(library.id)
             .await
             .unwrap()
             .is_none()

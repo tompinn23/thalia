@@ -1,5 +1,5 @@
 //! `GET /now-playing` (`getNowPlaying`, admins): who is playing what
-//! ([`crate::server::now_playing`]), as the spec's `NowPlaying`.
+//! ([`crate::server::ServerInfo::now_playing`]), as the spec's `NowPlaying`.
 //!
 
 use axum::extract::State;
@@ -9,7 +9,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
 
 use crate::error::ApiResult;
-use crate::server::{self, Playing};
+use crate::server::{Playing, ServerInfo};
 use crate::state::AppState;
 use crate::web::api::items::item_json;
 use crate::web::auth::Auth;
@@ -18,9 +18,9 @@ pub fn routes() -> Router<AppState> {
     Router::new().route("/now-playing", get(index))
 }
 
-async fn index(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Value>> {
+async fn index(State(server_info): State<ServerInfo>, auth: Auth) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
-    let playing = server::now_playing(&state, &auth).await?;
+    let playing = server_info.now_playing(&auth).await?;
     Ok(Json(
         json!({ "items": playing.iter().map(playing_json).collect::<Vec<_>>() }),
     ))

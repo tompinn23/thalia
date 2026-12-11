@@ -12,7 +12,6 @@ use crate::db::models;
 use crate::db::{Pool, Ts};
 use crate::error::ApiError;
 use crate::media::{Item, ItemQuery};
-use crate::state::AppState;
 use crate::validation::FieldErrors;
 
 #[derive(Debug, thiserror::Error)]
@@ -101,21 +100,32 @@ pub struct ListWithItems {
     pub items: Vec<Item>,
 }
 
-/// What [`add_items`] answers.
+/// What [`Lists::add_items`] answers.
 #[derive(Clone, Debug)]
 pub struct Added {
     pub added: i64,
     pub list: ItemList,
 }
 
-/// Every collection, or the user's playlists, by name.
-pub async fn list_lists(state: &AppState, user_id: i64, kind: Kind) -> Result<Vec<ItemList>> {
-    let rows: Vec<models::ItemList> = match kind {
+/// Collections and playlists. Cheap to clone.
+#[derive(Clone)]
+pub struct Lists {
+    db: Pool,
+}
+
+impl Lists {
+    pub fn new(db: Pool) -> Self {
+        Lists { db }
+    }
+
+    /// Every collection, or the user's playlists, by name.
+    pub async fn list_lists(&self, user_id: i64, kind: Kind) -> Result<Vec<ItemList>> {
+        let rows: Vec<models::ItemList> = match kind {
         Kind::Collection => {
             sqlx::query_as(
                 "SELECT * FROM item_lists WHERE kind = 'collection' ORDER BY lower(name), id",
             )
-            .fetch_all(state.db())
+            .fetch_all(&self.db)
             .await?
         }
         Kind::Playlist => {
@@ -123,36 +133,32 @@ pub async fn list_lists(state: &AppState, user_id: i64, kind: Kind) -> Result<Ve
                 "SELECT * FROM item_lists WHERE kind = 'playlist' AND owner_id = ? ORDER BY lower(name), id",
             )
             .bind(user_id)
-            .fetch_all(state.db())
+            .fetch_all(&self.db)
             .await?
         }
     };
-    let mut out = vec![];
-    for row in rows {
-        out.push(with_counts(state.db(), row).await?);
+        let mut out = vec![];
+        for row in rows {
+            out.push(with_counts(&self.db, row).await?);
+        }
+        Ok(out)
     }
-    Ok(out)
-}
 
-/// A list and its items, in order.
-pub async fn get_list(
-    state: &AppState,
-    user_id: i64,
-    kind: Kind,
-    id: i64,
-) -> Result<ListWithItems> {
-    let list = fetch(state.db(), user_id, kind, id).await?;
-    let mut q = ItemQuery::new(user_id);
-    let l = q.arg(list.id);
-    q.join(format!(
-        "JOIN item_list_items mem ON mem.item_id = i.id AND mem.list_id = {l}"
-    ))
-    .order_by("mem.position ASC");
-    let items = q.all(state.db()).await?;
-    Ok(ListWithItems {
-        list: with_counts(state.db(), list).await?,
-        items,
-    })
+    /// A list and its items, in order.
+    pub async fn get_list(&self, user_id: i64, kind: Kind, id: i64) -> Result<ListWithItems> {
+        let list = fetch(&self.db, user_id, kind, id).await?;
+        let mut q = ItemQuery::new(user_id);
+        let l = q.arg(list.id);
+        q.join(format!(
+            "JOIN item_list_items mem ON mem.item_id = i.id AND mem.list_id = {l}"
+        ))
+        .order_by("mem.position ASC");
+        let items = q.all(&self.db).await?;
+        Ok(ListWithItems {
+            list: with_counts(&self.db, list).await?,
+            items,
+        })
+    }
 }
 
 /// A list's name: 1-200 characters once trimmed.
@@ -185,18 +191,19 @@ fn present<'de, D: Deserializer<'de>>(
     Option::<String>::deserialize(d).map(Some)
 }
 
-/// Creates a playlist for the user, or a collection.
-pub async fn create_list(
-    state: &AppState,
-    user_id: i64,
-    kind: Kind,
-    details: ListDetails,
-) -> Result<ItemList> {
-    let name = check_name(details.name.as_deref().unwrap_or_default())?;
-    let overview = details.overview.flatten().filter(|o| !o.trim().is_empty());
-    let owner_id = (kind == Kind::Playlist).then_some(user_id);
-    let now = Ts::now();
-    let row: models::ItemList = sqlx::query_as(
+impl Lists {
+    /// Creates a playlist for the user, or a collection.
+    pub async fn create_list(
+        &self,
+        user_id: i64,
+        kind: Kind,
+        details: ListDetails,
+    ) -> Result<ItemList> {
+        let name = check_name(details.name.as_deref().unwrap_or_default())?;
+        let overview = details.overview.flatten().filter(|o| !o.trim().is_empty());
+        let owner_id = (kind == Kind::Playlist).then_some(user_id);
+        let now = Ts::now();
+        let row: models::ItemList = sqlx::query_as(
         "INSERT INTO item_lists (kind, owner_id, name, overview, source, created_at, updated_at) \
          VALUES (?, ?, ?, ?, 'manual', ?, ?) RETURNING *",
     )
@@ -206,148 +213,143 @@ pub async fn create_list(
     .bind(overview)
     .bind(now)
     .bind(now)
-    .fetch_one(state.db())
+    .fetch_one(&self.db)
     .await?;
-    Ok(with_counts(state.db(), row).await?)
-}
+        Ok(with_counts(&self.db, row).await?)
+    }
 
-/// Changes the name and/or overview.
-pub async fn update_list(
-    state: &AppState,
-    user_id: i64,
-    kind: Kind,
-    id: i64,
-    details: ListDetails,
-) -> Result<ItemList> {
-    let list = fetch(state.db(), user_id, kind, id).await?;
-    let name = match details.name {
-        None => list.name.clone(),
-        Some(n) => check_name(&n)?,
-    };
-    let overview = match details.overview {
-        None => list.overview.clone(),
-        Some(o) => o.filter(|o| !o.trim().is_empty()),
-    };
-    let list = if (&name, &overview) != (&list.name, &list.overview) {
-        sqlx::query_as(
+    /// Changes the name and/or overview.
+    pub async fn update_list(
+        &self,
+        user_id: i64,
+        kind: Kind,
+        id: i64,
+        details: ListDetails,
+    ) -> Result<ItemList> {
+        let list = fetch(&self.db, user_id, kind, id).await?;
+        let name = match details.name {
+            None => list.name.clone(),
+            Some(n) => check_name(&n)?,
+        };
+        let overview = match details.overview {
+            None => list.overview.clone(),
+            Some(o) => o.filter(|o| !o.trim().is_empty()),
+        };
+        let list = if (&name, &overview) != (&list.name, &list.overview) {
+            sqlx::query_as(
             "UPDATE item_lists SET name = ?, overview = ?, updated_at = ? WHERE id = ? RETURNING *",
         )
         .bind(name)
         .bind(overview)
         .bind(Ts::now())
         .bind(list.id)
-        .fetch_one(state.db())
+        .fetch_one(&self.db)
         .await?
-    } else {
-        list
-    };
-    Ok(with_counts(state.db(), list).await?)
-}
-
-pub async fn delete_list(state: &AppState, user_id: i64, kind: Kind, id: i64) -> Result<()> {
-    let list = fetch(state.db(), user_id, kind, id).await?;
-    sqlx::query("DELETE FROM item_lists WHERE id = ?")
-        .bind(list.id)
-        .execute(state.db())
-        .await?;
-    Ok(())
-}
-
-/// Adds items to the end of a list, skipping ones already in it. Returns how many were new.
-/// Collections that follow TMDB refuse, and items of the wrong type or that don't exist add
-/// nothing.
-pub async fn add_items(
-    state: &AppState,
-    user_id: i64,
-    kind: Kind,
-    id: i64,
-    item_ids: &[i64],
-) -> Result<Added> {
-    let db = state.db();
-    let list = fetch(db, user_id, kind, id).await?;
-    manual(&list)?;
-    check_items(db, kind, item_ids).await?;
-    let mut tx = db.begin().await?;
-    let present: HashSet<i64> =
-        sqlx::query_as::<_, (i64,)>("SELECT item_id FROM item_list_items WHERE list_id = ?")
-            .bind(list.id)
-            .fetch_all(&mut *tx)
-            .await?
-            .into_iter()
-            .map(|(id,)| id)
-            .collect();
-    let mut seen = HashSet::new();
-    let new: Vec<i64> = item_ids
-        .iter()
-        .copied()
-        .filter(|id| seen.insert(*id) && !present.contains(id))
-        .collect();
-    let (next,): (i64,) = sqlx::query_as(
-        "SELECT coalesce(max(position) + 1, 0) FROM item_list_items WHERE list_id = ?",
-    )
-    .bind(list.id)
-    .fetch_one(&mut *tx)
-    .await?;
-    insert_members(&mut tx, list.id, &new, next).await?;
-    let list = touch(&mut tx, list.id).await?;
-    tx.commit().await?;
-    Ok(Added {
-        added: new.len() as i64,
-        list: with_counts(db, list).await?,
-    })
-}
-
-pub async fn remove_item(
-    state: &AppState,
-    user_id: i64,
-    kind: Kind,
-    id: i64,
-    item_id: i64,
-) -> Result<()> {
-    let db = state.db();
-    let list = fetch(db, user_id, kind, id).await?;
-    manual(&list)?;
-    let removed = sqlx::query("DELETE FROM item_list_items WHERE list_id = ? AND item_id = ?")
-        .bind(list.id)
-        .bind(item_id)
-        .execute(db)
-        .await?
-        .rows_affected();
-    if removed == 0 {
-        return Err(ListError::NotFound);
+        } else {
+            list
+        };
+        Ok(with_counts(&self.db, list).await?)
     }
-    let mut tx = db.begin().await?;
-    touch(&mut tx, list.id).await?;
-    tx.commit().await?;
-    Ok(())
-}
 
-/// Sets what's in a playlist, and in what order: the whole list of item ids. Use it to reorder,
-/// or to remove several at once.
-pub async fn set_items(
-    state: &AppState,
-    user_id: i64,
-    playlist_id: i64,
-    item_ids: &[i64],
-) -> Result<ItemList> {
-    let db = state.db();
-    let list = fetch(db, user_id, Kind::Playlist, playlist_id).await?;
-    check_items(db, Kind::Playlist, item_ids).await?;
-    let mut seen = HashSet::new();
-    let ids: Vec<i64> = item_ids
-        .iter()
-        .copied()
-        .filter(|id| seen.insert(*id))
-        .collect();
-    let mut tx = db.begin().await?;
-    sqlx::query("DELETE FROM item_list_items WHERE list_id = ?")
+    pub async fn delete_list(&self, user_id: i64, kind: Kind, id: i64) -> Result<()> {
+        let list = fetch(&self.db, user_id, kind, id).await?;
+        sqlx::query("DELETE FROM item_lists WHERE id = ?")
+            .bind(list.id)
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
+
+    /// Adds items to the end of a list, skipping ones already in it. Returns how many were new.
+    /// Collections that follow TMDB refuse, and items of the wrong type or that don't exist add
+    /// nothing.
+    pub async fn add_items(
+        &self,
+        user_id: i64,
+        kind: Kind,
+        id: i64,
+        item_ids: &[i64],
+    ) -> Result<Added> {
+        let db = &self.db;
+        let list = fetch(db, user_id, kind, id).await?;
+        manual(&list)?;
+        check_items(db, kind, item_ids).await?;
+        let mut tx = db.begin().await?;
+        let present: HashSet<i64> =
+            sqlx::query_as::<_, (i64,)>("SELECT item_id FROM item_list_items WHERE list_id = ?")
+                .bind(list.id)
+                .fetch_all(&mut *tx)
+                .await?
+                .into_iter()
+                .map(|(id,)| id)
+                .collect();
+        let mut seen = HashSet::new();
+        let new: Vec<i64> = item_ids
+            .iter()
+            .copied()
+            .filter(|id| seen.insert(*id) && !present.contains(id))
+            .collect();
+        let (next,): (i64,) = sqlx::query_as(
+            "SELECT coalesce(max(position) + 1, 0) FROM item_list_items WHERE list_id = ?",
+        )
         .bind(list.id)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
-    insert_members(&mut tx, list.id, &ids, 0).await?;
-    let list = touch(&mut tx, list.id).await?;
-    tx.commit().await?;
-    Ok(with_counts(db, list).await?)
+        insert_members(&mut tx, list.id, &new, next).await?;
+        let list = touch(&mut tx, list.id).await?;
+        tx.commit().await?;
+        Ok(Added {
+            added: new.len() as i64,
+            list: with_counts(db, list).await?,
+        })
+    }
+
+    pub async fn remove_item(&self, user_id: i64, kind: Kind, id: i64, item_id: i64) -> Result<()> {
+        let db = &self.db;
+        let list = fetch(db, user_id, kind, id).await?;
+        manual(&list)?;
+        let removed = sqlx::query("DELETE FROM item_list_items WHERE list_id = ? AND item_id = ?")
+            .bind(list.id)
+            .bind(item_id)
+            .execute(db)
+            .await?
+            .rows_affected();
+        if removed == 0 {
+            return Err(ListError::NotFound);
+        }
+        let mut tx = db.begin().await?;
+        touch(&mut tx, list.id).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Sets what's in a playlist, and in what order: the whole list of item ids. Use it to reorder,
+    /// or to remove several at once.
+    pub async fn set_items(
+        &self,
+        user_id: i64,
+        playlist_id: i64,
+        item_ids: &[i64],
+    ) -> Result<ItemList> {
+        let db = &self.db;
+        let list = fetch(db, user_id, Kind::Playlist, playlist_id).await?;
+        check_items(db, Kind::Playlist, item_ids).await?;
+        let mut seen = HashSet::new();
+        let ids: Vec<i64> = item_ids
+            .iter()
+            .copied()
+            .filter(|id| seen.insert(*id))
+            .collect();
+        let mut tx = db.begin().await?;
+        sqlx::query("DELETE FROM item_list_items WHERE list_id = ?")
+            .bind(list.id)
+            .execute(&mut *tx)
+            .await?;
+        insert_members(&mut tx, list.id, &ids, 0).await?;
+        let list = touch(&mut tx, list.id).await?;
+        tx.commit().await?;
+        Ok(with_counts(db, list).await?)
+    }
 }
 
 /// A list of this kind the user may see: any collection, their own playlists.
@@ -497,53 +499,70 @@ mod tests {
         let (t, user) = setup().await;
         let s = &t.state;
         let uid = user.id;
-        let list = create_list(s, uid, Kind::Playlist, named("  Road trip "))
+        let list = s
+            .lists
+            .create_list(uid, Kind::Playlist, named("  Road trip "))
             .await
             .unwrap();
         assert_eq!(list.name, "Road trip");
 
         let serenity = item_id(s, "episode", "Serenity").await;
         let train_job = item_id(s, "episode", "The Train Job").await;
-        let added = add_items(s, uid, Kind::Playlist, list.id, &[serenity, train_job])
+        let added = s
+            .lists
+            .add_items(uid, Kind::Playlist, list.id, &[serenity, train_job])
             .await
             .unwrap();
         assert_eq!(added.added, 2);
-        let added = add_items(s, uid, Kind::Playlist, list.id, &[serenity])
+        let added = s
+            .lists
+            .add_items(uid, Kind::Playlist, list.id, &[serenity])
             .await
             .unwrap();
         assert_eq!((added.added, added.list.item_count), (0, 2));
 
-        set_items(s, uid, list.id, &[train_job, serenity])
+        s.lists
+            .set_items(uid, list.id, &[train_job, serenity])
             .await
             .unwrap();
-        let view = get_list(s, uid, Kind::Playlist, list.id).await.unwrap();
+        let view = s
+            .lists
+            .get_list(uid, Kind::Playlist, list.id)
+            .await
+            .unwrap();
         let titles: Vec<_> = view.items.iter().map(|i| i.title.as_str()).collect();
         assert_eq!(titles, ["The Train Job", "Serenity"]);
         assert_eq!(view.list.cover_item_ids, [train_job, serenity]);
 
         let firefly = item_id(s, "show", "Firefly").await;
-        let err = add_items(s, uid, Kind::Playlist, list.id, &[firefly])
+        let err = s
+            .lists
+            .add_items(uid, Kind::Playlist, list.id, &[firefly])
             .await
             .unwrap_err();
         assert!(matches!(err, ListError::WrongItemType));
 
-        remove_item(s, uid, Kind::Playlist, list.id, serenity)
+        s.lists
+            .remove_item(uid, Kind::Playlist, list.id, serenity)
             .await
             .unwrap();
-        let err = remove_item(s, uid, Kind::Playlist, list.id, serenity)
+        let err = s
+            .lists
+            .remove_item(uid, Kind::Playlist, list.id, serenity)
             .await
             .unwrap_err();
         assert!(matches!(err, ListError::NotFound));
 
         let other = testing::user(s, "other", "user").await.id;
         assert!(
-            list_lists(s, other, Kind::Playlist)
+            s.lists
+                .list_lists(other, Kind::Playlist)
                 .await
                 .unwrap()
                 .is_empty()
         );
         assert!(matches!(
-            get_list(s, other, Kind::Playlist, list.id).await,
+            s.lists.get_list(other, Kind::Playlist, list.id).await,
             Err(ListError::NotFound)
         ));
     }
@@ -553,22 +572,27 @@ mod tests {
         let (t, user) = setup().await;
         let s = &t.state;
         for name in ["  ", &"x".repeat(201)] {
-            let err = create_list(s, user.id, Kind::Playlist, named(name))
+            let err = s
+                .lists
+                .create_list(user.id, Kind::Playlist, named(name))
                 .await
                 .unwrap_err();
             assert!(matches!(&err, ListError::Invalid(e) if e.has("name")));
         }
-        let list = create_list(
-            s,
-            user.id,
-            Kind::Playlist,
-            serde_json::from_value(json!({"name": "A", "overview": "About"})).unwrap(),
-        )
-        .await
-        .unwrap();
+        let list = s
+            .lists
+            .create_list(
+                user.id,
+                Kind::Playlist,
+                serde_json::from_value(json!({"name": "A", "overview": "About"})).unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(list.overview.as_deref(), Some("About"));
         let details: ListDetails = serde_json::from_value(json!({"overview": null})).unwrap();
-        let list = update_list(s, user.id, Kind::Playlist, list.id, details)
+        let list = s
+            .lists
+            .update_list(user.id, Kind::Playlist, list.id, details)
             .await
             .unwrap();
         assert_eq!((list.name.as_str(), list.overview), ("A", None));

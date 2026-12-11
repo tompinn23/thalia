@@ -96,10 +96,7 @@ pub(crate) async fn first_file(state: &AppState) -> MediaFile {
         .fetch_one(state.db())
         .await
         .unwrap();
-    crate::media::load_file(state.db(), id)
-        .await
-        .unwrap()
-        .unwrap()
+    state.media.load_file(id).await.unwrap().unwrap()
 }
 
 /// The size from a JPEG's start-of-frame marker.

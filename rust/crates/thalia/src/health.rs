@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use futures::StreamExt;
 
-use crate::state::AppState;
+use crate::db::Pool;
 
 /// A kind of problem. The API spells them with hyphens (`missing-files`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
@@ -124,42 +124,54 @@ pub struct ProblemPage {
     pub offset: usize,
 }
 
-/// Every library, by name, with how many problems it has of each kind.
-pub async fn summaries(state: &AppState) -> sqlx::Result<Vec<Summary>> {
-    let libraries: Vec<(i64, String)> =
-        sqlx::query_as("SELECT id, name FROM libraries ORDER BY name")
-            .fetch_all(state.db())
-            .await?;
-    let mut out = vec![];
-    for (id, name) in libraries {
-        let mut counts = BTreeMap::new();
-        for c in Category::ALL {
-            counts.insert(c, problems(state, id, c).await?.len());
-        }
-        out.push(Summary {
-            library_id: id,
-            name,
-            counts,
-        });
-    }
-    Ok(out)
+/// The libraries' problems. Cheap to clone.
+#[derive(Clone)]
+pub struct Health {
+    db: Pool,
 }
 
-/// A page of one library's problems in one category.
-pub async fn list_problems(
-    state: &AppState,
-    library_id: i64,
-    category: Category,
-    limit: usize,
-    offset: usize,
-) -> sqlx::Result<ProblemPage> {
-    let all = problems(state, library_id, category).await?;
-    Ok(ProblemPage {
-        total: all.len(),
-        items: all.into_iter().skip(offset).take(limit).collect(),
-        limit,
-        offset,
-    })
+impl Health {
+    pub fn new(db: Pool) -> Self {
+        Health { db }
+    }
+
+    /// Every library, by name, with how many problems it has of each kind.
+    pub async fn summaries(&self) -> sqlx::Result<Vec<Summary>> {
+        let libraries: Vec<(i64, String)> =
+            sqlx::query_as("SELECT id, name FROM libraries ORDER BY name")
+                .fetch_all(&self.db)
+                .await?;
+        let mut out = vec![];
+        for (id, name) in libraries {
+            let mut counts = BTreeMap::new();
+            for c in Category::ALL {
+                counts.insert(c, self.problems(id, c).await?.len());
+            }
+            out.push(Summary {
+                library_id: id,
+                name,
+                counts,
+            });
+        }
+        Ok(out)
+    }
+
+    /// A page of one library's problems in one category.
+    pub async fn list_problems(
+        &self,
+        library_id: i64,
+        category: Category,
+        limit: usize,
+        offset: usize,
+    ) -> sqlx::Result<ProblemPage> {
+        let all = self.problems(library_id, category).await?;
+        Ok(ProblemPage {
+            total: all.len(),
+            items: all.into_iter().skip(offset).take(limit).collect(),
+            limit,
+            offset,
+        })
+    }
 }
 
 // The library's movies and shows, with their metadata (`md`, which may be missing).
@@ -188,24 +200,19 @@ struct DuplicateRow {
     tvdb: Option<String>,
 }
 
-async fn problems(
-    state: &AppState,
-    library_id: i64,
-    category: Category,
-) -> sqlx::Result<Vec<Problem>> {
-    let db = state.db();
-    match category {
+impl Health {
+    async fn problems(&self, library_id: i64, category: Category) -> sqlx::Result<Vec<Problem>> {
+        let db = &self.db;
+        match category {
         Category::Unmatched => {
-            title_problems(
-                state,
+            self.title_problems(
                 library_id,
                 "AND coalesce(md.tmdb_id, i.tmdb_id, md.imdb_id, i.imdb_id, md.tvdb_id, i.tvdb_id) IS NULL",
             )
             .await
         }
         Category::NoArtwork => {
-            title_problems(
-                state,
+            self.title_problems(
                 library_id,
                 "AND (md.item_id IS NULL OR json_extract(md.images, '$.poster') IS NULL)",
             )
@@ -259,7 +266,7 @@ async fn problems(
             .bind(library_id)
             .fetch_all(db)
             .await?;
-            file_problems(state, files).await
+            self.file_problems(files).await
         }
         Category::TrickplayFailed => {
             // A failure counts while the file is as it was when ffmpeg failed on it.
@@ -272,7 +279,7 @@ async fn problems(
             .bind(library_id)
             .fetch_all(db)
             .await?;
-            file_problems(state, files).await
+            self.file_problems(files).await
         }
         Category::MissingFiles => {
             let files: Vec<(i64, String)> =
@@ -290,24 +297,21 @@ async fn problems(
                 .filter_map(|x| async move { x })
                 .collect()
                 .await;
-            file_problems(state, missing).await
+            self.file_problems(missing).await
         }
     }
-}
+    }
 
-async fn title_problems(
-    state: &AppState,
-    library_id: i64,
-    filter: &str,
-) -> sqlx::Result<Vec<Problem>> {
-    let sql = format!(
-        "SELECT i.id, i.type, coalesce(md.title, i.title) AS title, i.year {TITLES} {filter}{TITLES_ORDER}"
-    );
-    let rows: Vec<TitleRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(library_id)
-        .fetch_all(state.db())
-        .await?;
-    Ok(rows.into_iter().map(|r| title_problem(r, None)).collect())
+    async fn title_problems(&self, library_id: i64, filter: &str) -> sqlx::Result<Vec<Problem>> {
+        let sql = format!(
+            "SELECT i.id, i.type, coalesce(md.title, i.title) AS title, i.year {TITLES} {filter}{TITLES_ORDER}"
+        );
+        let rows: Vec<TitleRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(library_id)
+            .fetch_all(&self.db)
+            .await?;
+        Ok(rows.into_iter().map(|r| title_problem(r, None)).collect())
+    }
 }
 
 fn title_problem(row: TitleRow, detail: Option<String>) -> Problem {
@@ -341,37 +345,70 @@ fn same(row: &DuplicateRow) -> String {
 
 /// Files as problems, named after the title they belong to (the first, by id), else their own
 /// name.
-async fn file_problems(
-    state: &AppState,
-    files: Vec<(i64, String, String)>,
-) -> sqlx::Result<Vec<Problem>> {
-    let titles = file_titles(state, files.iter().map(|f| f.0).collect()).await?;
-    Ok(files
-        .into_iter()
-        .map(|(id, path, detail)| {
-            let name = basename(&path);
-            match titles.get(&id) {
-                None => Problem {
-                    item_id: None,
-                    item_type: None,
-                    file_id: Some(id),
-                    title: name,
-                    subtitle: None,
-                    path: Some(path),
-                    detail: Some(detail),
-                },
-                Some(item) => Problem {
-                    item_id: Some(item.id),
-                    item_type: Some(item.item_type.clone()),
-                    file_id: Some(id),
-                    title: item.title.clone(),
-                    subtitle: Some(name),
-                    path: Some(path),
-                    detail: Some(detail),
-                },
-            }
-        })
-        .collect())
+impl Health {
+    async fn file_problems(&self, files: Vec<(i64, String, String)>) -> sqlx::Result<Vec<Problem>> {
+        let titles = self
+            .file_titles(files.iter().map(|f| f.0).collect())
+            .await?;
+        Ok(files
+            .into_iter()
+            .map(|(id, path, detail)| {
+                let name = basename(&path);
+                match titles.get(&id) {
+                    None => Problem {
+                        item_id: None,
+                        item_type: None,
+                        file_id: Some(id),
+                        title: name,
+                        subtitle: None,
+                        path: Some(path),
+                        detail: Some(detail),
+                    },
+                    Some(item) => Problem {
+                        item_id: Some(item.id),
+                        item_type: Some(item.item_type.clone()),
+                        file_id: Some(id),
+                        title: item.title.clone(),
+                        subtitle: Some(name),
+                        path: Some(path),
+                        detail: Some(detail),
+                    },
+                }
+            })
+            .collect())
+    }
+
+    async fn file_titles(&self, file_ids: Vec<i64>) -> sqlx::Result<HashMap<i64, TitleRow>> {
+        if file_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = file_ids
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT l.file_id, i.id, i.type, coalesce(md.title, i.title) AS title, i.year \
+         FROM item_files l JOIN items i ON i.id = l.item_id \
+         LEFT JOIN item_metadata md ON md.item_id = i.id \
+         WHERE l.file_id IN ({ids}) ORDER BY l.file_id, i.id"
+        );
+        let rows: Vec<(i64, i64, String, String, Option<i64>)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .fetch_all(&self.db)
+                .await?;
+        let mut out = HashMap::new();
+        for (file_id, id, item_type, title, year) in rows {
+            // The first item each file belongs to.
+            out.entry(file_id).or_insert(TitleRow {
+                id,
+                item_type,
+                title,
+                year,
+            });
+        }
+        Ok(out)
+    }
 }
 
 /// After the last `/`; only `/` separates, whatever platform wrote the path.
@@ -383,47 +420,18 @@ fn basename(path: &str) -> String {
         .to_string()
 }
 
-async fn file_titles(state: &AppState, file_ids: Vec<i64>) -> sqlx::Result<HashMap<i64, TitleRow>> {
-    if file_ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let ids = file_ids
-        .iter()
-        .map(|id| id.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
-    let sql = format!(
-        "SELECT l.file_id, i.id, i.type, coalesce(md.title, i.title) AS title, i.year \
-         FROM item_files l JOIN items i ON i.id = l.item_id \
-         LEFT JOIN item_metadata md ON md.item_id = i.id \
-         WHERE l.file_id IN ({ids}) ORDER BY l.file_id, i.id"
-    );
-    let rows: Vec<(i64, i64, String, String, Option<i64>)> =
-        sqlx::query_as(sqlx::AssertSqlSafe(sql))
-            .fetch_all(state.db())
-            .await?;
-    let mut out = HashMap::new();
-    for (file_id, id, item_type, title, year) in rows {
-        // The first item each file belongs to.
-        out.entry(file_id).or_insert(TitleRow {
-            id,
-            item_type,
-            title,
-            year,
-        });
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::Ts;
+    use crate::state::AppState;
     use crate::testing;
     use crate::testing::fixtures::{item_id, library_fixture};
 
     async fn titles(state: &AppState, library_id: i64, c: Category) -> Vec<String> {
-        list_problems(state, library_id, c, 100, 0)
+        state
+            .health
+            .list_problems(library_id, c, 100, 0)
             .await
             .unwrap()
             .items
@@ -497,7 +505,9 @@ mod tests {
             titles(state, lib, Category::NoArtwork).await,
             ["Aliens", "Heat"]
         );
-        let dups = list_problems(state, lib, Category::Duplicates, 100, 0)
+        let dups = state
+            .health
+            .list_problems(lib, Category::Duplicates, 100, 0)
             .await
             .unwrap()
             .items;
@@ -507,7 +517,9 @@ mod tests {
             [dups[0].item_id, dups[1].item_id],
             [Some(alien), Some(aliens)]
         );
-        let probe = list_problems(state, lib, Category::ProbeFailed, 100, 0)
+        let probe = state
+            .health
+            .list_problems(lib, Category::ProbeFailed, 100, 0)
             .await
             .unwrap()
             .items;
@@ -533,7 +545,7 @@ mod tests {
                 .is_empty()
         );
 
-        let sums = summaries(state).await.unwrap();
+        let sums = state.health.summaries().await.unwrap();
         assert_eq!(sums.len(), 1);
         assert_eq!(sums[0].library_id, lib);
         let counts: Vec<(Category, usize)> = sums[0].counts.clone().into_iter().collect();
@@ -549,7 +561,9 @@ mod tests {
             ]
         );
 
-        let page = list_problems(state, lib, Category::MissingFiles, 1, 1)
+        let page = state
+            .health
+            .list_problems(lib, Category::MissingFiles, 1, 1)
             .await
             .unwrap();
         assert_eq!(

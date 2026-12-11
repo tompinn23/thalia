@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::error::ApiResult;
 use crate::media_tokens;
-use crate::preferences::{self, Playback, PlaybackChanges};
+use crate::preferences::{Playback, PlaybackChanges};
 use crate::scope::role_scopes;
 use crate::state::AppState;
 use crate::users;
@@ -73,7 +73,7 @@ fn preferences_json(p: &Playback) -> Json<Value> {
 
 async fn preferences(State(state): State<AppState>, Auth(scope): Auth) -> ApiResult<Json<Value>> {
     Ok(preferences_json(
-        &preferences::get_playback(&state, &scope).await?,
+        &state.preferences.get_playback(&scope).await?,
     ))
 }
 
@@ -97,7 +97,7 @@ async fn save_preferences(
         subtitle_languages: Some(req.subtitle_languages.unwrap_or_default()),
         subtitle_mode: Some(req.subtitle_mode.unwrap_or_else(|| "off".into())),
     };
-    let saved = preferences::save_playback(&state, &scope, changes).await?;
+    let saved = state.preferences.save_playback(&scope, changes).await?;
     Ok(preferences_json(&saved))
 }
 
@@ -110,7 +110,7 @@ async fn continue_watching(
 ) -> ApiResult<Json<Value>> {
     scope.require("library:read")?;
     let page = q.page()?;
-    let page = crate::media::continue_watching(&state, &scope, page).await?;
+    let page = state.media.continue_watching(&scope, page).await?;
     Ok(Json(crate::web::api::items::page_json(&page)))
 }
 
@@ -121,7 +121,7 @@ async fn history(
 ) -> ApiResult<Json<Value>> {
     scope.require("library:read")?;
     let page = q.page()?;
-    let page = crate::media::watch_history(&state, &scope, page).await?;
+    let page = state.media.watch_history(&scope, page).await?;
     Ok(Json(crate::web::api::items::page_json(&page)))
 }
 

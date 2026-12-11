@@ -914,7 +914,9 @@ pub async fn start_device(
     let scopes = requested_scopes(&client, req.scope.as_deref())?;
     let (device_code, hash) = new_secret();
     let user_code = insert_device_code(db, &client, &scopes, &hash).await?;
-    let base = crate::server::endpoints(state)
+    let base = state
+        .server_info
+        .endpoints()
         .into_iter()
         .find(|e| host.is_some() && Uri::new(e).and_then(|u| u.host).as_deref() == host)
         .unwrap_or_else(|| issuer(state));

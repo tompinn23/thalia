@@ -18,6 +18,18 @@ pub struct Inner {
     pub db: Pool,
     pub settings: SharedSettings,
     pub events: Events,
+
+    // ---- media, libraries, lists, preferences, server ----
+    pub media: crate::media::Media,
+    pub libraries: crate::libraries::Libraries,
+    pub lists: crate::lists::Lists,
+    pub preferences: crate::preferences::Preferences,
+    pub now_playing: crate::now_playing::NowPlaying,
+    pub server_settings: crate::server::ServerSettings,
+    pub server_info: crate::server::ServerInfo,
+    pub health: crate::health::Health,
+    pub discovery: crate::discovery::Discovery,
+    // ---- end media, libraries, lists, preferences, server ----
     pub services: Services,
 }
 
@@ -32,7 +44,6 @@ pub struct Services {
     pub subtitles: crate::subtitles::Jobs,
     pub transcode: crate::transcode::Sessions,
     pub capabilities: crate::transcode::capabilities::Capabilities,
-    pub now_playing: crate::now_playing::NowPlaying,
     pub setup: crate::setup::Setup,
 }
 
@@ -56,14 +67,48 @@ impl AppState {
             subtitles: crate::subtitles::Jobs::new(),
             transcode: crate::transcode::Sessions::new(),
             capabilities: crate::transcode::capabilities::Capabilities::new(),
-            now_playing: crate::now_playing::NowPlaying::new(),
             setup: crate::setup::Setup::new(),
         };
+        let settings = SharedSettings::default();
+        let events = Events::default();
+
+        // ---- media, libraries, lists, preferences, server ----
+        let media = crate::media::Media::new(db.clone());
+        let libraries = crate::libraries::Libraries::new(db.clone(), media.clone());
+        let lists = crate::lists::Lists::new(db.clone());
+        let preferences = crate::preferences::Preferences::new(db.clone());
+        let now_playing = crate::now_playing::NowPlaying::new();
+        let server_settings = crate::server::ServerSettings::new(
+            db.clone(),
+            settings.clone(),
+            config.locked_settings.clone(),
+        );
+        let server_info = crate::server::ServerInfo::new(
+            &config,
+            db.clone(),
+            settings.clone(),
+            media.clone(),
+            now_playing.clone(),
+        );
+        let health = crate::health::Health::new(db.clone());
+        let discovery =
+            crate::discovery::Discovery::new(server_info.clone(), settings.clone(), config.port);
+        // ---- end media, libraries, lists, preferences, server ----
+
         AppState(Arc::new(Inner {
             config,
             db,
-            settings: SharedSettings::default(),
-            events: Events::default(),
+            settings,
+            events,
+            media,
+            libraries,
+            lists,
+            preferences,
+            now_playing,
+            server_settings,
+            server_info,
+            health,
+            discovery,
             services,
         }))
     }
@@ -81,7 +126,7 @@ impl AppState {
     pub async fn start(&self) -> anyhow::Result<()> {
         crate::transcode::sweep(self).await;
         crate::apps::ensure_built_in_clients(self).await?;
-        crate::server::settings::apply_saved(self).await?;
+        self.server_settings.apply_saved().await?;
         crate::setup::start(self).await?;
         crate::scanner::start(self).await?;
         crate::metadata::start(self).await?;
@@ -89,7 +134,6 @@ impl AppState {
         crate::segments::start(self).await?;
         crate::chapter_images::start(self).await?;
         crate::transcode::capabilities::start(self).await?;
-        crate::now_playing::start(self).await?;
         crate::subtitles::start(self).await?;
         Ok(())
     }
@@ -100,3 +144,61 @@ impl AppState {
         AppState::new(Config::for_test(dir), db)
     }
 }
+
+// ---- media, libraries, lists, preferences, server ----
+
+impl axum::extract::FromRef<AppState> for crate::media::Media {
+    fn from_ref(state: &AppState) -> Self {
+        state.media.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::libraries::Libraries {
+    fn from_ref(state: &AppState) -> Self {
+        state.libraries.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::lists::Lists {
+    fn from_ref(state: &AppState) -> Self {
+        state.lists.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::preferences::Preferences {
+    fn from_ref(state: &AppState) -> Self {
+        state.preferences.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::now_playing::NowPlaying {
+    fn from_ref(state: &AppState) -> Self {
+        state.now_playing.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::server::ServerSettings {
+    fn from_ref(state: &AppState) -> Self {
+        state.server_settings.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::server::ServerInfo {
+    fn from_ref(state: &AppState) -> Self {
+        state.server_info.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::health::Health {
+    fn from_ref(state: &AppState) -> Self {
+        state.health.clone()
+    }
+}
+
+impl axum::extract::FromRef<AppState> for crate::discovery::Discovery {
+    fn from_ref(state: &AppState) -> Self {
+        state.discovery.clone()
+    }
+}
+
+// ---- end media, libraries, lists, preferences, server ----

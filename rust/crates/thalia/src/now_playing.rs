@@ -1,16 +1,15 @@
-//! Who is playing what, for the admins' now-playing list (`server::now_playing`). A player is known from the playback request that started it (the
-//! playback module calls [`NowPlaying::started`]) and the progress reports it sends while it
-//! plays (`media::report_progress` calls [`NowPlaying::progress`]): direct play is a plain file
-//! download, so nothing else says it's still there.
+//! Who is playing what, for the admins' now-playing list (`server::ServerInfo::now_playing`). A
+//! player is known from the playback request that started it (the playback module calls
+//! [`NowPlaying::started`]) and the progress reports it sends while it plays (the progress
+//! handler calls [`NowPlaying::progress`] after `Media::report_progress`): direct play is a plain
+//! file download, so nothing else says it's still there.
 //!
 //! A player that hasn't reported for 30 s is paused, and after two minutes it's gone. Kept in
 //! memory: a restart forgets everyone, and they reappear with their next start.
 //!
 
 use std::collections::HashMap;
-use std::sync::Mutex;
-
-use crate::state::AppState;
+use std::sync::{Arc, Mutex};
 
 const GONE_AFTER_MS: i64 = 2 * 60 * 1000;
 /// Players report every few seconds while playing, so a quieter one is paused.
@@ -54,15 +53,16 @@ pub struct Entry {
     pub position_ms: Option<i64>,
 }
 
-/// Handle kept in `AppState::services`.
+/// The players playing now, in memory. Cheap to clone: clones share the list.
+#[derive(Clone)]
 pub struct NowPlaying {
-    entries: Mutex<HashMap<(i64, i64), Entry>>,
+    entries: Arc<Mutex<HashMap<(i64, i64), Entry>>>,
 }
 
 impl NowPlaying {
     pub fn new() -> Self {
         NowPlaying {
-            entries: Mutex::new(HashMap::new()),
+            entries: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -148,11 +148,6 @@ impl Default for NowPlaying {
 
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
-}
-
-/// Starts the background work (from `AppState::start`): none, it lives in memory.
-pub async fn start(_state: &AppState) -> anyhow::Result<()> {
-    Ok(())
 }
 
 #[cfg(test)]

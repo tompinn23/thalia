@@ -1,8 +1,9 @@
 //! The server settings admins can change (the API's `SettingEntry`), over the server's own
 //! defaults ([`config::Settings`]).
 //!
-//! An admin's change is saved in `server_settings` and put over the defaults when the server
-//! starts ([`apply_saved`], before anything reads them). A setting that's read as it's used takes
+//! [`ServerSettings`] owns them: it is the only writer of the live [`SharedSettings`]. An admin's
+//! change is saved in `server_settings` and put over the defaults when the server starts
+//! ([`ServerSettings::apply_saved`], before anything reads them). A setting that's read as it's used takes
 //! effect at once too; one that's read when something starts says `restart: true`, and
 //! `pending_restart` until the server restarts.
 //!
@@ -14,13 +15,24 @@
 //! setting is `server.endpoints`, the addresses `server::endpoints` lists.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use crate::config::Settings;
-use crate::db::Ts;
+use crate::config::{Settings, SharedSettings};
 use crate::db::models::ServerSetting;
+use crate::db::{Pool, Ts};
 use crate::error::ApiError;
-use crate::state::AppState;
+use crate::scope::Scope;
 use crate::validation::FieldErrors;
+
+/// The settings admins change: reads and saves them, and keeps the live [`SharedSettings`] up
+/// to date. Cheap to clone.
+#[derive(Clone)]
+pub struct ServerSettings {
+    db: Pool,
+    settings: SharedSettings,
+    /// `config.locked_settings`.
+    locked: Arc<[String]>,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum SettingError {
@@ -351,8 +363,18 @@ fn defaults() -> Settings {
     Settings::default()
 }
 
-fn locked(state: &AppState, key: &str) -> bool {
-    state.config.locked_settings.iter().any(|k| k == key)
+impl ServerSettings {
+    pub fn new(db: Pool, settings: SharedSettings, locked_settings: Vec<String>) -> Self {
+        ServerSettings {
+            db,
+            settings,
+            locked: locked_settings.into(),
+        }
+    }
+
+    fn locked(&self, key: &str) -> bool {
+        self.locked.iter().any(|k| k == key)
+    }
 }
 
 /// Parses a value as the API sends it (text); why it can't be used, if it can't.
@@ -434,31 +456,33 @@ fn port(p: &str) -> bool {
         && p.parse::<u32>().is_ok_and(|n| n <= 65535)
 }
 
-/// Admins' saved values over the defaults, into `AppState::settings`. For the server's start,
-/// after the migrations.
-pub async fn apply_saved(state: &AppState) -> anyhow::Result<()> {
-    let saved: Vec<ServerSetting> = sqlx::query_as("SELECT * FROM server_settings")
-        .fetch_all(state.db())
-        .await?;
-    let mut settings = state.settings();
-    for s in saved {
-        match definition(&s.key) {
-            None => tracing::warn!(
-                "Ignoring saved setting {}: thalia has no such setting any more",
-                s.key
-            ),
-            Some(_) if locked(state, &s.key) => tracing::warn!(
-                "Ignoring saved setting {}: it's locked by the config",
-                s.key
-            ),
-            Some(d) => match parse(d, &s.value) {
-                Ok(v) => put(&mut settings, d.key, v),
-                Err(e) => tracing::warn!("Ignoring saved setting {}: {e}", s.key),
-            },
+impl ServerSettings {
+    /// Admins' saved values over the defaults, into the live settings. For the server's start,
+    /// after the migrations.
+    pub async fn apply_saved(&self) -> anyhow::Result<()> {
+        let saved: Vec<ServerSetting> = sqlx::query_as("SELECT * FROM server_settings")
+            .fetch_all(&self.db)
+            .await?;
+        let mut settings = self.settings.get();
+        for s in saved {
+            match definition(&s.key) {
+                None => tracing::warn!(
+                    "Ignoring saved setting {}: thalia has no such setting any more",
+                    s.key
+                ),
+                Some(_) if self.locked(&s.key) => tracing::warn!(
+                    "Ignoring saved setting {}: it's locked by the config",
+                    s.key
+                ),
+                Some(d) => match parse(d, &s.value) {
+                    Ok(v) => put(&mut settings, d.key, v),
+                    Err(e) => tracing::warn!("Ignoring saved setting {}: {e}", s.key),
+                },
+            }
         }
+        self.settings.set(settings);
+        Ok(())
     }
-    state.settings.set(settings);
-    Ok(())
 }
 
 /// One server setting, as the admin forms show it (the API's `SettingEntry`).
@@ -481,96 +505,146 @@ pub struct Setting {
     pub pending_restart: bool,
 }
 
-async fn saved(state: &AppState) -> sqlx::Result<HashMap<String, String>> {
-    let rows: Vec<ServerSetting> = sqlx::query_as("SELECT * FROM server_settings")
-        .fetch_all(state.db())
-        .await?;
-    Ok(rows.into_iter().map(|s| (s.key, s.value)).collect())
-}
-
-fn setting(state: &AppState, d: &Definition, saved: &HashMap<String, String>) -> Setting {
-    let value = saved.get(d.key).cloned();
-    let is_locked = locked(state, d.key);
-    let default = get(&defaults(), d.key).text();
-    let running = get(&state.settings(), d.key).text();
-    Setting {
-        key: d.key.into(),
-        group: d.group.into(),
-        label: d.label.into(),
-        help: d.help.into(),
-        setting_type: d.setting_type,
-        default_value: default.clone(),
-        restart: d.restart,
-        min: d.min,
-        max: d.max,
-        value: if is_locked { None } else { value.clone() },
-        source: if is_locked {
-            "locked"
-        } else if value.is_some() {
-            "file"
-        } else {
-            "default"
-        }
-        .into(),
-        pending_restart: d.restart && !is_locked && value.or(default) != running,
+impl ServerSettings {
+    async fn saved(&self) -> sqlx::Result<HashMap<String, String>> {
+        let rows: Vec<ServerSetting> = sqlx::query_as("SELECT * FROM server_settings")
+            .fetch_all(&self.db)
+            .await?;
+        Ok(rows.into_iter().map(|s| (s.key, s.value)).collect())
     }
-}
 
-/// Every setting in `groups`, as the server has it now.
-pub async fn list(state: &AppState, groups: &[&str]) -> sqlx::Result<Vec<Setting>> {
-    let saved = saved(state).await?;
-    Ok(DEFINITIONS
-        .iter()
-        .filter(|d| groups.contains(&d.group))
-        .map(|d| setting(state, d, &saved))
-        .collect())
-}
-
-/// Saves `key`'s value (text, as the API sends it); None goes back to the default. A setting
-/// read as it's used takes effect at once.
-pub async fn save(
-    state: &AppState,
-    key: &str,
-    value: Option<&str>,
-) -> Result<Setting, SettingError> {
-    let d = definition(key).ok_or(SettingError::NotFound)?;
-    if locked(state, key) {
-        return Err(SettingError::Locked);
-    }
-    let parsed = value
-        .map(|v| parse(d, v).map_err(|e| SettingError::Invalid(FieldErrors::one("value", e))))
-        .transpose()?;
-    match &parsed {
-        None => {
-            sqlx::query("DELETE FROM server_settings WHERE key = ?")
-                .bind(key)
-                .execute(state.db())
-                .await?;
+    fn setting(&self, d: &Definition, saved: &HashMap<String, String>) -> Setting {
+        let value = saved.get(d.key).cloned();
+        let is_locked = self.locked(d.key);
+        let default = get(&defaults(), d.key).text();
+        let running = get(&self.settings.get(), d.key).text();
+        Setting {
+            key: d.key.into(),
+            group: d.group.into(),
+            label: d.label.into(),
+            help: d.help.into(),
+            setting_type: d.setting_type,
+            default_value: default.clone(),
+            restart: d.restart,
+            min: d.min,
+            max: d.max,
+            value: if is_locked { None } else { value.clone() },
+            source: if is_locked {
+                "locked"
+            } else if value.is_some() {
+                "file"
+            } else {
+                "default"
+            }
+            .into(),
+            pending_restart: d.restart && !is_locked && value.or(default) != running,
         }
-        Some(v) => {
-            let text = v.text().unwrap_or_default();
-            sqlx::query(
+    }
+
+    /// Every setting in `groups`, as the server has it now.
+    pub async fn list(&self, groups: &[&str]) -> sqlx::Result<Vec<Setting>> {
+        let saved = self.saved().await?;
+        Ok(DEFINITIONS
+            .iter()
+            .filter(|d| groups.contains(&d.group))
+            .map(|d| self.setting(d, &saved))
+            .collect())
+    }
+
+    /// Saves `key`'s value (text, as the API sends it); None goes back to the default. A setting
+    /// read as it's used takes effect at once.
+    pub async fn save(&self, key: &str, value: Option<&str>) -> Result<Setting, SettingError> {
+        let d = definition(key).ok_or(SettingError::NotFound)?;
+        if self.locked(key) {
+            return Err(SettingError::Locked);
+        }
+        let parsed = value
+            .map(|v| parse(d, v).map_err(|e| SettingError::Invalid(FieldErrors::one("value", e))))
+            .transpose()?;
+        match &parsed {
+            None => {
+                sqlx::query("DELETE FROM server_settings WHERE key = ?")
+                    .bind(key)
+                    .execute(&self.db)
+                    .await?;
+            }
+            Some(v) => {
+                let text = v.text().unwrap_or_default();
+                sqlx::query(
                 "INSERT INTO server_settings (key, value, updated_at) VALUES (?, ?, ?) \
                  ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
             )
             .bind(key)
             .bind(text)
             .bind(Ts::now())
-            .execute(state.db())
+            .execute(&self.db)
             .await?;
+            }
         }
+        if !d.restart {
+            let value = parsed.unwrap_or_else(|| get(&defaults(), key));
+            self.settings.update(|s| put(s, key, value));
+        }
+        let saved = self.saved().await?;
+        Ok(self.setting(d, &saved))
     }
-    if !d.restart {
-        let value = parsed.unwrap_or_else(|| get(&defaults(), key));
-        state.settings.update(|s| put(s, key, value));
+
+    /// Saves a setting's value; None goes back to the default. Recorded in the audit log.
+    pub async fn save_setting(
+        &self,
+        scope: &Scope,
+        key: &str,
+        value: Option<&str>,
+    ) -> Result<Setting, SettingError> {
+        let setting = self.save(key, value).await?;
+        let detail = match value {
+            Some(v) => format!("{key} = {v}"),
+            None => format!("{key} back to its default"),
+        };
+        self.record_setting_changed(scope, &detail).await?;
+        Ok(setting)
     }
-    let saved = saved(state).await?;
-    Ok(setting(state, d, &saved))
+
+    /// The audit log is the security module's; this writes the same row.
+    async fn record_setting_changed(&self, scope: &Scope, detail: &str) -> sqlx::Result<()> {
+        let detail: String = detail.chars().take(500).collect();
+        sqlx::query(
+            "INSERT INTO audit_events (type, user_id, username, ip, detail, inserted_at) \
+         VALUES ('setting_changed', ?, ?, ?, ?, ?)",
+        )
+        .bind(scope.user.id)
+        .bind(&scope.user.username)
+        .bind(&scope.ip)
+        .bind(detail)
+        .bind(Ts::now())
+        .execute(&self.db)
+        .await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn saved_values_go_over_the_defaults_unless_locked() {
+        let db = crate::db::connect_memory().await.unwrap();
+        let live = SharedSettings::default();
+        let settings = ServerSettings::new(db.clone(), live.clone(), vec!["ffmpeg.nice".into()]);
+        settings.save("server.name", Some("hestia")).await.unwrap();
+        assert_eq!(live.get().server_name, "hestia");
+        assert!(matches!(
+            settings.save("ffmpeg.nice", Some("3")).await,
+            Err(SettingError::Locked)
+        ));
+        let restarted = SharedSettings::default();
+        ServerSettings::new(db, restarted.clone(), vec![])
+            .apply_saved()
+            .await
+            .unwrap();
+        assert_eq!(restarted.get().server_name, "hestia");
+    }
 
     #[test]
     fn addresses_have_no_path() {
