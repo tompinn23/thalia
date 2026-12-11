@@ -257,7 +257,7 @@ async fn prompt_login_asks_for_the_password_again_and_a_disabled_account_is_refu
     // Make "now" later than the sign-in's authenticated_at.
     sqlx::query("UPDATE users_tokens SET authenticated_at = ?")
         .bind(Ts::from(chrono::Utc::now() - chrono::Duration::seconds(10)))
-        .execute(t.state.db())
+        .execute(&t.state.db)
         .await
         .unwrap();
     assert_eq!(
@@ -267,7 +267,7 @@ async fn prompt_login_asks_for_the_password_again_and_a_disabled_account_is_refu
 
     let mut c = signed_in(&t.state, &user).await;
     sqlx::query("UPDATE users SET disabled = 1")
-        .execute(t.state.db())
+        .execute(&t.state.db)
         .await
         .unwrap();
     let res = authorize(&t.state, &mut c, &[]).await;
@@ -407,7 +407,7 @@ async fn gives_tokens_and_never_admin_scopes_to_a_user() {
     sqlx::query("UPDATE oauth_clients SET scopes = ? WHERE client_id = ?")
         .bind(sqlx::types::Json(crate::apps::scopes()))
         .bind(IOS)
-        .execute(t.state.db())
+        .execute(&t.state.db)
         .await
         .unwrap();
     let json = sign_in(&t.state, &user, &[("scope", "openid admin")]).await;
@@ -433,7 +433,7 @@ async fn a_wrong_verifier_burns_the_code_and_a_replayed_one_revokes_its_refresh_
     assert_eq!(failure(&refresh(&t.state, &rt).await), invalid);
     let ips: Vec<(Option<String>,)> =
         sqlx::query_as("SELECT ip FROM audit_events WHERE type = 'code_replayed'")
-            .fetch_all(t.state.db())
+            .fetch_all(&t.state.db)
             .await
             .unwrap();
     // One for each burned code that was presented again.
@@ -470,7 +470,7 @@ async fn remembers_the_devices_user_agent() {
         .form(&t.state, Method::POST, "/oauth/token", &fields)
         .await;
     let (agent,): (Option<String>,) = sqlx::query_as("SELECT user_agent FROM oauth_refresh_tokens")
-        .fetch_one(t.state.db())
+        .fetch_one(&t.state.db)
         .await
         .unwrap();
     assert_eq!(agent.as_deref(), Some("calliope/1.0 iOS"));
@@ -492,7 +492,7 @@ async fn refresh_rotates_and_reuse_signs_the_device_out() {
     let (n,): (i64,) = sqlx::query_as(
         "SELECT count(*) FROM audit_events WHERE type = 'refresh_token_reused' AND ip = '127.0.0.1'",
     )
-    .fetch_one(t.state.db())
+    .fetch_one(&t.state.db)
     .await
     .unwrap();
     assert!(n >= 1);
@@ -513,7 +513,7 @@ async fn refresh_may_narrow_scopes_never_widen_them_and_stops_for_a_disabled_acc
     assert_eq!(failure(&res), (400, "invalid_scope".to_string()));
 
     sqlx::query("UPDATE users SET disabled = 1")
-        .execute(t.state.db())
+        .execute(&t.state.db)
         .await
         .unwrap();
     assert_eq!(error_of(&refresh(&t.state, &rt).await), "invalid_grant");
@@ -568,7 +568,7 @@ async fn poll(state: &AppState, device_code: &str) -> TestResponse {
 
 async fn wait_interval(state: &AppState) {
     sqlx::query("UPDATE oauth_device_codes SET last_polled_at = '2000-01-01T00:00:00Z'")
-        .execute(state.db())
+        .execute(&state.db)
         .await
         .unwrap();
 }
@@ -667,7 +667,7 @@ async fn device_flow_denied_and_expired() {
 
     let device = start_device(&t.state).await;
     sqlx::query("UPDATE oauth_device_codes SET expires_at = '2000-01-01T00:00:00Z'")
-        .execute(t.state.db())
+        .execute(&t.state.db)
         .await
         .unwrap();
     assert_eq!(

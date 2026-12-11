@@ -50,7 +50,7 @@ async fn a_movies_credits_from_its_chapter_titles_served_by_the_api() {
     let again = t.state.segments.analyse(library.id, quiet()).await.unwrap();
     assert_eq!(again.files, 0);
     let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM segment_analysis")
-        .fetch_one(t.state.db())
+        .fetch_one(&t.state.db)
         .await
         .unwrap();
     assert_eq!(count, 1);
@@ -70,7 +70,7 @@ async fn a_movies_credits_from_its_chapter_titles_served_by_the_api() {
 
     // A file that changed is looked through again, and loses what was found before.
     sqlx::query("UPDATE media_files SET size_bytes = size_bytes + 1")
-        .execute(t.state.db())
+        .execute(&t.state.db)
         .await
         .unwrap();
     assert_eq!(
@@ -94,7 +94,7 @@ async fn a_manual_segment_is_never_replaced() {
          VALUES (?, 'credits', 41000, 59000, 'manual', 1, '2024-01-01T00:00:00Z')",
     )
     .bind(file.id)
-    .execute(t.state.db())
+    .execute(&t.state.db)
     .await
     .unwrap();
     let done = t.state.segments.analyse(library.id, quiet()).await.unwrap();
@@ -102,7 +102,7 @@ async fn a_manual_segment_is_never_replaced() {
     let (start, source): (i64, String) =
         sqlx::query_as("SELECT start_ms, source FROM media_segments WHERE file_id = ?")
             .bind(file.id)
-            .fetch_one(t.state.db())
+            .fetch_one(&t.state.db)
             .await
             .unwrap();
     assert_eq!((start, source.as_str()), (41_000, "manual"));
@@ -140,7 +140,7 @@ async fn episodes_shared_intro_from_their_audio() {
         "SELECT start_ms, end_ms, source, CAST(confidence AS REAL) FROM media_segments \
          WHERE type = 'intro'",
     )
-    .fetch_all(t.state.db())
+    .fetch_all(&t.state.db)
     .await
     .unwrap();
     assert_eq!(intros.len(), 3);

@@ -101,7 +101,7 @@ async fn a_scan_keeps_subtitle_files_in_line_with_the_files_beside_the_videos() 
     scan(&t.state, id, &mut events).await;
     let rows: Vec<(String, bool)> =
         sqlx::query_as("SELECT language, forced FROM subtitle_files ORDER BY language")
-            .fetch_all(t.state.db())
+            .fetch_all(&t.state.db)
             .await
             .unwrap();
     assert_eq!(
@@ -112,7 +112,7 @@ async fn a_scan_keeps_subtitle_files_in_line_with_the_files_beside_the_videos() 
     std::fs::remove_file(&french).unwrap();
     scan(&t.state, id, &mut events).await;
     let paths: Vec<String> = sqlx::query_scalar("SELECT path FROM subtitle_files")
-        .fetch_all(t.state.db())
+        .fetch_all(&t.state.db)
         .await
         .unwrap();
     assert_eq!(paths, vec![english.to_string_lossy().into_owned()]);
@@ -145,7 +145,7 @@ async fn a_scan_probes_the_videos_organizes_them_into_items_and_counts_what_it_d
 
     let items: Vec<(String, String, Option<i64>)> =
         sqlx::query_as("SELECT type, title, year FROM items ORDER BY id")
-            .fetch_all(t.state.db())
+            .fetch_all(&t.state.db)
             .await
             .unwrap();
     assert_eq!(
@@ -153,7 +153,7 @@ async fn a_scan_probes_the_videos_organizes_them_into_items_and_counts_what_it_d
         vec![("movie".to_string(), "Serenity".to_string(), Some(2005))]
     );
     let linked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM item_files")
-        .fetch_one(t.state.db())
+        .fetch_one(&t.state.db)
         .await
         .unwrap();
     assert_eq!(linked, 1);
@@ -169,7 +169,7 @@ async fn a_scan_probes_the_videos_organizes_them_into_items_and_counts_what_it_d
     let third = scan(&t.state, id, &mut events).await;
     assert_eq!(third["filesRemoved"], 1);
     let items: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items")
-        .fetch_one(t.state.db())
+        .fetch_one(&t.state.db)
         .await
         .unwrap();
     assert_eq!(items, 0);
@@ -229,7 +229,7 @@ async fn cancelling_a_queued_scan_drops_it() {
     wait_for_completed(&mut events, first).await;
     let status: String = sqlx::query_scalar("SELECT status FROM scans WHERE id = ?")
         .bind(first_scan.id)
-        .fetch_one(t.state.db())
+        .fetch_one(&t.state.db)
         .await
         .unwrap();
     assert_eq!(status, "completed");
@@ -245,7 +245,7 @@ async fn scans_a_stop_left_behind_are_failed_when_the_server_starts() {
             .bind(id)
             .bind(status)
             .bind(crate::db::TsUsec::now())
-            .execute(t.state.db())
+            .execute(&t.state.db)
             .await
             .unwrap();
     }
@@ -253,7 +253,7 @@ async fn scans_a_stop_left_behind_are_failed_when_the_server_starts() {
     t.state.scanner.start().await.unwrap();
 
     let scans: Vec<Scan> = sqlx::query_as("SELECT * FROM scans ORDER BY id")
-        .fetch_all(t.state.db())
+        .fetch_all(&t.state.db)
         .await
         .unwrap();
     let ended: Vec<(&str, Option<&str>)> = scans

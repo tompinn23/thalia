@@ -134,7 +134,7 @@ async fn watching_a_show_moves_what_plays_next_and_whats_watched() {
         "SELECT id FROM items WHERE type = 'season' AND parent_id = ? AND season_number = 1",
     )
     .bind(firefly)
-    .fetch_one(state.db())
+    .fetch_one(&state.db)
     .await
     .unwrap();
     state
@@ -351,7 +351,7 @@ async fn sidecars_are_numbered_after_the_files_streams() {
     sqlx::query("UPDATE media_files SET streams = ? WHERE id = ?")
         .bind(streams_json(&streams))
         .bind(file_id)
-        .execute(state.db())
+        .execute(&state.db)
         .await
         .unwrap();
     sqlx::query(
@@ -360,7 +360,7 @@ async fn sidecars_are_numbered_after_the_files_streams() {
     )
     .bind(file_id)
     .bind(Ts::now())
-    .execute(state.db())
+    .execute(&state.db)
     .await
     .unwrap();
 
@@ -381,7 +381,7 @@ async fn sidecars_are_numbered_after_the_files_streams() {
         .unwrap();
     let (raw,): (String,) = sqlx::query_as("SELECT streams FROM media_files WHERE id = ?")
         .bind(file_id)
-        .fetch_one(state.db())
+        .fetch_one(&state.db)
         .await
         .unwrap();
     let raw: Value = serde_json::from_str(&raw).unwrap();

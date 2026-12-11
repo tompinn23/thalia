@@ -70,7 +70,7 @@ pub async fn user(state: &AppState, username: &str, role: &str) -> User {
     .bind(role)
     .bind(now)
     .bind(now)
-    .fetch_one(state.db())
+    .fetch_one(&state.db)
     .await
     .unwrap()
 }
@@ -90,7 +90,7 @@ pub async fn user_with_password(state: &AppState, username: &str, role: &str) ->
     .bind(role)
     .bind(now)
     .bind(now)
-    .fetch_one(state.db())
+    .fetch_one(&state.db)
     .await
     .unwrap()
 }

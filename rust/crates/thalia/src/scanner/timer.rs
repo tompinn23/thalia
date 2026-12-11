@@ -114,7 +114,7 @@ mod tests {
         // Never scanned: an interval after it was added.
         let created: Ts = sqlx::query_scalar("SELECT inserted_at FROM libraries WHERE id = ?")
             .bind(timed)
-            .fetch_one(t.state.db())
+            .fetch_one(&t.state.db)
             .await
             .unwrap();
         let listed = t.state.scanner.timers().await.unwrap();
@@ -135,7 +135,7 @@ mod tests {
         .bind(timed)
         .bind(queued_at)
         .bind(queued_at)
-        .execute(t.state.db())
+        .execute(&t.state.db)
         .await
         .unwrap();
         let listed = t.state.scanner.timers().await.unwrap();

@@ -136,7 +136,7 @@ async fn lists_a_librarys_shows_sorted_and_paged() {
         sqlx::query("UPDATE items SET year = ? WHERE type = 'show' AND title = ?")
             .bind(year)
             .bind(title)
-            .execute(t.state.db())
+            .execute(&t.state.db)
             .await
             .unwrap();
         ids.insert(title, item_id(&t.state, "show", title).await);
@@ -299,7 +299,7 @@ async fn an_items_ratings_cast_and_crew() {
         .to_string(),
     )
     .bind(Ts::now())
-    .execute(t.state.db())
+    .execute(&t.state.db)
     .await
     .unwrap();
 
@@ -448,7 +448,7 @@ async fn now_playing_lists_who_is_playing() {
     let serenity = item_id(&t.state, "episode", "Serenity").await;
     let file: i64 = sqlx::query_scalar("SELECT file_id FROM item_files WHERE item_id = ?")
         .bind(serenity)
-        .fetch_one(t.state.db())
+        .fetch_one(&t.state.db)
         .await
         .unwrap();
     t.state.now_playing.started(

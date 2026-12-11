@@ -26,7 +26,7 @@ async fn log_in_form(
 
 async fn count(t: &testing::TestApp, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql)
-        .fetch_one(t.state.db())
+        .fetch_one(&t.state.db)
         .await
         .unwrap()
 }

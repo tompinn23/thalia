@@ -288,7 +288,7 @@ async fn what_admins_and_sign_ins_do_is_in_the_audit_log() {
 #[tokio::test]
 async fn keys_are_listed_and_rotated() {
     let t = testing::app().await;
-    crate::oauth::keys::Keys::new(t.state.db().clone())
+    crate::oauth::keys::Keys::new(t.state.db.clone())
         .signing_key()
         .await
         .unwrap();
@@ -375,7 +375,7 @@ async fn the_setup_token_makes_the_first_admin_once() {
     assert_eq!(created["client"]["name"], "web");
     let (ip,): (Option<String>,) =
         sqlx::query_as("SELECT ip FROM audit_events WHERE type = 'setup'")
-            .fetch_one(t.state.db())
+            .fetch_one(&t.state.db)
             .await
             .unwrap();
     assert_eq!(ip.as_deref(), Some("127.0.0.1"));
@@ -485,7 +485,7 @@ async fn watched(state: &AppState, user: &User, item: i64, position: i64, played
     .bind(i64::from(played))
     .bind(at)
     .bind(at)
-    .execute(state.db())
+    .execute(&state.db)
     .await
     .unwrap();
 }
@@ -511,7 +511,7 @@ async fn continue_watching_and_history() {
          '[{\"source\": \"rotten_tomatoes\", \"value\": 91, \"votes\": null}]', '2026-01-01T00:00:00Z')",
     )
     .bind(movie)
-    .execute(t.state.db())
+    .execute(&t.state.db)
     .await
     .unwrap();
 

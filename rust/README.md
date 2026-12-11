@@ -57,7 +57,8 @@ or `POST /api/v1/setup`.
 ## Layout
 
 - `crates/thalia`: the server, organised by domain (accounts, libraries, scanner, transcode,
-  ...) with the HTTP layer in `web/`. See `PORTING.md` for the conventions.
+  ...) with the HTTP layer in `web/`. Each part is a service struct that owns its dependencies;
+  `state.rs` builds them all once at startup and hands them to handlers. See `PORTING.md`.
 - `crates/thalia/build.rs`: finds (or fetches) the FFmpeg libraries, generates bindings with
   bindgen, links them and copies them beside the binaries.
 - `crates/thalia/src/probe/`: reading media files with FFmpeg. `sys.rs` holds the bindings and

@@ -42,7 +42,7 @@ pub async fn movie(state: &AppState, root: &Path, title: &str, source: &Path) ->
     .bind(serde_json::to_string(&probe.streams).unwrap())
     .bind(Ts::now())
     .bind(library.id)
-    .fetch_one(state.db())
+    .fetch_one(&state.db)
     .await
     .unwrap();
     let item_id = fixtures::item_id(state, "movie", title).await;
@@ -103,7 +103,9 @@ pub async fn clip(state: &AppState, path: &Path) {
         "2",
         path.to_str().unwrap(),
     ];
-    state.ffmpeg.run(args, Duration::from_secs(60), (), |_, a| a)
+    state
+        .ffmpeg
+        .run(args, Duration::from_secs(60), (), |_, a| a)
         .await
         .unwrap();
 }

@@ -808,7 +808,7 @@ mod tests {
 
         // A disabled account's cookie doesn't sign in either.
         sqlx::query("UPDATE users SET disabled = 1")
-            .execute(t.state.db())
+            .execute(&t.state.db)
             .await
             .unwrap();
         assert_eq!(c.get(&t.state, "/api/v1/me").await.status, 401);
@@ -863,7 +863,7 @@ mod tests {
         sqlx::query("UPDATE users_tokens SET inserted_at = ?, authenticated_at = ?")
             .bind(ten_days_ago)
             .bind(ten_days_ago)
-            .execute(t.state.db())
+            .execute(&t.state.db)
             .await
             .unwrap();
         let res = c.get(&t.state, "/api/v1/me").await;
@@ -879,7 +879,7 @@ mod tests {
         assert_ne!(c.cookies[REMEMBER_ME_COOKIE], remembered);
         // Two tokens now; the new one keeps the old authenticated_at.
         let rows: Vec<(Ts,)> = sqlx::query_as("SELECT authenticated_at FROM users_tokens")
-            .fetch_all(t.state.db())
+            .fetch_all(&t.state.db)
             .await
             .unwrap();
         assert_eq!(rows.len(), 2);

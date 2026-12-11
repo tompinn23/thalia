@@ -81,7 +81,7 @@ async fn a_setting_read_as_its_used_changes_at_once_and_resets() {
     let details: Vec<String> = sqlx::query_scalar(
         "SELECT detail FROM audit_events WHERE type = 'setting_changed' ORDER BY id",
     )
-    .fetch_all(t.state.db())
+    .fetch_all(&t.state.db)
     .await
     .unwrap();
     assert_eq!(
@@ -109,7 +109,7 @@ async fn values_are_checked() {
     // Locked by the config.
     let mut config = crate::config::Config::for_test(t.dir.path());
     config.locked_settings = vec!["discovery.enabled".into()];
-    let state = AppState::new(config, t.state.db().clone());
+    let state = AppState::new(config, t.state.db.clone());
     let res = put_setting(&state, &admin, "discovery.enabled", json!("true")).await;
     assert_eq!(res.status, StatusCode::CONFLICT);
     assert_eq!(
@@ -127,11 +127,11 @@ async fn one_read_at_startup_waits_for_a_restart() {
         .json();
     assert_eq!(saved["value"], "3");
     assert_eq!(saved["pendingRestart"], true);
-    assert_ne!(t.state.settings().trickplay_workers, Some(3));
+    assert_ne!(t.state.settings.get().trickplay_workers, Some(3));
 
     // What the server's start does.
     t.state.server_settings.apply_saved().await.unwrap();
-    assert_eq!(t.state.settings().trickplay_workers, Some(3));
+    assert_eq!(t.state.settings.get().trickplay_workers, Some(3));
     let after = setting(&t.state, &admin, "trickplay.max-concurrent").await;
     assert_eq!(after["pendingRestart"], false);
 }
@@ -217,7 +217,7 @@ async fn finish_scans(state: &AppState) {
         "UPDATE scans SET status = 'completed', started_at = queued_at, finished_at = queued_at \
          WHERE status IN ('queued', 'running')",
     )
-    .execute(state.db())
+    .execute(&state.db)
     .await
     .unwrap();
 }
@@ -296,7 +296,7 @@ async fn an_admin_makes_and_changes_a_library() {
     sqlx::query("INSERT INTO scans (library_id, status, queued_at) VALUES (?, 'running', ?)")
         .bind(id)
         .bind(crate::db::TsUsec::now())
-        .execute(state.db())
+        .execute(&state.db)
         .await
         .unwrap();
     let res = t.post(&admin, &format!("{lib}/scans"), Value::Null).await;
@@ -358,7 +358,7 @@ async fn scan_events_stream_the_active_scans_then_changes() {
     let queued: Option<i64> =
         sqlx::query_scalar("SELECT id FROM scans WHERE library_id = ? AND status = 'queued'")
             .bind(id)
-            .fetch_optional(state.db())
+            .fetch_optional(&state.db)
             .await
             .unwrap();
 

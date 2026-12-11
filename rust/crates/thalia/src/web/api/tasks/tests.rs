@@ -38,7 +38,7 @@ async fn timed_scans_are_listed_soonest_first() {
         )
         .bind(name)
         .bind(minutes)
-        .execute(t.state.db())
+        .execute(&t.state.db)
         .await
         .unwrap();
     }

@@ -353,7 +353,7 @@ mod tests {
     #[tokio::test]
     async fn clients() {
         let t = crate::testing::app().await;
-        let db = t.state.db();
+        let db = &t.state.db;
         let apps = Apps::new(db.clone());
         apps.ensure_built_in_clients().await.unwrap();
         apps.ensure_built_in_clients().await.unwrap();

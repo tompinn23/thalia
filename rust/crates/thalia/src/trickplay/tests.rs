@@ -36,7 +36,7 @@ pub(crate) fn ffmpeg_ok(args: &[&str]) {
 pub(crate) async fn probe_all(state: &AppState) {
     let pool = crate::probe::Probe::with_size(1);
     let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, path FROM media_files")
-        .fetch_all(state.db())
+        .fetch_all(&state.db)
         .await
         .unwrap();
     for (id, path) in rows {
@@ -67,7 +67,7 @@ pub(crate) async fn probe_all(state: &AppState) {
                 .collect::<Vec<_>>(),
         ))
         .bind(id)
-        .execute(state.db())
+        .execute(&state.db)
         .await
         .unwrap();
     }
@@ -94,7 +94,7 @@ pub(crate) async fn scanned(
 
 pub(crate) async fn first_file(state: &AppState) -> MediaFile {
     let (id,): (i64,) = sqlx::query_as("SELECT id FROM media_files ORDER BY id LIMIT 1")
-        .fetch_one(state.db())
+        .fetch_one(&state.db)
         .await
         .unwrap();
     state.media.load_file(id).await.unwrap().unwrap()
@@ -156,7 +156,7 @@ async fn movie_with_sample(t: &TestApp, auto: bool) -> (crate::db::models::Libra
     if auto {
         sqlx::query("UPDATE libraries SET auto_trickplay = 1 WHERE id = ?")
             .bind(library.id)
-            .execute(t.state.db())
+            .execute(&t.state.db)
             .await
             .unwrap();
     }
@@ -236,10 +236,10 @@ async fn an_admin_queueing_a_library_makes_its_thumbnails_and_forgets_failures()
     small_sheets(&t.state);
     let (library, file) = movie_with_sample(&t, false).await;
     // A failure left from before: retried by the admin's request.
-    failure::record(t.state.db(), &file, "ffmpeg said no")
+    failure::record(&t.state.db, &file, "ffmpeg said no")
         .await
         .unwrap();
-    assert_eq!(failure::current(t.state.db(), None).await.unwrap().len(), 1);
+    assert_eq!(failure::current(&t.state.db, None).await.unwrap().len(), 1);
     let mut rx = t.state.events.subscribe();
 
     // Not an auto-trickplay library: the nightly queueing leaves it alone, the admin's doesn't.
@@ -252,7 +252,7 @@ async fn an_admin_queueing_a_library_makes_its_thumbnails_and_forgets_failures()
     let done = outcome(&mut rx).await;
     assert_eq!(done["outcome"], "made", "{done}");
     assert!(
-        failure::current(t.state.db(), None)
+        failure::current(&t.state.db, None)
             .await
             .unwrap()
             .is_empty()
@@ -280,7 +280,7 @@ async fn a_file_ffmpeg_fails_on_is_remembered_until_it_changes() {
     let done = outcome(&mut rx).await;
     assert_eq!(done["outcome"], "failed");
 
-    let failures = failure::current(t.state.db(), None).await.unwrap();
+    let failures = failure::current(&t.state.db, None).await.unwrap();
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].file_id, file.id);
     // Not queued again at night while the file is as it was
@@ -298,11 +298,11 @@ async fn a_file_ffmpeg_fails_on_is_remembered_until_it_changes() {
     // The file changes: the failure no longer counts.
     sqlx::query("UPDATE media_files SET size_bytes = size_bytes + 1 WHERE id = ?")
         .bind(file.id)
-        .execute(t.state.db())
+        .execute(&t.state.db)
         .await
         .unwrap();
     assert!(
-        failure::current(t.state.db(), None)
+        failure::current(&t.state.db, None)
             .await
             .unwrap()
             .is_empty()
@@ -330,7 +330,7 @@ async fn clearing_drops_the_files_waiting_and_not_the_ones_being_made() {
     )
     .await;
     let ids: Vec<(i64,)> = sqlx::query_as("SELECT id FROM media_files ORDER BY id")
-        .fetch_all(t.state.db())
+        .fetch_all(&t.state.db)
         .await
         .unwrap();
     let ids: Vec<i64> = ids.into_iter().map(|r| r.0).collect();
@@ -375,7 +375,7 @@ async fn a_file_without_thumbnails_is_a_404() {
     assert_eq!(res.status, StatusCode::NOT_FOUND);
     sqlx::query("UPDATE media_files SET streams = '[]' WHERE id = ?")
         .bind(file.id)
-        .execute(t.state.db())
+        .execute(&t.state.db)
         .await
         .unwrap();
     let res = testing::request(&t.state, Method::GET, &path, Some(&admin), None).await;

@@ -21,7 +21,7 @@ async fn a_files_segments_by_start() {
         .bind(kind)
         .bind(start)
         .bind(end)
-        .execute(t.state.db())
+        .execute(&t.state.db)
         .await
         .unwrap();
     }

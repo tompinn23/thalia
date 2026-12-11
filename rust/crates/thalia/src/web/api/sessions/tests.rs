@@ -115,7 +115,7 @@ async fn a_remux_copies_the_streams_into_segments_cut_at_the_keyframes() {
 
     let (keyframes, source): (String, String) =
         sqlx::query_as("SELECT keyframes_ms, source FROM file_keyframes")
-            .fetch_one(state.db())
+            .fetch_one(&state.db)
             .await
             .unwrap();
     assert_eq!(keyframes, "[0,2000,4000,6000,8000,10000,12000]");
@@ -148,7 +148,7 @@ async fn a_remux_whose_index_left_out_a_keyframe_reads_the_packets_and_plays_on(
     let size = std::fs::metadata(&movie.path).unwrap().len() as i64;
     let (mtime,): (String,) = sqlx::query_as("SELECT mtime FROM media_files WHERE id = ?")
         .bind(movie.file_id)
-        .fetch_one(state.db())
+        .fetch_one(&state.db)
         .await
         .unwrap();
     sqlx::query(
@@ -158,7 +158,7 @@ async fn a_remux_whose_index_left_out_a_keyframe_reads_the_packets_and_plays_on(
     .bind(movie.file_id)
     .bind(size)
     .bind(&mtime)
-    .execute(state.db())
+    .execute(&state.db)
     .await
     .unwrap();
 
@@ -171,7 +171,7 @@ async fn a_remux_whose_index_left_out_a_keyframe_reads_the_packets_and_plays_on(
 
     let (keyframes, source): (String, String) =
         sqlx::query_as("SELECT keyframes_ms, source FROM file_keyframes")
-            .fetch_one(state.db())
+            .fetch_one(&state.db)
             .await
             .unwrap();
     assert_eq!(keyframes, "[0,2000,4000,6000,8000,10000,12000]");

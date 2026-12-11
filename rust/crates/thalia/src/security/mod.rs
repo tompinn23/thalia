@@ -198,7 +198,7 @@ mod tests {
     #[tokio::test]
     async fn records_who_and_from_where() {
         let t = crate::testing::app().await;
-        let db = t.state.db();
+        let db = &t.state.db;
         let admin = crate::testing::user(&t.state, "admin", "admin").await;
         let user = crate::testing::user(&t.state, "user", "user").await;
         let scope = Scope::for_user(admin.clone()).with_ip(Some("10.0.0.1".into()));

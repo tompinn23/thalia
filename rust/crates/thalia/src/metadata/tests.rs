@@ -58,7 +58,7 @@ async fn insert_item(
     .bind(numbers.1)
     .bind(now)
     .bind(now)
-    .fetch_one(state.db())
+    .fetch_one(&state.db)
     .await
     .unwrap()
 }
@@ -74,7 +74,7 @@ async fn add_provider(state: &AppState, kind: &str, url: Option<&str>, key: &str
 async fn meta(state: &AppState, item_id: i64) -> crate::db::models::ItemMetadata {
     sqlx::query_as("SELECT * FROM item_metadata WHERE item_id = ?")
         .bind(item_id)
-        .fetch_one(state.db())
+        .fetch_one(&state.db)
         .await
         .unwrap()
 }
@@ -279,13 +279,13 @@ async fn radarr_and_fanart_fill_a_movie_and_a_bad_key_is_a_failure_not_a_crash()
     .bind(&fanart_url)
     .bind(now)
     .bind(now)
-    .execute(t.state.db())
+    .execute(&t.state.db)
     .await
     .unwrap();
     // A Sonarr with the wrong key: skipped for the whole refresh.
     add_provider(&t.state, "sonarr", Some(&radarr_url), "wrong").await;
     sqlx::query("UPDATE metadata_providers SET position = 3 WHERE kind = 'sonarr'")
-        .execute(t.state.db())
+        .execute(&t.state.db)
         .await
         .unwrap();
 
@@ -415,7 +415,7 @@ async fn provider_validation_follows_the_changeset() {
     );
 
     let local: i64 = sqlx::query_scalar("SELECT id FROM metadata_providers WHERE kind = 'local'")
-        .fetch_one(t.state.db())
+        .fetch_one(&t.state.db)
         .await
         .unwrap();
     assert!(matches!(
@@ -470,7 +470,7 @@ async fn a_scan_reads_nfo_and_artwork_beside_the_media_and_an_admin_refresh_runs
 
     let id: i64 = sqlx::query_scalar("SELECT id FROM items WHERE library_id = ?")
         .bind(lib)
-        .fetch_one(t.state.db())
+        .fetch_one(&t.state.db)
         .await
         .unwrap();
     let m = meta(&t.state, id).await;

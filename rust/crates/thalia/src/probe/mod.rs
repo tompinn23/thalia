@@ -147,10 +147,6 @@ impl From<ProbeError> for ApiError {
 /// AV_PROFILE_UNKNOWN / AV_LEVEL_UNKNOWN in libavcodec/defs.h.
 const UNKNOWN: i32 = -99;
 
-
-
-
-
 /// How a video's brightness range is encoded, from its transfer characteristic and Dolby Vision
 /// record's `dv_bl_signal_compatibility_id`. The `DolbyVision*` values say what the base layer
 /// falls back to on a player without Dolby Vision; plain `DolbyVision` (profile 5) has none, so
@@ -543,7 +539,10 @@ async fn require_cues(path: &Path) -> Result<(), ProbeError> {
     if has_cues(path).await? {
         Ok(())
     } else {
-        Err(ProbeError::failed(FailKind::NoIndex, "not Matroska with Cues"))
+        Err(ProbeError::failed(
+            FailKind::NoIndex,
+            "not Matroska with Cues",
+        ))
     }
 }
 
@@ -853,7 +852,9 @@ mod tests {
         let p = pool();
         let path = media("hlg.mkv");
         let r = p
-            .run("probe", &path, TIMEOUT, || -> native::Result<()> { panic!("boom") })
+            .run("probe", &path, TIMEOUT, || -> native::Result<()> {
+                panic!("boom")
+            })
             .await;
         assert_eq!(r, Err(ProbeError::Crashed));
         assert!(p.probe(&path).await.is_ok());

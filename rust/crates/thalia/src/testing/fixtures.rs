@@ -22,7 +22,7 @@ pub async fn library_fixture(
     paths: &[&str],
     duration_ms: i64,
 ) -> models::Library {
-    let db = state.db();
+    let db = &state.db;
     let now = Ts::now();
     let library: models::Library = sqlx::query_as(
         "INSERT INTO libraries (name, type, auto_trickplay, inserted_at, updated_at) \
@@ -160,7 +160,7 @@ pub async fn file(state: &AppState, library_id: i64, path: &str, duration_ms: i6
     .bind(now)
     .bind(now)
     .bind(now)
-    .fetch_one(state.db())
+    .fetch_one(&state.db)
     .await
     .unwrap();
     id
@@ -194,7 +194,7 @@ async fn item(
     .bind(now)
     .bind(now)
     .bind(now)
-    .fetch_one(state.db())
+    .fetch_one(&state.db)
     .await
     .unwrap();
     id
@@ -205,7 +205,7 @@ pub async fn item_id(state: &AppState, item_type: &str, title: &str) -> i64 {
     let (id,): (i64,) = sqlx::query_as("SELECT id FROM items WHERE type = ? AND title = ?")
         .bind(item_type)
         .bind(title)
-        .fetch_one(state.db())
+        .fetch_one(&state.db)
         .await
         .unwrap();
     id

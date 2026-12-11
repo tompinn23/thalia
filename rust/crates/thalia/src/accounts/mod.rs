@@ -132,7 +132,7 @@ mod tests {
     #[tokio::test]
     async fn finds_users_by_username_and_password() {
         let t = testing::app().await;
-        let accounts = Accounts::new(t.state.db().clone());
+        let accounts = Accounts::new(t.state.db.clone());
         let user = testing::user_with_password(&t.state, "alice", "user").await;
         for (name, password) in [
             ("unknown", testing::PASSWORD),
@@ -160,7 +160,7 @@ mod tests {
     #[tokio::test]
     async fn session_tokens() {
         let t = testing::app().await;
-        let db = t.state.db();
+        let db = &t.state.db;
         let accounts = Accounts::new(db.clone());
         let user = testing::user(&t.state, "erin", "user").await;
         let at = Ts::from(Utc::now() - Duration::hours(1));

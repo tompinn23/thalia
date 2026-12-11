@@ -75,7 +75,7 @@ async fn set_images(state: &AppState, item_id: i64, images: serde_json::Value) {
     .bind(item_id)
     .bind(Json(images))
     .bind(Ts::now())
-    .execute(state.db())
+    .execute(&state.db)
     .await
     .unwrap();
 }
@@ -204,7 +204,7 @@ async fn a_people_headshot_comes_from_its_url() {
             {"name": "No Photo", "kind": "actor", "role": null, "image": null},
         ])))
         .bind(f.item_id)
-        .execute(f.t.state.db())
+        .execute(&f.t.state.db)
         .await
         .unwrap();
     std::fs::copy(images_dir().join("800x400.jpg"), cached_path(&f.t, url)).unwrap();

@@ -422,7 +422,7 @@ mod tests {
 
     async fn setup() -> (testing::TestApp, Users, User, Scope) {
         let t = testing::app().await;
-        let users = Users::new(t.state.db().clone(), Accounts::new(t.state.db().clone()));
+        let users = Users::new(t.state.db.clone(), Accounts::new(t.state.db.clone()));
         let admin = testing::user(&t.state, "admin", "admin").await;
         let scope = Scope::for_user(admin.clone());
         (t, users, admin, scope)
@@ -537,7 +537,7 @@ mod tests {
     #[tokio::test]
     async fn disabling_an_account_or_setting_its_password_signs_it_out() {
         let (t, users, _admin, scope) = setup().await;
-        let db = t.state.db();
+        let db = &t.state.db;
         let user = testing::user(&t.state, "someone", "user").await;
         let token = session(db, &user).await;
         let updated = users
@@ -572,7 +572,7 @@ mod tests {
     #[tokio::test]
     async fn unchanged_values_are_no_change() {
         let (t, users, _admin, scope) = setup().await;
-        let db = t.state.db();
+        let db = &t.state.db;
         let user = testing::user(&t.state, "someone", "user").await;
         users
             .update_user(&scope, user.id, &change_role(Role::User))

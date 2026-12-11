@@ -472,19 +472,19 @@ mod tests {
             .bind(id)
             .bind(images)
             .bind(Ts::now())
-            .execute(state.db())
+            .execute(&state.db)
             .await
             .unwrap();
         }
         let (heat_file, size, mtime): (i64, i64, String) = sqlx::query_as(
             "SELECT id, size_bytes, mtime FROM media_files WHERE path = 'E:/Movies/Heat (1995)/Heat (1995).mkv'",
         )
-        .fetch_one(state.db())
+        .fetch_one(&state.db)
         .await
         .unwrap();
         sqlx::query("UPDATE media_files SET probe_error = 'Invalid data found' WHERE id = ?")
             .bind(heat_file)
-            .execute(state.db())
+            .execute(&state.db)
             .await
             .unwrap();
         sqlx::query(
@@ -495,7 +495,7 @@ mod tests {
         .bind(size)
         .bind(&mtime)
         .bind(Ts::now())
-        .execute(state.db())
+        .execute(&state.db)
         .await
         .unwrap();
 
@@ -536,7 +536,7 @@ mod tests {
         // The file changed since ffmpeg failed on it: the failure no longer counts.
         sqlx::query("UPDATE media_files SET size_bytes = 2 WHERE id = ?")
             .bind(heat_file)
-            .execute(state.db())
+            .execute(&state.db)
             .await
             .unwrap();
         assert!(

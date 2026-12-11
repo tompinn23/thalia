@@ -17,11 +17,11 @@ use std::path::Path;
 use futures::StreamExt;
 use sqlx::types::Json;
 
+use crate::db::Pool;
 use crate::db::Ts;
 use crate::db::models::{FileKeyframes, MediaFile};
 use crate::media;
 use crate::probe::{FailKind, KeyframeTimes, Probe, ProbeError};
-use crate::db::Pool;
 
 /// What keyframes are stored against: a file's id, path and version. Both the `media_files`
 /// row and `media::MediaFile` have it.
@@ -92,8 +92,10 @@ impl Keyframes {
                 return Ok(stored);
             }
             if current && stored.source == "bad_index" {
-                let read =
-                    self.probe.keyframes(Path::new(file.file_path()), stream_index as i32).await;
+                let read = self
+                    .probe
+                    .keyframes(Path::new(file.file_path()), stream_index as i32)
+                    .await;
                 return self.store(file, stream_index, "packets", read).await;
             }
         }
@@ -258,7 +260,7 @@ mod tests {
         sqlx::query("INSERT INTO libraries (name, type, inserted_at, updated_at, auto_trickplay) VALUES ('L', 'movies', ?, ?, 0)")
             .bind(now)
             .bind(now)
-            .execute(state.db())
+            .execute(&state.db)
             .await
             .unwrap();
         let meta = std::fs::metadata(path).unwrap();
@@ -271,7 +273,7 @@ mod tests {
         .bind(now)
         .bind(now)
         .bind(now)
-        .fetch_one(state.db())
+        .fetch_one(&state.db)
         .await
         .unwrap()
     }

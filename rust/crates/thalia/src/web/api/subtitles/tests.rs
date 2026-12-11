@@ -45,7 +45,7 @@ async fn setup() -> Setup {
     .bind(srt.to_str().unwrap())
     .bind(std::fs::metadata(&srt).unwrap().len() as i64)
     .bind(Ts::now())
-    .execute(t.state.db())
+    .execute(&t.state.db)
     .await
     .unwrap();
     Setup { t, admin, file }
@@ -107,7 +107,7 @@ async fn a_subtitle_file_beside_the_media_decoded_to_utf8() {
 async fn pictures_can_only_be_burned_in() {
     let s = setup().await;
     sqlx::query("UPDATE media_files SET streams = REPLACE(streams, 'subrip', 'hdmv_pgs_subtitle')")
-        .execute(s.t.state.db())
+        .execute(&s.t.state.db)
         .await
         .unwrap();
     let res = s.subtitle(3, "srt").await;

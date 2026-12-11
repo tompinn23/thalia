@@ -67,8 +67,10 @@ Rules:
 - **Background work** is started by a `spawn(&self)` (or `start`) method that the composition
   root calls once; the task holds a clone of the service.
 - **HTTP handlers** take exactly the services they use: `State(scanner): State<Scanner>`. The
-  router's state struct (`state::AppState`) only exists to hand services to handlers via
-  `axum::extract::FromRef`; nothing outside `web/`, `state.rs` and `main.rs` may name it.
+  router's state struct (`state::AppState`) is a plain `#[derive(Clone, FromRef)]` struct of
+  services. It is also the composition root: `AppState::new` builds each service once, in the
+  order of the table below, and `AppState::start` starts the background work. Nothing outside
+  `web/`, `state.rs`, `main.rs` and test helpers may name it.
 - **Tests** build the service under test (and its real dependencies) on an in-memory database
   (`db::connect_memory()`); router-level tests keep using `crate::testing`.
 
@@ -87,9 +89,9 @@ The services, bottom to top (a service may depend only on ones above it):
 | `NowPlaying` | `now_playing` | – |
 | `ServerSettings`, `ServerInfo`, `Health`, `Discovery` | `server`, `health`, `discovery` | `Pool`, `SharedSettings`, config values, `NowPlaying` |
 | `Keyframes` | `keyframes` | `Pool`, `Probe` |
-| `Scanner` (scans table, queue, timer) | `scanner` | `Pool`, `Events`, `Probe`, `Media`, `Libraries`, `Keyframes`, `Preferences` |
-| `Metadata` (refresher, providers) | `metadata` | `Pool`, `Events`, `Media`, data dir |
-| `Trickplay`, `Segments`, `ChapterImages` | their modules | `Pool`, `Events`, `Ffmpeg`, `Media`, `SharedSettings`, dirs |
+| `Metadata` (refresher, providers, images) | `metadata` | `Pool`, `Events`, `Media`, data dir |
+| `Scanner` (scans table, queue, timer) | `scanner` | `Pool`, `Events`, `Probe`, `Media`, `Libraries`, `Keyframes`, `Metadata` |
+| `Trickplay`, `Segments`, `ChapterImages`, `ImageResizer` | their modules | `Pool`, `Events`, `Ffmpeg`, `Media`, `SharedSettings`, data dir |
 | `Subtitles` | `subtitles` | `Ffmpeg`, `Media`, dirs |
 | `Capabilities`, `Transcoder` | `transcode` | `Ffmpeg`, `Probe`, `SharedSettings`, dirs |
 | `Playback` | `playback` | `Media`, `Preferences`, `Transcoder`, `Subtitles`, `NowPlaying`, `MediaTokens`, `Probe` |
