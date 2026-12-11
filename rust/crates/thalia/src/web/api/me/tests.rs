@@ -1,5 +1,5 @@
-//! The account API (account_api_test.exs, security_api_test.exs, setup_api_test.exs), and
-//! /me's preferences, continue watching and history.
+//! The account, app, audit and setup API, and /me's preferences, continue watching and
+//! history.
 
 use axum::http::Method;
 use serde_json::{Value, json};
@@ -74,7 +74,33 @@ async fn an_admin_manages_accounts() {
 
     let taken = b.post("/api/v1/users", body).await;
     assert_eq!(taken.status, 409);
-    assert_eq!(taken.json()["title"], "That username is taken");
+
+    for bad in [
+        json!({"username": "x", "password": "short", "role": "admin"}),
+        json!({"username": "a b c", "password": "a long password"}),
+        json!({"password": "a long password"}),
+    ] {
+        let res = b.post("/api/v1/users", bad.clone()).await;
+        assert_eq!(res.status, 400, "{bad}");
+        assert!(res.json()["details"]["username"].is_array(), "{bad}");
+    }
+    let res = b
+        .post(
+            "/api/v1/users",
+            json!({"username": "kaylee", "password": "a long password", "role": "owner"}),
+        )
+        .await;
+    assert_eq!(res.status, 400);
+    let admin_made = b
+        .post(
+            "/api/v1/users",
+            json!({"username": "kaylee", "password": "a long password", "role": "admin"}),
+        )
+        .await;
+    let admin_made = admin_made.json();
+    assert_eq!(admin_made["role"], "admin");
+    let kaylee = format!("/api/v1/users/{}", admin_made["id"]);
+    assert_eq!(b.delete(&kaylee).await.status, 204);
     let listed = b.get("/api/v1/users").await.json();
     assert!(
         listed
@@ -89,6 +115,27 @@ async fn an_admin_manages_accounts() {
         .await;
     assert_eq!(disabled.status, 200);
     assert_eq!(disabled.json()["disabled"], true);
+    for bad in [json!({"disabled": "maybe"}), json!({"role": "owner"})] {
+        assert_eq!(
+            b.status(Method::PATCH, &user, bad.clone()).await,
+            400,
+            "{bad}"
+        );
+    }
+    let res = b
+        .call(Method::PATCH, &user, json!({"password": "short"}))
+        .await;
+    assert_eq!(res.status, 400);
+    assert!(res.json()["details"]["password"].is_array());
+    assert_eq!(
+        b.status(
+            Method::PATCH,
+            "/api/v1/users/999999",
+            json!({"role": "admin"})
+        )
+        .await,
+        404
+    );
 
     assert_eq!(b.get(&format!("{user}/devices")).await.json(), json!([]));
     for path in ["/api/v1/users/999999/devices", "/api/v1/users/nope/devices"] {
@@ -137,10 +184,17 @@ async fn an_admin_manages_apps() {
     let body = json!({"name": "x", "type": "confidential"});
     let confidential = b.post("/api/v1/clients", body).await;
     assert_eq!(confidential.status, 400);
-    assert_eq!(
-        confidential.json()["title"],
-        r#"type is "confidential": only public clients are supported"#
-    );
+    assert!(confidential.json()["details"]["type"].is_array());
+    let body = json!({"name": "x", "redirectUris": ["http://evil.example/cb"], "scopes": ["root"]});
+    let invalid = b.post("/api/v1/clients", body).await.json();
+    assert_eq!(invalid["status"], 400);
+    assert!(invalid["details"]["redirect_uris"].is_array());
+    assert!(invalid["details"]["scopes"].is_array());
+    // The name defaults to clientId, and a device app needs no redirect.
+    let body = json!({"clientId": "tv-app", "grantTypes": [crate::apps::DEVICE_GRANT]});
+    let tv = b.post("/api/v1/clients", body).await;
+    assert_eq!(tv.status, 201);
+    assert_eq!(tv.json()["client"]["name"], "tv-app");
 
     let listed = b.get("/api/v1/clients").await.json();
     let built_in = listed
@@ -164,7 +218,10 @@ async fn changing_your_password_needs_the_current_one_and_signs_you_out() {
 
     let res = b.post("/api/v1/me/password", json!({})).await;
     assert_eq!(res.status, 400);
-    assert_eq!(res.json()["title"], "newPassword is required");
+    let short = json!({"currentPassword": PASSWORD, "newPassword": "short"});
+    let res = b.post("/api/v1/me/password", short).await;
+    assert_eq!(res.status, 400);
+    assert!(res.json()["details"]["newPassword"].is_array());
     let wrong = json!({"currentPassword": "nope", "newPassword": "another long password"});
     assert_eq!(b.post("/api/v1/me/password", wrong).await.status, 403);
     let right = json!({"currentPassword": PASSWORD, "newPassword": "another long password"});
@@ -252,7 +309,21 @@ async fn keys_are_listed_and_rotated() {
         .post("/api/v1/keys/rotate", json!({"immediate": "yes"}))
         .await;
     assert_eq!(res.status, 400);
-    assert_eq!(res.json()["title"], "immediate must be true or false");
+    // The body may be left out.
+    let res =
+        b.c.send(&t.state, Method::POST, "/api/v1/keys/rotate", None, None)
+            .await;
+    assert_eq!(res.status, 200);
+    let res = b
+        .post("/api/v1/keys/rotate", json!({"immediate": true}))
+        .await;
+    assert_eq!(res.status, 200);
+    assert!(
+        b.audit().await[0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("revoked at once")
+    );
 }
 
 // ---- setup ----
@@ -278,11 +349,19 @@ async fn the_setup_token_makes_the_first_admin_once() {
     let mut short = admin.clone();
     short["password"] = json!("short");
     assert_eq!(post_setup(&t.state, short).await.status, 400);
-    let mut bad_client = admin.clone();
-    bad_client["client"] = json!("kodi");
-    let res = post_setup(&t.state, bad_client).await;
-    assert_eq!(res.status, 400);
-    assert_eq!(res.json()["title"], "client must be an object");
+    for client in [
+        json!("kodi"),
+        json!({"name": "x", "type": "confidential"}),
+        json!({}),
+    ] {
+        let mut bad_client = admin.clone();
+        bad_client["client"] = client.clone();
+        assert_eq!(
+            post_setup(&t.state, bad_client).await.status,
+            400,
+            "{client}"
+        );
+    }
 
     let mut with_client = admin.clone();
     with_client["client"] = json!({"name": "web", "redirectUris": ["https://web.example/cb"]});
@@ -343,8 +422,8 @@ async fn me_shows_the_account_and_an_image_token() {
     // It opens artwork (GET/HEAD of image paths only).
     let grant = crate::media_tokens::Grant::Images;
     assert_eq!(
-        crate::media_tokens::verify(&t.state.config.secret_key_base, token, &grant),
-        Ok(user.id)
+        crate::media_tokens::verify(&t.state.config.secret_key_base, token, &grant).unwrap(),
+        user.id
     );
 }
 
@@ -365,11 +444,10 @@ async fn preferences_are_saved_as_three_letter_codes() {
     let res = put(json!({"audioLanguages": ["xx", "klingon"], "subtitleMode": "sometimes"})).await;
     assert_eq!(res.status, 400);
     let details = &res.json()["details"];
-    assert_eq!(
-        details["audio_languages"],
-        json!(["xx, klingon: use language codes, like en or eng"])
-    );
-    assert_eq!(details["subtitle_mode"], json!(["is invalid"]));
+    assert!(details["audio_languages"].is_array());
+    assert!(details["subtitle_mode"].is_array());
+    let res = put(json!({"audioLanguages": "eng"})).await;
+    assert_eq!(res.status, 400);
     // Unchanged.
     assert_eq!(get().await.json(), saved);
     // Left out, they're the defaults.

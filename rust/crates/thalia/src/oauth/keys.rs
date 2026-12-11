@@ -1,4 +1,4 @@
-//! The RSA keys tokens are signed with (`signing_keys`), stored as JWKs (Thalia.OAuth.Keys).
+//! The RSA keys tokens are signed with (`signing_keys`), stored as JWKs.
 //!
 //! A key is published (at `/oauth/jwks`) from when it's made, signs from `activates_at`, and
 //! verifies until `retired_at`, which may be ahead: a retiring key verifies the tokens it signed
@@ -14,7 +14,7 @@
 //!
 //! The private key is kept as JOSE wrote it: a JSON JWK with `kty`, `n`, `e`, `d`, `p`, `q`,
 //! `dp`, `dq`, `qi` (base64url, big-endian, no leading zeros). Keys are read from the database on
-//! every use, as in the Elixir code.
+//! every use.
 
 use std::collections::BTreeMap;
 

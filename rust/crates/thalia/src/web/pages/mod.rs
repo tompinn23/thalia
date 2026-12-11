@@ -1,11 +1,8 @@
 //! The few server-rendered pages that remain without the LiveView UI (askama templates in
 //! `templates/`): sign in / sign out (`/users/log-in`, `/users/log-out`), the OAuth consent page,
 //! the device-code page (`/connect`), first-run setup (`/setup`), and a minimal home page (`/`).
-//! Plain HTML forms, no JavaScript. Forms carry the session's CSRF token in `_csrf_token`, as
-//! Phoenix's `protect_from_forgery` wants.
-//!
-//! Where the LiveViews (ThaliaWeb.UserLive.Login, ConnectLive, SetupLive) updated the page in
-//! place, these post the form and render or redirect.
+//! Plain HTML forms, no JavaScript, that post and then render or redirect. Forms carry the
+//! session's CSRF token in `_csrf_token`.
 
 use askama::Template;
 use axum::body::Bytes;
@@ -14,15 +11,18 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Router, middleware};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use crate::accounts;
 use crate::device_auth::{self, Asked};
-use crate::oauth::{DecideError, Params};
+use crate::oauth::DecideError;
 use crate::security::{self, Record};
 use crate::setup;
 use crate::state::AppState;
+use crate::users::NewAccount;
 use crate::web::auth::Browser;
-use crate::web::oauth::request_params;
+use crate::web::oauth::request_form;
 
 pub fn routes(_state: AppState) -> Router<AppState> {
     Router::new()
@@ -34,7 +34,7 @@ pub fn routes(_state: AppState) -> Router<AppState> {
         .layer(middleware::map_response(secure_browser_headers))
 }
 
-// put_secure_browser_headers, for the pages and the OAuth pages' redirects alike.
+// For the pages and the OAuth pages' redirects alike.
 async fn secure_browser_headers(mut res: Response) -> Response {
     let h = res.headers_mut();
     for (name, value) in [
@@ -48,7 +48,7 @@ async fn secure_browser_headers(mut res: Response) -> Response {
     res
 }
 
-/// A 302 to `to` (Phoenix's `redirect/2`).
+/// A 302 to `to`.
 pub fn redirect(to: &str) -> Response {
     let mut res = StatusCode::FOUND.into_response();
     if let Ok(v) = HeaderValue::from_str(to) {
@@ -57,7 +57,7 @@ pub fn redirect(to: &str) -> Response {
     res
 }
 
-/// Phoenix answers a bad CSRF token with 403 (Plug.CSRFProtection.InvalidCSRFTokenError).
+/// The answer to a form without this session's CSRF token.
 pub fn invalid_csrf() -> Response {
     (StatusCode::FORBIDDEN, "Invalid CSRF token").into_response()
 }
@@ -202,8 +202,6 @@ pub struct SetupPage {
 
 into_response!(Login, Home, Consent, ErrorPage, Connect, SetupPage);
 
-// ---- require_authenticated_user ----
-
 /// Sends a signed-out browser to the sign-in page, remembering where it was going (for a GET).
 fn require_sign_in(mut browser: Browser, return_to: Option<&Uri>) -> Response {
     let session = browser.session_mut();
@@ -217,14 +215,62 @@ fn require_sign_in(mut browser: Browser, return_to: Option<&Uri>) -> Response {
     browser.respond(redirect("/users/log-in"))
 }
 
-/// The form fields, after the CSRF check.
-fn checked_form(browser: &Browser, uri: &Uri, headers: &HeaderMap, body: &[u8]) -> Option<Params> {
-    let params = request_params(uri, headers, body);
-    let presented = params
-        .get("_csrf_token")
-        .map(String::as_str)
+/// A form's fields and the CSRF token it came with.
+#[derive(Default, Deserialize)]
+struct CsrfForm<T> {
+    #[serde(rename = "_csrf_token")]
+    csrf_token: Option<String>,
+    #[serde(flatten)]
+    fields: T,
+}
+
+/// The form's fields, if it has the session's CSRF token (in `_csrf_token` or the
+/// `x-csrf-token` header).
+fn checked_form<T: DeserializeOwned + Default>(
+    browser: &Browser,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Option<T> {
+    let form: CsrfForm<T> = request_form(uri, headers, body);
+    let presented = form
+        .csrf_token
+        .as_deref()
         .or_else(|| headers.get("x-csrf-token").and_then(|v| v.to_str().ok()));
-    browser.valid_csrf(presented).then_some(params)
+    browser.valid_csrf(presented).then_some(form.fields)
+}
+
+#[derive(Default, Deserialize)]
+struct NoFields {}
+
+#[derive(Default, Deserialize)]
+struct LoginForm {
+    #[serde(rename = "user[username]", default)]
+    username: String,
+    #[serde(rename = "user[password]", default)]
+    password: String,
+    #[serde(rename = "user[remember_me]")]
+    remember_me: Option<String>,
+    #[serde(rename = "_action")]
+    action: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct ConnectForm {
+    #[serde(rename = "connect[user_code]", default)]
+    user_code: String,
+    /// "true" or "false" on the answer; absent on the code form.
+    approve: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct SetupForm {
+    #[serde(rename = "setup[token]", default)]
+    token: String,
+    #[serde(rename = "setup[username]", default)]
+    username: String,
+    #[serde(rename = "setup[password]", default)]
+    password: String,
 }
 
 // ---- pages ----
@@ -254,7 +300,6 @@ async fn login_page(mut browser: Browser) -> Response {
     browser.respond(page)
 }
 
-/// UserSessionController.create: username and password.
 async fn log_in(
     State(state): State<AppState>,
     mut browser: Browser,
@@ -262,13 +307,17 @@ async fn log_in(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(params) = checked_form(&browser, &uri, &headers, &body) else {
+    let Some(form) = checked_form::<LoginForm>(&browser, &uri, &headers, &body) else {
         return browser.respond(invalid_csrf());
     };
-    let username = params.get("user[username]").cloned().unwrap_or_default();
-    let password = params.get("user[password]").cloned().unwrap_or_default();
-    let remember_me = params.get("user[remember_me]").map(String::as_str) == Some("true");
-    let info = if params.get("_action").map(String::as_str) == Some("confirmed") {
+    let LoginForm {
+        username,
+        password,
+        remember_me,
+        action,
+    } = form;
+    let remember_me = remember_me.as_deref() == Some("true");
+    let info = if action.as_deref() == Some("confirmed") {
         "User confirmed successfully."
     } else {
         "Welcome back!"
@@ -324,9 +373,8 @@ fn server_error(e: impl std::fmt::Display) -> Response {
     (StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong").into_response()
 }
 
-/// UserSessionController.delete.
 async fn log_out(mut browser: Browser, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
-    if checked_form(&browser, &uri, &headers, &body).is_none() {
+    if checked_form::<NoFields>(&browser, &uri, &headers, &body).is_none() {
         return browser.respond(invalid_csrf());
     }
     browser.session_mut().flash.info = Some("Logged out successfully.".into());
@@ -373,18 +421,15 @@ async fn connect(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(params) = checked_form(&browser, &uri, &headers, &body) else {
+    let Some(form) = checked_form::<ConnectForm>(&browser, &uri, &headers, &body) else {
         return browser.respond(invalid_csrf());
     };
     let Some(scope) = browser.scope() else {
         return require_sign_in(browser, None);
     };
-    let code = params
-        .get("connect[user_code]")
-        .map(|c| c.trim().to_string())
-        .unwrap_or_default();
-    match params.get("approve") {
-        None => match device_auth::lookup(state.db(), &scope, &code).await {
+    let code = form.user_code.trim().to_string();
+    match form.approve {
+        None => match device_auth::lookup(state.db(), &scope.user, &code).await {
             Ok(Some(asked)) => {
                 let mut page = connect_view(&mut browser, code);
                 page.asked = Some(asked);
@@ -453,28 +498,23 @@ async fn create_admin(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(params) = checked_form(&browser, &uri, &headers, &body) else {
+    let Some(form) = checked_form::<SetupForm>(&browser, &uri, &headers, &body) else {
         return browser.respond(invalid_csrf());
     };
-    let field = |name: &str| params.get(&format!("setup[{name}]")).cloned();
-    let mut attrs = serde_json::Map::new();
-    for name in ["token", "username", "password"] {
-        if let Some(v) = field(name) {
-            attrs.insert(name.into(), v.into());
-        }
-    }
+    let account = NewAccount {
+        username: form.username,
+        password: form.password,
+    };
     let ip = browser.ip.clone();
-    match setup::create_admin(&state, &attrs, ip.as_deref()).await {
+    match setup::create_admin(&state, &form.token, &account, None, ip.as_deref()).await {
         Ok(_) => {
             browser.session_mut().flash.info =
                 Some("Admin created. Sign in to add your first library.".into());
             browser.respond(redirect("/users/log-in"))
         }
         Err(e) => {
-            browser.session_mut().flash.error = Some(e.message());
-            let token = field("token").unwrap_or_default();
-            let username = field("username").unwrap_or_default();
-            match setup_view(&state, &mut browser, token, username).await {
+            browser.session_mut().flash.error = Some(e.to_string());
+            match setup_view(&state, &mut browser, form.token, account.username).await {
                 Ok(page) => browser.respond(page),
                 Err(e) => browser.respond(server_error(e)),
             }

@@ -1,4 +1,4 @@
-//! RS256 JSON Web Tokens (RFC 7519): Thalia.OAuth.JWT.
+//! RS256 JSON Web Tokens (RFC 7519).
 //!
 //! A JWT is three base64url parts joined by dots: a header (`alg`, `typ`, `kid`), the claims,
 //! and a signature over the first two.

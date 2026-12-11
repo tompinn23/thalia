@@ -1,7 +1,6 @@
-//! Port of lib/thalia/media_tokens.ex.
-//!
-//! Tokens for media URLs: the `?t=` that players which can't send an `Authorization` header
-//! (HLS players, `<video>`, `<img>`, TVs, cast receivers, mpv) carry instead.
+//! Port of lib/thalia/media_tokens.ex: tokens for media URLs, the `?t=` that players which
+//! can't send an `Authorization` header (HLS players, `<video>`, `<img>`, TVs, cast receivers,
+//! mpv) carry instead.
 //!
 //! ```text
 //! v1.<kid>.<grant>.<iat>.<uid>.<mac>
@@ -20,7 +19,6 @@
 //! 1000 iterations, 32 bytes, salt "thalia media tokens"); `kid` names it, so a changed secret
 //! refuses old tokens as signed with an unknown key. Same key and format as the Elixir server,
 //! so tokens it issued keep working.
-//!
 
 use std::sync::{LazyLock, Mutex};
 
@@ -94,12 +92,31 @@ impl Grant {
     }
 }
 
+/// Why a media token was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum MediaTokenError {
+    #[error("malformed media token")]
+    Malformed,
+    #[error("media token is not for this URL")]
+    WrongUrl,
+    #[error("media token signed with an unknown key")]
+    UnknownKey,
+    #[error("media token issued in the future")]
+    FromTheFuture,
+    #[error("media token expired")]
+    Expired,
+    #[error("account disabled")]
+    Disabled,
+    #[error("no such account")]
+    NoAccount,
+}
+
 /// The derived key and its `kid`, per secret (derived once; PBKDF2 is slow on purpose).
 /// (secret_key_base, kid, key).
 type DerivedKeys = Vec<(String, String, [u8; 32])>;
 static KEYS: LazyLock<Mutex<DerivedKeys>> = LazyLock::new(|| Mutex::new(vec![]));
 
-/// `{kid, key}` for a `secret_key_base`.
+/// The `kid` and key for a `secret_key_base`.
 pub fn key(secret_key_base: &str) -> (String, [u8; 32]) {
     let mut keys = KEYS.lock().unwrap();
     if let Some((_, kid, key)) = keys.iter().find(|(s, _, _)| s == secret_key_base) {
@@ -155,34 +172,35 @@ pub fn issue_images(secret_key_base: &str, user_id: i64) -> (String, Ts) {
 
 /// The user a token was issued to, when it's valid for `grant` (what the request's path needs,
 /// [`grant_for_path`]); else why not.
-pub fn verify(secret_key_base: &str, token: &str, grant: &Grant) -> Result<i64, &'static str> {
+pub fn verify(secret_key_base: &str, token: &str, grant: &Grant) -> Result<i64, MediaTokenError> {
+    use MediaTokenError::*;
     let (kid, key) = key(secret_key_base);
     if !SHAPE.is_match(token) {
-        return Err("malformed media token");
+        return Err(Malformed);
     }
     let parts: Vec<&str> = token.split('.').collect();
     let [_, token_kid, code, iat, user_id, token_mac] = parts.as_slice() else {
-        return Err("malformed media token");
+        return Err(Malformed);
     };
     if *code != grant.code() {
-        return Err("media token is not for this URL");
+        return Err(WrongUrl);
     }
     if *token_kid != kid {
-        return Err("media token signed with an unknown key");
+        return Err(UnknownKey);
     }
-    let iat: i64 = iat.parse().map_err(|_| "malformed media token")?;
-    let user_id: i64 = user_id.parse().map_err(|_| "malformed media token")?;
+    let iat: i64 = iat.parse().map_err(|_| Malformed)?;
+    let user_id: i64 = user_id.parse().map_err(|_| Malformed)?;
     // Compared as text, so a token has one spelling; in constant time, so how much of a guess
     // matched doesn't show in how long a refusal takes.
     if !secure_compare(token_mac, mac(&key, grant, iat, user_id)) {
-        return Err("media token is not for this URL");
+        return Err(WrongUrl);
     }
     let now = Utc::now().timestamp();
     if iat > now + CLOCK_SKEW_S {
-        return Err("media token issued in the future");
+        return Err(FromTheFuture);
     }
     if now > iat + grant.lifetime() + CLOCK_SKEW_S {
-        return Err("media token expired");
+        return Err(Expired);
     }
     Ok(user_id)
 }
@@ -194,15 +212,15 @@ pub async fn authenticate(
     secret_key_base: &str,
     token: &str,
     grant: &Grant,
-) -> Result<User, &'static str> {
+) -> Result<User, MediaTokenError> {
     let user_id = verify(secret_key_base, token, grant)?;
     match crate::accounts::get_user(db, user_id).await {
         Ok(Some(u)) if !u.disabled => Ok(u),
-        Ok(Some(_)) => Err("account disabled"),
-        Ok(None) => Err("no such account"),
+        Ok(Some(_)) => Err(MediaTokenError::Disabled),
+        Ok(None) => Err(MediaTokenError::NoAccount),
         Err(e) => {
             tracing::error!(error = %e, "media token: reading the user failed");
-            Err("no such account")
+            Err(MediaTokenError::NoAccount)
         }
     }
 }
@@ -252,7 +270,7 @@ mod tests {
     const SECRET: &str = "test-secret-key-base-that-is-at-least-sixty-four-bytes-long-0123456789";
 
     #[test]
-    fn derives_the_key_as_plug_crypto_does() {
+    fn derives_the_key_as_the_elixir_server_does() {
         // Computed with Python's hashlib (PBKDF2-HMAC-SHA256, 1000 iterations) and hmac.
         let (kid, key) = key(SECRET);
         assert_eq!(
@@ -272,29 +290,29 @@ mod tests {
         assert_eq!(verify(SECRET, &token, &Grant::File(42)), Ok(7));
         assert_eq!(
             verify(SECRET, &token, &Grant::File(43)),
-            Err("media token is not for this URL")
+            Err(MediaTokenError::WrongUrl)
         );
         assert_eq!(
             verify(SECRET, &token, &Grant::Trickplay(42)),
-            Err("media token is not for this URL")
+            Err(MediaTokenError::WrongUrl)
         );
         assert_eq!(
             verify("another secret", &token, &Grant::File(42)),
-            Err("media token signed with an unknown key")
+            Err(MediaTokenError::UnknownKey)
         );
         assert_eq!(
             verify(SECRET, "nonsense", &Grant::File(42)),
-            Err("malformed media token")
+            Err(MediaTokenError::Malformed)
         );
         let old = issue_at(SECRET, &Grant::File(42), 7, 1_700_000_000);
         assert_eq!(
             verify(SECRET, &old, &Grant::File(42)),
-            Err("media token expired")
+            Err(MediaTokenError::Expired)
         );
         let future = issue_at(SECRET, &Grant::File(42), 7, Utc::now().timestamp() + 600);
         assert_eq!(
             verify(SECRET, &future, &Grant::File(42)),
-            Err("media token issued in the future")
+            Err(MediaTokenError::FromTheFuture)
         );
         let (images, expires) = issue_images(SECRET, 7);
         assert_eq!(verify(SECRET, &images, &Grant::Images), Ok(7));

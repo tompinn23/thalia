@@ -1,17 +1,14 @@
-//! Port of lib/thalia/security.ex, security/*.ex (signing keys, audit log).
+//! Port of lib/thalia/security.ex: signing keys and the audit log (admin).
 //!
-//! Signing keys and the audit log (admin). The contexts record what happens where it happens
-//! ([`record`]): sign-ins, account and device changes, apps, key rotations, settings, reused
-//! refresh tokens and replayed codes. Events are kept for 90 days; older ones are deleted as new
-//! ones come.
+//! The domain modules record what happens where it happens ([`record`]): sign-ins, account and
+//! device changes, apps, key rotations, settings, reused refresh tokens and replayed codes.
+//! Events are kept for 90 days; older ones are deleted as new ones come.
 //!
-//! Audit event types (Thalia.Security.AuditEvent): setup, sign_in, sign_in_failed,
-//! signed_out_everywhere, user_created, user_deleted, role_changed, user_disabled, user_enabled,
+//! Audit event types: setup, sign_in, sign_in_failed, signed_out_everywhere, user_created, user_deleted, role_changed, user_disabled, user_enabled,
 //! password_changed, device_approved, device_denied, device_revoked, refresh_token_reused,
 //! code_replayed, client_created, client_deleted, keys_rotated, setting_changed. `user_id` is
 //! whom it concerns, with their `username` as it was; `actor_id` who did it, when someone else
 //! did (an admin). `ip` is the client's address, where the request had one.
-//!
 
 use chrono::{Duration, Utc};
 use serde::Serialize;
@@ -25,20 +22,7 @@ use crate::web::params::Page;
 
 const KEEP_DAYS: i64 = 90;
 
-const ALARMING: &[&str] = &[
-    "sign_in_failed",
-    "sign_in_throttled",
-    "refresh_token_reused",
-    "code_replayed",
-    "device_denied",
-];
-
-/// Audit event types worth highlighting.
-pub fn alarming(event_type: &str) -> bool {
-    ALARMING.contains(&event_type)
-}
-
-/// The options of `Security.record/2`.
+/// What an audit event says, besides its type.
 #[derive(Clone, Debug, Default)]
 pub struct Record<'a> {
     /// The account it concerns.
@@ -116,7 +100,7 @@ pub struct AuditPage {
     pub offset: i64,
 }
 
-pub async fn list_audit_events(db: &Pool, _scope: &Scope, page: Page) -> sqlx::Result<AuditPage> {
+pub async fn list_audit_events(db: &Pool, page: Page) -> sqlx::Result<AuditPage> {
     let items = sqlx::query_as::<_, AuditEvent>(
         "SELECT * FROM audit_events ORDER BY inserted_at DESC, id DESC LIMIT ? OFFSET ?",
     )
@@ -135,8 +119,8 @@ pub async fn list_audit_events(db: &Pool, _scope: &Scope, page: Page) -> sqlx::R
     })
 }
 
-/// A signing key (Thalia.Security.Key), the API's `KeyInfo`. Published at `created_at`, signs
-/// from `activates_at`, verifies until `retired_at` (None while current).
+/// A signing key, the API's `KeyInfo`. Published at `created_at`, signs from `activates_at`,
+/// verifies until `retired_at` (None while current).
 #[derive(Clone, Debug, Serialize)]
 pub struct Key {
     pub kid: String,
@@ -145,26 +129,6 @@ pub struct Key {
     pub created_at: Ts,
     pub activates_at: Ts,
     pub retired_at: Option<Ts>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeyState {
-    Signing,
-    Pending,
-    Retiring,
-    Retired,
-}
-
-impl Key {
-    /// Where a key is in its life, worked out from its times.
-    pub fn state(&self, now: Ts) -> KeyState {
-        match self.retired_at {
-            Some(at) if at <= now => KeyState::Retired,
-            Some(_) => KeyState::Retiring,
-            None if self.activates_at > now => KeyState::Pending,
-            None => KeyState::Signing,
-        }
-    }
 }
 
 impl From<SigningKey> for Key {
@@ -180,7 +144,7 @@ impl From<SigningKey> for Key {
 }
 
 /// The signing keys, newest first: signing, pending and retiring ones.
-pub async fn list_keys(db: &Pool, _scope: &Scope) -> sqlx::Result<Vec<Key>> {
+pub async fn list_keys(db: &Pool) -> sqlx::Result<Vec<Key>> {
     Ok(keys::list(db).await?.into_iter().map(Key::from).collect())
 }
 
@@ -261,7 +225,6 @@ mod tests {
         .unwrap();
         let page = list_audit_events(
             db,
-            &scope,
             Page {
                 limit: 10,
                 offset: 0,
@@ -280,7 +243,5 @@ mod tests {
         assert_eq!(created.user_id, Some(user.id));
         assert_eq!(created.actor_id, Some(admin.id));
         assert_eq!(created.ip.as_deref(), Some("10.0.0.1"));
-        assert!(alarming("sign_in_failed"));
-        assert!(!alarming("sign_in"));
     }
 }

@@ -1,4 +1,4 @@
-//! The OAuth 2 / OpenID Connect server's endpoints (ThaliaWeb.OAuth):
+//! The OAuth 2 / OpenID Connect server's endpoints:
 //! `/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server`, `/oauth/jwks`
 //! (cached 5 minutes), `/oauth/token`, `/oauth/device_authorization`, `/oauth/revoke`
 //! (no-store), `/oauth/authorize` and `/oauth/device` (browser pages), `/oauth/userinfo` (bearer).
@@ -11,10 +11,11 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router, middleware};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::oauth::{self, OAuthError, Params, uri};
+use crate::oauth::{self, DeviceRequest, OAuthError, Params, RevokeRequest, TokenRequest, uri};
 use crate::scope::Scope;
 use crate::state::AppState;
 use crate::web::{auth, no_store};
@@ -45,8 +46,8 @@ pub fn routes(state: AppState) -> Router<AppState> {
     public.merge(apps).merge(bearer).merge(browser)
 }
 
-/// A request's params as Phoenix merges them: the query, then a form (or JSON object) body over
-/// it. Only string values are kept, as the OAuth endpoints only read strings.
+/// A request's params: the query, then a form (or JSON object) body over it. Only string values
+/// are kept, as the OAuth endpoints and the pages only read strings.
 pub(crate) fn request_params(uri: &Uri, headers: &HeaderMap, body: &[u8]) -> Params {
     let mut params = uri.query().map(uri::decode_query).unwrap_or_default();
     let content_type = headers
@@ -67,6 +68,19 @@ pub(crate) fn request_params(uri: &Uri, headers: &HeaderMap, body: &[u8]) -> Par
     params
 }
 
+/// [`request_params`] read into `T`, a struct of optional (or defaulted) strings. Anything that
+/// doesn't fit is left out, as a missing parameter is.
+pub(crate) fn request_form<T: DeserializeOwned + Default>(
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> T {
+    let params = request_params(uri, headers, body);
+    serde_json::to_value(params)
+        .and_then(serde_json::from_value)
+        .unwrap_or_default()
+}
+
 fn metadata_json(issuer: &str) -> Value {
     json!({
         "issuer": issuer,
@@ -80,7 +94,7 @@ fn metadata_json(issuer: &str) -> Value {
         "scopes_supported": crate::apps::scopes(),
         "response_types_supported": ["code"],
         "response_modes_supported": ["query"],
-        "grant_types_supported": crate::apps::grant_types(),
+        "grant_types_supported": crate::apps::GRANT_TYPES,
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
         "revocation_endpoint_auth_methods_supported": ["none"],
@@ -135,18 +149,18 @@ async fn token(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let params = request_params(&uri, &headers, &body);
+    let req: TokenRequest = request_form(&uri, &headers, &body);
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
     let ip = peer_ip(connect);
-    match oauth::token(&state, &params, user_agent, ip.as_deref()).await {
+    match oauth::token(&state, &req, user_agent, ip.as_deref()).await {
         Ok(tokens) => Json(tokens).into_response(),
         Err(e) => oauth_error(e),
     }
 }
 
-/// `conn.host`: the Host header without its port.
+/// The host the request was sent to, without its port.
 fn request_host(headers: &HeaderMap, uri: &Uri) -> Option<String> {
     if let Some(host) = uri.host() {
         return Some(
@@ -170,9 +184,9 @@ async fn device_authorization(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let params = request_params(&uri, &headers, &body);
+    let req: DeviceRequest = request_form(&uri, &headers, &body);
     let host = request_host(&headers, &uri);
-    match oauth::start_device(&state, &params, host.as_deref()).await {
+    match oauth::start_device(&state, &req, host.as_deref()).await {
         Ok(device) => Json(device).into_response(),
         Err(e) => oauth_error(e),
     }
@@ -185,8 +199,8 @@ async fn revoke(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let params = request_params(&uri, &headers, &body);
-    match oauth::revoke(state.db(), &params).await {
+    let req: RevokeRequest = request_form(&uri, &headers, &body);
+    match oauth::revoke(state.db(), &req).await {
         Ok(()) => StatusCode::OK.into_response(),
         Err(e) => oauth_error(e),
     }

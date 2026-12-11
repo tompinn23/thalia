@@ -1,5 +1,5 @@
-//! The bits of Elixir's `URI` the OAuth code relies on: splitting a URI into its parts
-//! (`URI.new/1`), and `URI.encode_query/1` / `URI.decode_query/1` (www-form encoding).
+//! What the OAuth code needs of URIs: splitting one into its parts, and www-form encoding of
+//! query strings.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -31,7 +31,7 @@ static SCHEME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9+\-.]*$").unwrap());
 
 impl Uri {
-    /// `URI.new/1`: None for something that isn't a URI (spaces, a bad scheme or port ...).
+    /// None for something that isn't a URI (spaces, a bad scheme or port ...).
     pub fn new(s: &str) -> Option<Uri> {
         if !ALLOWED.is_match(s) {
             return None;
@@ -79,7 +79,7 @@ impl Uri {
     }
 }
 
-/// `URI.encode_www_form/1`: unreserved characters as they are, spaces as `+`, the rest
+/// Unreserved characters as they are, spaces as `+`, the rest
 /// percent-encoded.
 pub fn encode_www_form(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -95,7 +95,7 @@ pub fn encode_www_form(s: &str) -> String {
     out
 }
 
-/// `URI.encode_query/1` of a map: keys in order (Elixir's small maps are sorted).
+/// A query string of `params`, keys in order.
 pub fn encode_query(params: &BTreeMap<String, String>) -> String {
     params
         .iter()
@@ -104,7 +104,7 @@ pub fn encode_query(params: &BTreeMap<String, String>) -> String {
         .join("&")
 }
 
-/// `URI.decode_www_form/1`, lenient: a broken escape is kept as it is.
+/// Decodes www-form text, leniently: a broken escape is kept as it is.
 pub fn decode_www_form(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -129,7 +129,7 @@ pub fn decode_www_form(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// `URI.decode_query/1`: the last value of a repeated key wins.
+/// A query string's params; the last value of a repeated key wins.
 pub fn decode_query(query: &str) -> BTreeMap<String, String> {
     query
         .split('&')
@@ -146,7 +146,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_like_elixir() {
+    fn parses_uris() {
         let u = Uri::new("http://evil@127.0.0.1:5000/cb?x=1#f").unwrap();
         assert_eq!(u.scheme.as_deref(), Some("http"));
         assert_eq!(u.userinfo.as_deref(), Some("evil"));

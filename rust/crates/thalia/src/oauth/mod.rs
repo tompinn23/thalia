@@ -1,6 +1,4 @@
-//! Port of lib/thalia/oauth.ex, oauth/*.ex.
-//!
-//! thalia's OAuth 2.0 / OpenID Connect server: the authorization code flow with PKCE (RFC
+//! Port of lib/thalia/oauth.ex: thalia's OAuth 2.0 / OpenID Connect server: the authorization code flow with PKCE (RFC
 //! 7636), refresh tokens that rotate, and the device flow (RFC 8628). Public clients only: no
 //! client secrets.
 //!
@@ -22,7 +20,6 @@
 //!   sign-in) is revoked.
 //! * **id_token**: with the `openid` scope, a JWT (`typ: JWT`) saying who signed in, for the
 //!   client (`aud` is its client_id).
-//!
 
 pub mod jwt;
 pub mod keys;
@@ -30,8 +27,8 @@ pub mod uri;
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Duration, Utc};
-use serde::Serialize;
+use chrono::{Duration, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::types::Json;
 
@@ -55,8 +52,36 @@ pub const REFRESH_TOKEN_TTL: i64 = 60 * 60 * 24 * 90;
 // (RFC 8628 §6.1).
 const USER_CODE_ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ0123456789";
 
-/// Request params as the OAuth endpoints get them (query or form): one string per name.
+/// An `/oauth/authorize` request's params, kept whole: the sign-in and consent pages pass them
+/// on.
 pub type Params = BTreeMap<String, String>;
+
+/// A `/oauth/token` request. What each grant needs is checked by that grant.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct TokenRequest {
+    pub grant_type: Option<String>,
+    pub client_id: Option<String>,
+    pub code: Option<String>,
+    pub redirect_uri: Option<String>,
+    pub code_verifier: Option<String>,
+    pub refresh_token: Option<String>,
+    pub device_code: Option<String>,
+    pub scope: Option<String>,
+}
+
+/// A `/oauth/device_authorization` request.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct DeviceRequest {
+    pub client_id: Option<String>,
+    pub scope: Option<String>,
+}
+
+/// A `/oauth/revoke` request.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct RevokeRequest {
+    pub client_id: Option<String>,
+    pub token: Option<String>,
+}
 
 /// An error for the client: an RFC 6749 §5.2 code and a description.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -236,7 +261,6 @@ fn check_authorize_params(client: &Client, params: &Params) -> OResult<Vec<Strin
 }
 
 fn parse_max_age(value: &str) -> Option<i64> {
-    // Integer.parse: an optional sign and digits, and nothing after.
     value.parse::<i64>().ok().filter(|n| *n >= 0)
 }
 
@@ -355,23 +379,23 @@ pub struct Tokens {
     pub id_token: Option<String>,
 }
 
-/// Answers a `/oauth/token` request (its form params) with tokens or an error. `user_agent` is
+/// Answers a `/oauth/token` request with tokens or an error. `user_agent` is
 /// remembered with refresh tokens, for the Devices pages; `ip`, the client's address, goes in
 /// the audit log with a replayed code or a reused refresh token.
 pub async fn token(
     state: &AppState,
-    params: &Params,
+    req: &TokenRequest,
     user_agent: Option<&str>,
     ip: Option<&str>,
 ) -> OResult<Tokens> {
     let db = state.db();
-    let grant_type = params.get("grant_type").map(String::as_str);
-    let client = token_client(db, params.get("client_id")).await?;
+    let grant_type = req.grant_type.as_deref();
+    let client = token_client(db, req.client_id.as_deref()).await?;
     check_grant(&client, grant_type)?;
     let ctx = Ctx {
         state,
         client: &client,
-        params,
+        req,
         user_agent,
         ip,
     };
@@ -389,19 +413,13 @@ pub async fn token(
 struct Ctx<'a> {
     state: &'a AppState,
     client: &'a Client,
-    params: &'a Params,
+    req: &'a TokenRequest,
     user_agent: Option<&'a str>,
     ip: Option<&'a str>,
 }
 
-impl Ctx<'_> {
-    fn param(&self, name: &str) -> Option<&str> {
-        self.params.get(name).map(String::as_str)
-    }
-}
-
-async fn token_client(db: &Pool, client_id: Option<&String>) -> OResult<Client> {
-    apps::get_client(db, client_id.map(String::as_str))
+async fn token_client(db: &Pool, client_id: Option<&str>) -> OResult<Client> {
+    apps::get_client(db, client_id)
         .await
         .map_err(db_error)?
         .ok_or_else(|| OAuthError::new("invalid_client", "Unknown client_id"))
@@ -409,7 +427,7 @@ async fn token_client(db: &Pool, client_id: Option<&String>) -> OResult<Client> 
 
 fn check_grant(client: &Client, grant_type: Option<&str>) -> OResult<()> {
     let grant_type = grant_type.unwrap_or_default();
-    if !apps::grant_types().contains(&grant_type) {
+    if !apps::GRANT_TYPES.contains(&grant_type) {
         return Err(OAuthError::new(
             "unsupported_grant_type",
             "Unknown grant_type",
@@ -433,14 +451,14 @@ async fn grant_code(ctx: Ctx<'_>) -> OResult<Tokens> {
     let code: OAuthAuthorizationCode = find_by_hash(
         db,
         "SELECT * FROM oauth_authorization_codes WHERE code_hash = ?",
-        ctx.param("code"),
+        ctx.req.code.as_deref(),
     )
     .await?;
     same_client(&code.client_id, ctx.client)?;
     claim_code(&ctx, &code, &family_id).await?;
     not_expired(code.expires_at, "invalid_grant", "The code has expired")?;
-    check_redirect_uri(&code, ctx.client, ctx.param("redirect_uri"))?;
-    check_pkce(ctx.param("code_verifier"), &code.code_challenge)?;
+    check_redirect_uri(&code, ctx.client, ctx.req.redirect_uri.as_deref())?;
+    check_pkce(ctx.req.code_verifier.as_deref(), &code.code_challenge)?;
     let user = active_user(db, Some(code.user_id), None).await?;
     issue_tokens(
         &ctx,
@@ -543,13 +561,13 @@ async fn grant_refresh(ctx: Ctx<'_>) -> OResult<Tokens> {
     let token: OAuthRefreshToken = find_by_hash(
         db,
         "SELECT * FROM oauth_refresh_tokens WHERE token_hash = ?",
-        ctx.param("refresh_token"),
+        ctx.req.refresh_token.as_deref(),
     )
     .await?;
     same_client(&token.client_id, ctx.client)?;
     usable_refresh_token(&ctx, &token).await?;
     let user = active_user(db, Some(token.user_id), Some(&token.family_id)).await?;
-    let scopes = narrow_scopes(&token.scopes.0, ctx.param("scope"))?;
+    let scopes = narrow_scopes(&token.scopes.0, ctx.req.scope.as_deref())?;
     claim_refresh_token(&ctx, &token).await?;
     // Re-check against the role: an admin made a user since the sign-in loses admin scopes at
     // the next refresh.
@@ -660,7 +678,7 @@ async fn grant_device(ctx: Ctx<'_>) -> OResult<Tokens> {
     let device: OAuthDeviceCode = find_by_hash(
         db,
         "SELECT * FROM oauth_device_codes WHERE device_code_hash = ?",
-        ctx.param("device_code"),
+        ctx.req.device_code.as_deref(),
     )
     .await?;
     same_client(&device.client_id, ctx.client)?;
@@ -887,13 +905,13 @@ pub struct DeviceStart {
 /// Otherwise, or when the Host header names somewhere else, it's on the issuer.
 pub async fn start_device(
     state: &AppState,
-    params: &Params,
+    req: &DeviceRequest,
     host: Option<&str>,
 ) -> OResult<DeviceStart> {
     let db = state.db();
-    let client = token_client(db, params.get("client_id")).await?;
+    let client = token_client(db, req.client_id.as_deref()).await?;
     check_grant(&client, Some(DEVICE_GRANT))?;
-    let scopes = requested_scopes(&client, params.get("scope").map(String::as_str))?;
+    let scopes = requested_scopes(&client, req.scope.as_deref())?;
     let (device_code, hash) = new_secret();
     let user_code = insert_device_code(db, &client, &scopes, &hash).await?;
     let base = crate::server::endpoints(state)
@@ -1076,12 +1094,12 @@ fn new_user_code() -> String {
 /// Revokes a refresh token and the rest of its family (RFC 7009). Unknown tokens are fine: the
 /// answer is the same, so it can't be used to test whether a token exists. Access tokens can't
 /// be recalled; they expire.
-pub async fn revoke(db: &Pool, params: &Params) -> OResult<()> {
-    let client = token_client(db, params.get("client_id")).await?;
+pub async fn revoke(db: &Pool, req: &RevokeRequest) -> OResult<()> {
+    let client = token_client(db, req.client_id.as_deref()).await?;
     let token: OResult<OAuthRefreshToken> = find_by_hash(
         db,
         "SELECT * FROM oauth_refresh_tokens WHERE token_hash = ?",
-        params.get("token").map(String::as_str),
+        req.token.as_deref(),
     )
     .await;
     if let Ok(token) = token
@@ -1232,11 +1250,6 @@ fn not_expired(expires_at: Ts, error: &str, description: &str) -> OResult<()> {
 // When the user last typed their password (for the id_token's auth_time).
 fn auth_time(authenticated_at: Option<Ts>) -> Ts {
     authenticated_at.unwrap_or_else(Ts::now)
-}
-
-/// A unix time as stored.
-pub fn ts_from_unix(secs: i64) -> Ts {
-    Ts::from(DateTime::from_timestamp(secs, 0).unwrap_or_default())
 }
 
 #[cfg(test)]
