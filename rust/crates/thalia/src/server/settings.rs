@@ -457,7 +457,7 @@ pub async fn apply_saved(state: &AppState) -> anyhow::Result<()> {
             },
         }
     }
-    *state.settings.write().unwrap() = settings;
+    state.settings.set(settings);
     Ok(())
 }
 
@@ -562,7 +562,7 @@ pub async fn save(
     }
     if !d.restart {
         let value = parsed.unwrap_or_else(|| get(&defaults(), key));
-        put(&mut state.settings.write().unwrap(), key, value);
+        state.settings.update(|s| put(s, key, value));
     }
     let saved = saved(state).await?;
     Ok(setting(state, d, &saved))

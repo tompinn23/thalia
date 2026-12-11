@@ -91,8 +91,8 @@ pub fn hostname() -> String {
         .unwrap_or_else(|| "localhost".into())
 }
 
-/// The server settings (Thalia.Server.Settings `@definitions`), as the server runs with them now:
-/// defaults, overridden by admins' saved values. Read through `AppState::settings()`.
+/// The server settings, as the server runs with them now: defaults, overridden by admins' saved
+/// values. Services that read them hold a [`SharedSettings`].
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Settings {
     pub server_name: String,
@@ -141,5 +141,28 @@ impl Default for Settings {
                 chrono::NaiveTime::from_hms_opt(6, 0, 0).unwrap(),
             ),
         }
+    }
+}
+
+/// The live settings, shared by the services that read them. Cheap to clone; `get` returns a
+/// copy, so a reader never holds the lock across an await.
+#[derive(Clone, Default)]
+pub struct SharedSettings(std::sync::Arc<std::sync::RwLock<Settings>>);
+
+impl SharedSettings {
+    pub fn new(settings: Settings) -> Self {
+        SharedSettings(std::sync::Arc::new(std::sync::RwLock::new(settings)))
+    }
+
+    pub fn get(&self) -> Settings {
+        self.0.read().unwrap().clone()
+    }
+
+    pub fn set(&self, settings: Settings) {
+        *self.0.write().unwrap() = settings;
+    }
+
+    pub fn update(&self, f: impl FnOnce(&mut Settings)) {
+        f(&mut self.0.write().unwrap());
     }
 }

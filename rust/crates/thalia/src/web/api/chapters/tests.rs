@@ -63,7 +63,7 @@ async fn a_files_chapters_in_order_with_pictures_once_made() {
     let t = testing::app().await;
     let admin = testing::user(&t.state, "admin", "admin").await;
     // The background queue is off here, so the pictures are made below.
-    t.state.settings.write().unwrap().chapter_images_enabled = false;
+    t.state.settings.update(|s| s.chapter_images_enabled = false);
     let file = clip(&t).await;
     let url = format!("/api/v1/files/{}/chapters?mediaTokens=true", file.id);
 

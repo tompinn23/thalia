@@ -30,6 +30,71 @@ validation messages: keep them short and sensible, not necessarily Ecto's.
 - Mirroring Elixir helper modules one-to-one when the Rust standard library, `serde`, or an
   existing crate helper already does the job.
 
+## Architecture: services, not a state bag
+
+Each part of the server is a **service struct that owns its dependencies**, passed in to its
+`new`, and its operations are **methods**. There is no global state object that domain code
+reaches into.
+
+```rust
+#[derive(Clone)]
+pub struct Scanner { db: Pool, probe: Probe, libraries: Libraries, events: Events, inner: Arc<Inner> }
+
+impl Scanner {
+    pub fn new(db: Pool, probe: Probe, libraries: Libraries, events: Events) -> Self { .. }
+    pub async fn queue_scan(&self, library_id: i64) -> Result<Scan, ScanError> { .. }
+    /// Background loop(s); called once by the composition root.
+    pub fn spawn(&self) { .. }
+}
+```
+
+Rules:
+- **Services are cheap to `Clone`** (a `Pool`, handles, `Arc`s inside). A service holds clones of
+  the services it uses; dependencies only point "down" the list below, never in a cycle.
+  Cross-cutting work that would need a cycle (deleting a library cancels its scan, trickplay,
+  segment and metadata jobs) is orchestrated by the caller, usually the HTTP handler.
+- **Dependencies are explicit and minimal.** Take `Pool`, `Events`, `SharedSettings`
+  (`config::SharedSettings`, the live settings) or the specific config values you need
+  (a directory, a secret); not `Config` as a whole unless you genuinely use most of it, and
+  never `AppState`.
+- **Pure logic stays pure functions** (parsers, the playback decider, JSON builders, SQL row
+  mapping). Only things with dependencies or state become methods. Don't wrap a pure function
+  in a struct for the sake of it.
+- **Repositories vs services:** a module whose functions only touch the database (e.g. media
+  queries) is a struct holding a `Pool` with methods. Keep the method names the old free
+  functions had, minus the `state`/`db` argument (`media::get_file(state, id)` becomes
+  `media.get_file(id)`), so callers elsewhere convert mechanically.
+- **Background work** is started by a `spawn(&self)` (or `start`) method that the composition
+  root calls once; the task holds a clone of the service.
+- **HTTP handlers** take exactly the services they use: `State(scanner): State<Scanner>`. The
+  router's state struct (`state::AppState`) only exists to hand services to handlers via
+  `axum::extract::FromRef`; nothing outside `web/`, `state.rs` and `main.rs` may name it.
+- **Tests** build the service under test (and its real dependencies) on an in-memory database
+  (`db::connect_memory()`); router-level tests keep using `crate::testing`.
+
+The services, bottom to top (a service may depend only on ones above it):
+
+| Service | Module | Depends on |
+|---|---|---|
+| `Pool`, `Events`, `SharedSettings`, `Config` values | `db`, `events`, `config` | – |
+| `Probe` | `probe` | – |
+| `Ffmpeg` | `ffmpeg` | ffmpeg path, `SharedSettings` |
+| `MediaTokens` | `media_tokens` | secret |
+| `Accounts`, `Users`, `Apps`, `Security`, `OAuth`, `DeviceAuth`, `Setup` | accounts area | `Pool`, config values, each other (no cycles) |
+| `Media` | `media` | `Pool` |
+| `Libraries` | `libraries` | `Pool`, `Events`, `Media` |
+| `Lists`, `Preferences` | `lists`, `preferences` | `Pool` (+ `Media`) |
+| `NowPlaying` | `now_playing` | – |
+| `ServerSettings`, `ServerInfo`, `Health`, `Discovery` | `server`, `health`, `discovery` | `Pool`, `SharedSettings`, config values, `NowPlaying` |
+| `Keyframes` | `keyframes` | `Pool`, `Probe` |
+| `Scanner` (scans table, queue, timer) | `scanner` | `Pool`, `Events`, `Probe`, `Media`, `Libraries`, `Keyframes`, `Preferences` |
+| `Metadata` (refresher, providers) | `metadata` | `Pool`, `Events`, `Media`, data dir |
+| `Trickplay`, `Segments`, `ChapterImages` | their modules | `Pool`, `Events`, `Ffmpeg`, `Media`, `SharedSettings`, dirs |
+| `Subtitles` | `subtitles` | `Ffmpeg`, `Media`, dirs |
+| `Capabilities`, `Transcoder` | `transcode` | `Ffmpeg`, `Probe`, `SharedSettings`, dirs |
+| `Playback` | `playback` | `Media`, `Preferences`, `Transcoder`, `Subtitles`, `NowPlaying`, `MediaTokens`, `Probe` |
+| `Tasks` | `tasks` | `Scanner`, `Metadata`, `Trickplay`, `Segments` |
+
 ## Layout
 
 - `crates/thalia`: the server (lib + `thalia` binary), the only crate.
@@ -46,8 +111,6 @@ validation messages: keep them short and sensible, not necessarily Ecto's.
   `events.rs`, `db/*`, `web/mod.rs`, `web/api/mod.rs`, `lib.rs`, `Cargo.toml`) belong to the
   integrator. If you need a change there, make the smallest one you can and list it in your
   final report. Adding a dependency to `crates/thalia/Cargo.toml` is fine (report it).
-- Each service in `AppState::services` keeps its type name, `new` and `start` signatures;
-  fill in their insides.
 - Before writing a helper, look for one: `crate::testing` for tests, `validation`, `web::params`,
   `web::extract`, `db::types`. Don't add a second copy of something that exists.
 - Database: `sqlx` with **runtime** queries (`sqlx::query_as::<_, T>(..)`), not the

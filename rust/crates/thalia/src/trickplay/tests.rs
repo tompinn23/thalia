@@ -136,12 +136,13 @@ async fn outcome(rx: &mut tokio::sync::broadcast::Receiver<crate::events::Event>
 /// sample.mkv is 2 s long: frames at 0 s and 1 s, in one 3x1 sheet whose last slot is black. Its
 /// one I-frame isn't an IDR, which keyframes-only decoding skips.
 fn small_sheets(state: &AppState) {
-    let mut s = state.settings.write().unwrap();
-    s.trickplay_interval_seconds = 1;
-    s.trickplay_width = 160;
-    s.trickplay_columns = 3;
-    s.trickplay_rows = 1;
-    s.trickplay_keyframes_only = false;
+    state.settings.update(|s| {
+        s.trickplay_interval_seconds = 1;
+        s.trickplay_width = 160;
+        s.trickplay_columns = 3;
+        s.trickplay_rows = 1;
+        s.trickplay_keyframes_only = false;
+    });
 }
 
 async fn movie_with_sample(t: &TestApp, auto: bool) -> (crate::db::models::Library, MediaFile) {
@@ -312,7 +313,7 @@ async fn a_file_ffmpeg_fails_on_is_remembered_until_it_changes() {
 async fn clearing_drops_the_files_waiting_and_not_the_ones_being_made() {
     let t = testing::app().await;
     small_sheets(&t.state);
-    t.state.settings.write().unwrap().trickplay_workers = Some(1);
+    t.state.settings.update(|s| s.trickplay_workers = Some(1));
     let (_, _root) = scanned(
         &t,
         "movies",

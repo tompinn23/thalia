@@ -4,9 +4,9 @@
 //! owns a handle type in its own module, built here with `new` and started in `start` once the
 //! database is migrated.
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
-use crate::config::{Config, Settings};
+use crate::config::{Config, SharedSettings};
 use crate::db::Pool;
 use crate::events::Events;
 
@@ -16,7 +16,7 @@ pub struct AppState(Arc<Inner>);
 pub struct Inner {
     pub config: Config,
     pub db: Pool,
-    pub settings: RwLock<Settings>,
+    pub settings: SharedSettings,
     pub events: Events,
     pub services: Services,
 }
@@ -62,15 +62,15 @@ impl AppState {
         AppState(Arc::new(Inner {
             config,
             db,
-            settings: RwLock::new(Settings::default()),
+            settings: SharedSettings::default(),
             events: Events::default(),
             services,
         }))
     }
 
     /// The settings as they are now (a copy).
-    pub fn settings(&self) -> Settings {
-        self.settings.read().unwrap().clone()
+    pub fn settings(&self) -> crate::config::Settings {
+        self.settings.get()
     }
 
     pub fn db(&self) -> &Pool {
