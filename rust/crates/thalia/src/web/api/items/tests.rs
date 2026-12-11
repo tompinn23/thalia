@@ -11,24 +11,8 @@ use super::*;
 use crate::db::Ts;
 use crate::db::models::User;
 use crate::media::ItemType;
+use crate::testing;
 use crate::testing::fixtures::{item_id, library_fixture};
-use crate::testing::{self, TestResponse};
-
-async fn call(
-    t: &testing::TestApp,
-    user: &User,
-    method: Method,
-    path: &str,
-    body: Option<Value>,
-) -> TestResponse {
-    testing::request(&t.state, method, path, Some(user), body).await
-}
-
-async fn get_ok(t: &testing::TestApp, user: &User, path: &str) -> Value {
-    let res = call(t, user, Method::GET, path, None).await;
-    assert_eq!(res.status, StatusCode::OK, "GET {path}: {:?}", res.body);
-    res.json()
-}
 
 fn titles(page: &Value) -> Vec<String> {
     assert_schema(page, "ItemPage");
@@ -87,26 +71,21 @@ fn episode() -> Item {
 }
 
 #[test]
-fn an_item_matches_the_item_schema() {
+fn items_and_pages_match_their_schemas() {
     let json = item_json(&episode());
     assert_schema(&json, "Item");
     assert_eq!(json["addedAt"], "2026-01-02T03:04:05Z");
     assert_eq!(json["airDate"], "2019-05-01");
     assert_eq!(json["images"], json!(["backdrop", "thumb"]));
-}
 
-#[test]
-fn an_item_without_watch_state_still_has_one() {
+    // An item without watch state still has one.
     let json = item_json(&Item {
         watch: None,
         ..episode()
     });
     assert_schema(&json, "Item");
     assert_eq!(json["watch"]["positionMs"], 0);
-}
 
-#[test]
-fn a_page_matches_the_item_page_schema() {
     let page = ItemPage {
         items: vec![episode()],
         total: 1,
@@ -141,68 +120,45 @@ async fn without_a_signed_in_user_401() {
 async fn lists_a_librarys_shows_sorted_and_paged() {
     let t = testing::app().await;
     let user = testing::user(&t.state, "viewer", "user").await;
-    let now = Ts::now();
-    let library: i64 = sqlx::query_scalar(
-        "INSERT INTO libraries (name, type, scan_interval_minutes, auto_trickplay, inserted_at, updated_at) \
-         VALUES ('TV', 'shows', 60, 0, ?, ?) RETURNING id",
+    let library = library_fixture(
+        &t.state,
+        "shows",
+        "/tv",
+        &[
+            "Firefly/Season 01/Firefly - S01E01 - Serenity.mkv",
+            "The Office/Season 01/The Office - S01E01 - Pilot.mkv",
+            "Lost/Season 01/Lost - S01E01 - Pilot.mkv",
+        ],
+        1000,
     )
-    .bind(now)
-    .bind(now)
-    .fetch_one(t.state.db())
     .await
-    .unwrap();
+    .id;
     let mut ids = std::collections::HashMap::new();
     for (title, year) in [("Firefly", 2002), ("The Office", 2005), ("Lost", 2004)] {
-        let id: i64 = sqlx::query_scalar(
-            "INSERT INTO items (library_id, key, type, title, sort_title, year, content_updated_at, added_at, updated_at) \
-             VALUES (?, ?, 'show', ?, ?, ?, ?, ?, ?) RETURNING id",
-        )
-        .bind(library)
-        .bind(format!("show:{title}:{year}"))
-        .bind(title)
-        .bind(crate::media::sort_titles::of(title))
-        .bind(year)
-        .bind(now)
-        .bind(now)
-        .bind(now)
-        .fetch_one(t.state.db())
-        .await
-        .unwrap();
-        ids.insert(title, id);
+        sqlx::query("UPDATE items SET year = ? WHERE type = 'show' AND title = ?")
+            .bind(year)
+            .bind(title)
+            .execute(t.state.db())
+            .await
+            .unwrap();
+        ids.insert(title, item_id(&t.state, "show", title).await);
     }
-    sqlx::query(
-        "INSERT INTO items (library_id, parent_id, key, type, title, sort_title, season_number, added_at, updated_at) \
-         VALUES (?, ?, 'show:Firefly:2002/season:1', 'season', 'Season 1', '00001', 1, ?, ?)",
-    )
-    .bind(library)
-    .bind(ids["Firefly"])
-    .bind(now)
-    .bind(now)
-    .execute(t.state.db())
-    .await
-    .unwrap();
 
-    let list = |query: &'static str| {
-        let t = &t;
-        let user = &user;
-        async move {
-            let body = get_ok(
-                t,
-                user,
-                &format!("/api/v1/libraries/{library}/items{query}"),
-            )
+    let list = async |query: &str| {
+        let body = t
+            .get_ok(&user, &format!("/api/v1/libraries/{library}/items{query}"))
             .await;
-            assert_schema(&body, "ItemPage");
-            let ids: Vec<i64> = body["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|i| i["id"].as_i64().unwrap())
-                .collect();
-            (ids, body["total"].as_i64().unwrap())
-        }
+        assert_schema(&body, "ItemPage");
+        let ids: Vec<i64> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_i64().unwrap())
+            .collect();
+        (ids, body["total"].as_i64().unwrap())
     };
     let (f, o, l) = (ids["Firefly"], ids["The Office"], ids["Lost"]);
+    // Seasons and episodes aren't listed.
     assert_eq!(list("").await, (vec![f, l, o], 3));
     assert_eq!(
         list("?sort=year-desc&limit=2&offset=1").await,
@@ -216,19 +172,14 @@ async fn lists_a_librarys_shows_sorted_and_paged() {
 async fn a_library_that_doesnt_exist_404_and_bad_paging_400() {
     let t = testing::app().await;
     let user = testing::user(&t.state, "viewer", "user").await;
-    let res = call(&t, &user, Method::GET, "/api/v1/libraries/1/items", None).await;
+    let res = t.get(&user, "/api/v1/libraries/1/items").await;
     assert_eq!(res.status, StatusCode::NOT_FOUND);
     assert_schema(&res.json(), "Error");
     assert_eq!(res.json()["status"], 404);
 
-    let res = call(
-        &t,
-        &user,
-        Method::GET,
-        "/api/v1/libraries/1/items?limit=0&sort=sideways",
-        None,
-    )
-    .await;
+    let res = t
+        .get(&user, "/api/v1/libraries/1/items?limit=0&sort=sideways")
+        .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
     let body = res.json();
     assert_schema(&body, "Error");
@@ -260,60 +211,57 @@ async fn browse_setup() -> (testing::TestApp, i64, User) {
 #[tokio::test]
 async fn browsing_a_library_down_to_an_episodes_files() {
     let (t, library, admin) = browse_setup().await;
-    let listed = get_ok(&t, &admin, "/api/v1/libraries").await;
+    let listed = t.get_ok(&admin, "/api/v1/libraries").await;
     assert_each(&listed, "Library");
     assert_eq!(listed[0]["name"], "shows E:/TV");
     assert_eq!(listed[0]["type"], "shows");
     assert_eq!(listed[0]["roots"][0]["path"], "E:/TV");
     assert_schema(
-        &get_ok(&t, &admin, &format!("/api/v1/libraries/{library}")).await,
+        &t.get_ok(&admin, &format!("/api/v1/libraries/{library}"))
+            .await,
         "Library",
     );
     assert_eq!(
-        get_ok(&t, &admin, &format!("/api/v1/libraries/{library}/filters")).await,
+        t.get_ok(&admin, &format!("/api/v1/libraries/{library}/filters"))
+            .await,
         json!({"genres": [], "years": []})
     );
+    let recent = t
+        .get_ok(&admin, &format!("/api/v1/libraries/{library}/recent"))
+        .await;
+    assert_eq!(titles(&recent), ["Firefly"]);
     assert_eq!(
-        titles(&get_ok(&t, &admin, &format!("/api/v1/libraries/{library}/recent")).await),
-        ["Firefly"]
-    );
-    assert_eq!(
-        titles(&get_ok(&t, &admin, "/api/v1/search/fire").await),
+        titles(&t.get_ok(&admin, "/api/v1/search/fire").await),
         ["Firefly"]
     );
 
     let show = item_id(&t.state, "show", "Firefly").await;
-    let detail = get_ok(&t, &admin, &format!("/api/v1/items/{show}")).await;
+    let detail = t.get_ok(&admin, &format!("/api/v1/items/{show}")).await;
     assert_schema(&detail, "ItemDetail");
     assert_eq!(detail["ancestors"], json!([]));
     assert_eq!(detail["nextUp"]["title"], "Serenity");
 
     // Seasons in number order, specials first; every episode flat, likewise.
-    assert_eq!(
-        titles(&get_ok(&t, &admin, &format!("/api/v1/items/{show}/children")).await),
-        ["Specials", "Season 1"]
-    );
-    assert_eq!(
-        titles(
-            &get_ok(
-                &t,
-                &admin,
-                &format!("/api/v1/items/{show}/episodes?limit=2")
-            )
-            .await
-        ),
-        ["Gag Reel", "Serenity"]
-    );
+    let children = t
+        .get_ok(&admin, &format!("/api/v1/items/{show}/children"))
+        .await;
+    assert_eq!(titles(&children), ["Specials", "Season 1"]);
+    let episodes = t
+        .get_ok(&admin, &format!("/api/v1/items/{show}/episodes?limit=2"))
+        .await;
+    assert_eq!(titles(&episodes), ["Gag Reel", "Serenity"]);
 
     let episode = item_id(&t.state, "episode", "Serenity").await;
-    let detail = get_ok(&t, &admin, &format!("/api/v1/items/{episode}")).await;
+    let detail = t.get_ok(&admin, &format!("/api/v1/items/{episode}")).await;
     assert_schema(&detail, "ItemDetail");
     assert_eq!(detail["ancestors"][0]["type"], "show");
     assert_eq!(detail["ancestors"][1]["type"], "season");
     assert_eq!(detail["ancestors"][1]["seasonNumber"], 1);
     assert_eq!(detail["nextUp"], Value::Null);
 
-    let files = get_ok(&t, &admin, &format!("/api/v1/items/{episode}/files")).await;
+    let files = t
+        .get_ok(&admin, &format!("/api/v1/items/{episode}/files"))
+        .await;
     assert_eq!(files.as_array().unwrap().len(), 1);
     assert_each(&files, "MediaFile");
 
@@ -328,7 +276,7 @@ async fn browsing_a_library_down_to_an_episodes_files() {
             StatusCode::BAD_REQUEST,
         ),
     ] {
-        let res = call(&t, &admin, Method::GET, &path, None).await;
+        let res = t.get(&admin, &path).await;
         assert_eq!(res.status, status, "{path}");
         assert_schema(&res.json(), "Error");
     }
@@ -357,7 +305,7 @@ async fn an_items_ratings_cast_and_crew() {
     .await
     .unwrap();
 
-    let detail = get_ok(&t, &admin, &format!("/api/v1/items/{show}")).await;
+    let detail = t.get_ok(&admin, &format!("/api/v1/items/{show}")).await;
     assert_schema(&detail, "ItemDetail");
     assert_eq!(detail["contentRating"], "TV-14");
     assert_eq!(detail["status"], "ended");
@@ -371,7 +319,7 @@ async fn an_items_ratings_cast_and_crew() {
     assert_eq!(detail["people"][1]["hasImage"], false);
 
     // Lists carry the ratings, not the people.
-    let listed = &get_ok(&t, &admin, "/api/v1/search/fire").await["items"][0];
+    let listed = &t.get_ok(&admin, "/api/v1/search/fire").await["items"][0];
     assert_eq!(listed["ratings"].as_array().unwrap().len(), 1);
     assert!(listed.get("people").is_none());
 }
@@ -380,40 +328,29 @@ async fn an_items_ratings_cast_and_crew() {
 async fn watching_progress_and_played() {
     let (t, _library, admin) = browse_setup().await;
     let serenity = item_id(&t.state, "episode", "Serenity").await;
-    let res = call(
-        &t,
-        &admin,
-        Method::PUT,
-        &format!("/api/v1/items/{serenity}/progress"),
-        Some(json!({"positionMs": 600_000})),
-    )
-    .await;
+    let progress = format!("/api/v1/items/{serenity}/progress");
+    let res = t
+        .put(&admin, &progress, json!({"positionMs": 600_000}))
+        .await;
     assert_eq!(res.status, StatusCode::OK);
     let body = res.json();
     assert_schema(&body, "Item");
     assert_eq!(body["watch"]["positionMs"], 600_000);
 
     let played = format!("/api/v1/items/{serenity}/played");
-    let body = call(&t, &admin, Method::PUT, &played, None).await.json();
+    let body = t.put(&admin, &played, Value::Null).await.json();
     assert_eq!(body["watch"]["played"], true);
     assert_eq!(body["watch"]["positionMs"], 0);
     // Finished: the show picks up at the next episode.
     let show = item_id(&t.state, "show", "Firefly").await;
     assert_eq!(
-        get_ok(&t, &admin, &format!("/api/v1/items/{show}")).await["nextUp"]["title"],
+        t.get_ok(&admin, &format!("/api/v1/items/{show}")).await["nextUp"]["title"],
         "The Train Job"
     );
-    let body = call(&t, &admin, Method::DELETE, &played, None).await.json();
+    let body = t.delete(&admin, &played).await.json();
     assert_eq!(body["watch"]["played"], false);
 
-    let res = call(
-        &t,
-        &admin,
-        Method::PUT,
-        &format!("/api/v1/items/{serenity}/progress"),
-        Some(json!({})),
-    )
-    .await;
+    let res = t.put(&admin, &progress, json!({})).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
     assert_schema(&res.json(), "Error");
     assert_eq!(
@@ -428,113 +365,61 @@ async fn playlists_and_collections() {
     let serenity = item_id(&t.state, "episode", "Serenity").await;
     let train_job = item_id(&t.state, "episode", "The Train Job").await;
 
-    let res = call(
-        &t,
-        &admin,
-        Method::POST,
-        "/api/v1/playlists",
-        Some(json!({"name": "Firefly night"})),
-    )
-    .await;
+    let res = t
+        .post(
+            &admin,
+            "/api/v1/playlists",
+            json!({"name": "Firefly night"}),
+        )
+        .await;
     assert_eq!(res.status, StatusCode::CREATED);
     let playlist = res.json();
     assert_schema(&playlist, "ItemList");
     let id = playlist["id"].as_i64().unwrap();
+    let items = format!("/api/v1/playlists/{id}/items");
 
-    let res = call(
-        &t,
-        &admin,
-        Method::POST,
-        &format!("/api/v1/playlists/{id}/items"),
-        Some(json!({"itemIds": [serenity]})),
-    )
-    .await;
+    let res = t.post(&admin, &items, json!({"itemIds": [serenity]})).await;
     assert_eq!(res.status, StatusCode::OK);
     let added = res.json();
     assert_schema(&added, "ListAdded");
     assert_eq!(added["added"], 1);
     assert_eq!(added["list"]["itemCount"], 1);
 
-    let res = call(
-        &t,
-        &admin,
-        Method::PUT,
-        &format!("/api/v1/playlists/{id}/items"),
-        Some(json!({"itemIds": [train_job, serenity]})),
-    )
-    .await;
+    let res = t
+        .put(&admin, &items, json!({"itemIds": [train_job, serenity]}))
+        .await;
     assert_eq!(res.status, StatusCode::OK);
     assert_schema(&res.json(), "ItemList");
     assert_eq!(
-        titles(&get_ok(&t, &admin, &format!("/api/v1/playlists/{id}/items")).await),
+        titles(&t.get_ok(&admin, &items).await),
         ["The Train Job", "Serenity"]
     );
 
-    let res = call(
-        &t,
-        &admin,
-        Method::DELETE,
-        &format!("/api/v1/playlists/{id}/items/{serenity}"),
-        None,
-    )
-    .await;
+    let res = t.delete(&admin, &format!("{items}/{serenity}")).await;
     assert_eq!(res.status, StatusCode::NO_CONTENT);
     assert_eq!(
-        get_ok(&t, &admin, "/api/v1/playlists").await[0]["itemCount"],
+        t.get_ok(&admin, "/api/v1/playlists").await[0]["itemCount"],
         1
     );
-    let res = call(
-        &t,
-        &admin,
-        Method::DELETE,
-        &format!("/api/v1/playlists/{id}"),
-        None,
-    )
-    .await;
+    let res = t.delete(&admin, &format!("/api/v1/playlists/{id}")).await;
     assert_eq!(res.status, StatusCode::NO_CONTENT);
-    let res = call(
-        &t,
-        &admin,
-        Method::GET,
-        &format!("/api/v1/playlists/{id}"),
-        None,
-    )
-    .await;
+    let res = t.get(&admin, &format!("/api/v1/playlists/{id}")).await;
     assert_eq!(res.status, StatusCode::NOT_FOUND);
     assert_schema(&res.json(), "Error");
 
-    let res = call(
-        &t,
-        &admin,
-        Method::POST,
-        &format!("/api/v1/playlists/{id}/items"),
-        Some(json!({"itemIds": "all"})),
-    )
-    .await;
+    let res = t.post(&admin, &items, json!({"itemIds": "all"})).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
     assert_schema(&res.json(), "Error");
 
-    let res = call(
-        &t,
-        &admin,
-        Method::POST,
-        "/api/v1/collections",
-        Some(json!({"name": "Whedon", "overview": "Space westerns"})),
-    )
-    .await;
+    let body = json!({"name": "Whedon", "overview": "Space westerns"});
+    let res = t.post(&admin, "/api/v1/collections", body).await;
     assert_eq!(res.status, StatusCode::CREATED);
     let collection = res.json();
     assert_eq!(collection["kind"], "collection");
     assert_eq!(collection["overview"], "Space westerns");
     assert_eq!(collection["ownerId"], Value::Null);
-    let patched = call(
-        &t,
-        &admin,
-        Method::PATCH,
-        &format!("/api/v1/collections/{}", collection["id"]),
-        Some(json!({"name": "Joss"})),
-    )
-    .await;
+    let path = format!("/api/v1/collections/{}", collection["id"]);
+    let patched = t.patch(&admin, &path, json!({"name": "Joss"})).await;
     assert_eq!(patched.status, StatusCode::OK);
     assert_eq!(patched.json()["name"], "Joss");
 }
@@ -542,23 +427,17 @@ async fn playlists_and_collections() {
 #[tokio::test]
 async fn now_playing_is_for_admins_health_is_for_anyone() {
     let (t, _library, admin) = browse_setup().await;
-    let body = get_ok(&t, &admin, "/api/v1/now-playing").await;
-    assert_schema(&body, "NowPlaying");
+    assert_schema(&t.get_ok(&admin, "/api/v1/now-playing").await, "NowPlaying");
 
     let user = testing::user(&t.state, "viewer", "user").await;
-    let res = call(&t, &user, Method::GET, "/api/v1/now-playing", None).await;
+    let res = t.get(&user, "/api/v1/now-playing").await;
     assert_eq!(res.status, StatusCode::FORBIDDEN);
     assert_schema(&res.json(), "Error");
     // Collections are everybody's to read, admins' to change.
-    get_ok(&t, &user, "/api/v1/collections").await;
-    let res = call(
-        &t,
-        &user,
-        Method::POST,
-        "/api/v1/collections",
-        Some(json!({"name": "Mine"})),
-    )
-    .await;
+    t.get_ok(&user, "/api/v1/collections").await;
+    let res = t
+        .post(&user, "/api/v1/collections", json!({"name": "Mine"}))
+        .await;
     assert_eq!(res.status, StatusCode::FORBIDDEN);
     assert_schema(&res.json(), "Error");
 
@@ -593,7 +472,7 @@ async fn now_playing_lists_who_is_playing() {
         },
         Some("abc".into()),
     );
-    let body = get_ok(&t, &admin, "/api/v1/now-playing").await;
+    let body = t.get_ok(&admin, "/api/v1/now-playing").await;
     assert_schema(&body, "NowPlaying");
     let p = &body["items"][0];
     assert_eq!(p["method"], "TRANSCODE");

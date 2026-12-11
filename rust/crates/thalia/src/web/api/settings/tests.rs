@@ -13,29 +13,14 @@ use crate::state::AppState;
 use crate::testing::{self, TestResponse};
 use crate::web::api::items::openapi_check::{assert_each, assert_schema};
 
-async fn call(
-    state: &AppState,
-    user: &User,
-    method: Method,
-    path: &str,
-    body: Option<Value>,
-) -> TestResponse {
-    testing::request(state, method, path, Some(user), body).await
-}
-
 async fn put_setting(state: &AppState, user: &User, key: &str, value: Value) -> TestResponse {
-    call(
-        state,
-        user,
-        Method::PUT,
-        &format!("/api/v1/settings/{key}"),
-        Some(json!({ "value": value })),
-    )
-    .await
+    let body = Some(json!({ "value": value }));
+    let path = format!("/api/v1/settings/{key}");
+    testing::request(state, Method::PUT, &path, Some(user), body).await
 }
 
 async fn setting(state: &AppState, user: &User, key: &str) -> Value {
-    let res = call(state, user, Method::GET, "/api/v1/settings", None).await;
+    let res = testing::request(state, Method::GET, "/api/v1/settings", Some(user), None).await;
     assert_eq!(res.status, StatusCode::OK);
     res.json()
         .as_array()
@@ -69,10 +54,7 @@ async fn anyone_can_ask_who_the_server_is_and_its_the_same_server_each_time() {
 async fn a_setting_read_as_its_used_changes_at_once_and_resets() {
     let t = testing::app().await;
     let admin = testing::user(&t.state, "admin", "admin").await;
-    let listed = call(&t.state, &admin, Method::GET, "/api/v1/settings", None)
-        .await
-        .json();
-    assert_each(&listed, "SettingEntry");
+    assert_each(&t.get_ok(&admin, "/api/v1/settings").await, "SettingEntry");
     let name = setting(&t.state, &admin, "server.name").await;
     assert_eq!(
         (&name["value"], &name["source"]),
@@ -152,26 +134,15 @@ async fn one_read_at_startup_waits_for_a_restart() {
         .await
         .unwrap();
     assert_eq!(t.state.settings().trickplay_workers, Some(3));
-    assert_eq!(
-        setting(&t.state, &admin, "trickplay.max-concurrent").await["pendingRestart"],
-        false
-    );
+    let after = setting(&t.state, &admin, "trickplay.max-concurrent").await;
+    assert_eq!(after["pendingRestart"], false);
 }
 
 #[tokio::test]
 async fn the_machines_addresses_are_suggested_with_the_servers_port() {
     let t = testing::app().await;
     let admin = testing::user(&t.state, "admin", "admin").await;
-    let res = call(
-        &t.state,
-        &admin,
-        Method::GET,
-        "/api/v1/system/addresses",
-        None,
-    )
-    .await;
-    assert_eq!(res.status, StatusCode::OK);
-    let addresses = res.json();
+    let addresses = t.get_ok(&admin, "/api/v1/system/addresses").await;
     assert_each(&addresses, "DetectedAddress");
     for a in addresses.as_array().unwrap() {
         let url = a["url"].as_str().unwrap();
@@ -227,13 +198,19 @@ async fn apps_are_told_every_address_until_an_admin_lists_them() {
 }
 
 #[tokio::test]
-async fn settings_and_addresses_are_for_admins_only() {
+async fn settings_addresses_and_library_changes_are_for_admins_only() {
     let t = testing::app().await;
     let user = testing::user(&t.state, "viewer", "user").await;
     for path in ["/api/v1/settings", "/api/v1/system/addresses"] {
-        let res = call(&t.state, &user, Method::GET, path, None).await;
-        assert_eq!(res.status, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(
+            t.get(&user, path).await.status,
+            StatusCode::FORBIDDEN,
+            "{path}"
+        );
     }
+    let body = json!({"name": "TV", "type": "shows", "roots": [t.dir.path()]});
+    let res = t.post(&user, "/api/v1/libraries", body).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
 }
 
 /// Finishes every queued or running scan, as the scanner would.
@@ -261,156 +238,79 @@ async fn an_admin_makes_and_changes_a_library() {
     let tv = tv.to_string_lossy().into_owned();
     let more = more.to_string_lossy().into_owned();
 
-    let res = call(
-        state,
-        &admin,
-        Method::POST,
-        "/api/v1/libraries",
-        Some(json!({"name": "TV", "type": "shows", "roots": [tv], "autoTrickplay": false})),
-    )
-    .await;
+    let body = json!({"name": "TV", "type": "shows", "roots": [tv], "autoTrickplay": false});
+    let res = t.post(&admin, "/api/v1/libraries", body).await;
     assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.body);
     let library = res.json();
     assert_schema(&library, "Library");
     let id = library["id"].as_i64().unwrap();
+    let lib = format!("/api/v1/libraries/{id}");
 
     // A folder inside one a library reads would be scanned twice.
-    let res = call(
-        state,
-        &admin,
-        Method::POST,
-        "/api/v1/libraries",
-        Some(json!({"name": "Again", "type": "shows", "roots": [format!("{tv}/Inside")]})),
-    )
-    .await;
+    let body = json!({"name": "Again", "type": "shows", "roots": [format!("{tv}/Inside")]});
+    let res = t.post(&admin, "/api/v1/libraries", body).await;
     assert_eq!(res.status, StatusCode::CONFLICT);
     assert_schema(&res.json(), "Error");
 
-    let res = call(
-        state,
-        &admin,
-        Method::PUT,
-        &format!("/api/v1/libraries/{id}/naming"),
-        Some(json!({"seasonFolder": "Season {season}", "episode": "{Series Title} - {episode}"})),
-    )
-    .await;
+    let body = json!({"seasonFolder": "Season {season}", "episode": "{Series Title} - {episode}"});
+    let res = t.put(&admin, &format!("{lib}/naming"), body).await;
     assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
     let named = res.json();
     assert_schema(&named, "Library");
     assert_eq!(named["naming"]["seasonFolder"], "Season {season}");
-
-    let res = call(
-        state,
-        &admin,
-        Method::PUT,
-        &format!("/api/v1/libraries/{id}/naming"),
-        Some(json!({"seasonFolder": "Season"})),
-    )
-    .await;
+    let res = t
+        .put(
+            &admin,
+            &format!("{lib}/naming"),
+            json!({"seasonFolder": "Season"}),
+        )
+        .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
     assert_schema(&res.json(), "Error");
 
-    let res = call(
-        state,
-        &admin,
-        Method::PUT,
-        &format!("/api/v1/libraries/{id}/settings"),
-        Some(json!({"scanIntervalMinutes": 60, "autoTrickplay": false})),
-    )
-    .await;
+    let body = json!({"scanIntervalMinutes": 60, "autoTrickplay": false});
+    let res = t.put(&admin, &format!("{lib}/settings"), body).await;
     assert_eq!(res.status, StatusCode::OK);
     assert_eq!(res.json()["scanIntervalMinutes"], 60);
 
-    let res = call(
-        state,
-        &admin,
-        Method::POST,
-        &format!("/api/v1/libraries/{id}/roots"),
-        Some(json!({"path": more})),
-    )
-    .await;
+    let res = t
+        .post(&admin, &format!("{lib}/roots"), json!({"path": more}))
+        .await;
     assert_eq!(res.status, StatusCode::CREATED);
-    let added = res.json();
-    let roots = added["roots"].as_array().unwrap().clone();
+    let roots = res.json()["roots"].as_array().unwrap().clone();
     assert_eq!(roots.len(), 2);
-    let res = call(
-        state,
-        &admin,
-        Method::POST,
-        &format!("/api/v1/libraries/{id}/roots"),
-        Some(json!({})),
-    )
-    .await;
+    let res = t.post(&admin, &format!("{lib}/roots"), json!({})).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
     assert_eq!(res.json()["title"], "path is required");
 
-    let res = call(
-        state,
-        &admin,
-        Method::DELETE,
-        &format!("/api/v1/libraries/{id}/roots/{}", roots[1]["id"]),
-        None,
-    )
-    .await;
+    let res = t
+        .delete(&admin, &format!("{lib}/roots/{}", roots[1]["id"]))
+        .await;
     assert_eq!(res.status, StatusCode::OK);
     assert_eq!(res.json()["roots"], json!([roots[0]]));
-    let res = call(
-        state,
-        &admin,
-        Method::DELETE,
-        &format!("/api/v1/libraries/{id}/roots/{}", roots[0]["id"]),
-        None,
-    )
-    .await;
+    let res = t
+        .delete(&admin, &format!("{lib}/roots/{}", roots[0]["id"]))
+        .await;
     assert_eq!(res.status, StatusCode::CONFLICT);
 
     // A scan is queued already (the folders changed): a second one is refused with its id.
-    let res = call(
-        state,
-        &admin,
-        Method::POST,
-        &format!("/api/v1/libraries/{id}/scans"),
-        None,
-    )
-    .await;
+    let res = t.post(&admin, &format!("{lib}/scans"), Value::Null).await;
     assert_eq!(res.status, StatusCode::CONFLICT);
     assert_schema(&res.json(), "Error");
     assert!(res.json()["details"]["scanId"].is_string());
 
     finish_scans(state).await;
-    let res = call(
-        state,
-        &admin,
-        Method::POST,
-        &format!("/api/v1/libraries/{id}/scans"),
-        None,
-    )
-    .await;
+    let res = t.post(&admin, &format!("{lib}/scans"), Value::Null).await;
     assert_eq!(res.status, StatusCode::ACCEPTED);
     let scan = res.json();
     assert_schema(&scan, "Scan");
     finish_scans(state).await;
-    let res = call(
-        state,
-        &admin,
-        Method::GET,
-        &format!("/api/v1/scans/{}", scan["id"]),
-        None,
-    )
-    .await;
-    assert_eq!(res.status, StatusCode::OK);
-    let shown = res.json();
+    let shown = t
+        .get_ok(&admin, &format!("/api/v1/scans/{}", scan["id"]))
+        .await;
     assert_schema(&shown, "Scan");
     assert_eq!(shown["status"], "completed");
-    let listed = call(
-        state,
-        &admin,
-        Method::GET,
-        &format!("/api/v1/libraries/{id}/scans"),
-        None,
-    )
-    .await
-    .json();
+    let listed = t.get_ok(&admin, &format!("{lib}/scans")).await;
     assert_each(&listed, "Scan");
     assert!(
         listed
@@ -420,43 +320,20 @@ async fn an_admin_makes_and_changes_a_library() {
             .any(|s| s["id"] == scan["id"])
     );
 
-    let res = call(state, &admin, Method::GET, "/api/v1/scans/999999", None).await;
-    assert_eq!(res.status, StatusCode::NOT_FOUND);
-    let res = call(
-        state,
-        &admin,
-        Method::POST,
-        "/api/v1/libraries/999999/scans",
-        None,
-    )
-    .await;
+    assert_eq!(
+        t.get(&admin, "/api/v1/scans/999999").await.status,
+        StatusCode::NOT_FOUND
+    );
+    let res = t
+        .post(&admin, "/api/v1/libraries/999999/scans", Value::Null)
+        .await;
     assert_eq!(res.status, StatusCode::NOT_FOUND);
 
-    let res = call(
-        state,
-        &admin,
-        Method::POST,
-        &format!("/api/v1/libraries/{id}/trickplay"),
-        None,
-    )
-    .await;
+    let res = t
+        .post(&admin, &format!("{lib}/trickplay"), Value::Null)
+        .await;
     assert_eq!(res.status, StatusCode::ACCEPTED);
     assert_eq!(res.json(), json!({"queued": 0}));
-}
-
-#[tokio::test]
-async fn only_accounts_that_manage_libraries_may_change_them() {
-    let t = testing::app().await;
-    let user = testing::user(&t.state, "viewer", "user").await;
-    let res = call(
-        &t.state,
-        &user,
-        Method::POST,
-        "/api/v1/libraries",
-        Some(json!({"name": "TV", "type": "shows", "roots": [t.dir.path()]})),
-    )
-    .await;
-    assert_eq!(res.status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -469,15 +346,10 @@ async fn scan_events_stream_the_active_scans_then_changes() {
     let admin = testing::user(state, "admin", "admin").await;
     let dir = t.dir.path().join("Movies");
     std::fs::create_dir_all(&dir).unwrap();
-    let res = call(
-        state,
-        &admin,
-        Method::POST,
-        "/api/v1/libraries",
-        Some(json!({"name": "Movies", "type": "movies", "roots": [dir]})),
-    )
-    .await;
-    let id = res.json()["id"].as_i64().unwrap();
+    let body = json!({"name": "Movies", "type": "movies", "roots": [dir]});
+    let id = t.post(&admin, "/api/v1/libraries", body).await.json()["id"]
+        .as_i64()
+        .unwrap();
     let queued: Option<i64> =
         sqlx::query_scalar("SELECT id FROM scans WHERE library_id = ? AND status = 'queued'")
             .bind(id)
@@ -485,11 +357,7 @@ async fn scan_events_stream_the_active_scans_then_changes() {
             .await
             .unwrap();
 
-    let req = axum::http::Request::builder()
-        .uri("/api/v1/scans/events")
-        .header(crate::web::auth::TEST_USER_HEADER, admin.id.to_string())
-        .body(axum::body::Body::empty())
-        .unwrap();
+    let req = testing::build(Method::GET, "/api/v1/scans/events", Some(&admin), &[], None);
     let res = crate::web::router(state.clone())
         .oneshot(req)
         .await
@@ -509,14 +377,13 @@ async fn scan_events_stream_the_active_scans_then_changes() {
         finish_scans(state).await;
     }
 
-    let res = call(
-        state,
-        &admin,
-        Method::POST,
-        &format!("/api/v1/libraries/{id}/scans"),
-        None,
-    )
-    .await;
+    let res = t
+        .post(
+            &admin,
+            &format!("/api/v1/libraries/{id}/scans"),
+            Value::Null,
+        )
+        .await;
     assert_eq!(res.status, StatusCode::ACCEPTED);
     let scan_id = res.json()["id"].as_i64().unwrap();
     let next = body.next().await.unwrap().unwrap();

@@ -25,6 +25,41 @@ pub async fn app() -> TestApp {
     TestApp { state, dir }
 }
 
+impl TestApp {
+    /// A request through the router as `user`; a JSON `body` unless it is null.
+    pub async fn call(&self, method: Method, user: &User, path: &str, body: Value) -> TestResponse {
+        let body = (!body.is_null()).then_some(body);
+        request(&self.state, method, path, Some(user), body).await
+    }
+
+    pub async fn get(&self, user: &User, path: &str) -> TestResponse {
+        self.call(Method::GET, user, path, Value::Null).await
+    }
+
+    /// GET that must answer 200; the JSON body.
+    pub async fn get_ok(&self, user: &User, path: &str) -> Value {
+        let res = self.get(user, path).await;
+        assert_eq!(res.status, StatusCode::OK, "GET {path}: {:?}", res.body);
+        res.json()
+    }
+
+    pub async fn post(&self, user: &User, path: &str, body: Value) -> TestResponse {
+        self.call(Method::POST, user, path, body).await
+    }
+
+    pub async fn put(&self, user: &User, path: &str, body: Value) -> TestResponse {
+        self.call(Method::PUT, user, path, body).await
+    }
+
+    pub async fn patch(&self, user: &User, path: &str, body: Value) -> TestResponse {
+        self.call(Method::PATCH, user, path, body).await
+    }
+
+    pub async fn delete(&self, user: &User, path: &str) -> TestResponse {
+        self.call(Method::DELETE, user, path, Value::Null).await
+    }
+}
+
 /// A user straight into the table (no password), `role` "user" or "admin".
 pub async fn user(state: &AppState, username: &str, role: &str) -> User {
     let now = Ts::now();

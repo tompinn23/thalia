@@ -1,6 +1,6 @@
 //! GET /tasks and DELETE /trickplay/queue (test/thalia_web/controllers/api/task_controller).
 
-use axum::http::{Method, StatusCode};
+use axum::http::StatusCode;
 
 use crate::testing;
 use crate::web::api::items::openapi_check::assert_schema;
@@ -11,19 +11,17 @@ async fn tasks_overview_and_clearing_need_library_manage() {
     let admin = testing::user(&t.state, "admin", "admin").await;
     let user = testing::user(&t.state, "viewer", "user").await;
 
-    let res = testing::request(&t.state, Method::GET, "/api/v1/tasks", Some(&user), None).await;
-    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        t.get(&user, "/api/v1/tasks").await.status,
+        StatusCode::FORBIDDEN
+    );
 
-    let res = testing::request(&t.state, Method::GET, "/api/v1/tasks", Some(&admin), None).await;
-    assert_eq!(res.status, StatusCode::OK);
-    let body = res.json();
+    let body = t.get_ok(&admin, "/api/v1/tasks").await;
     assert_schema(&body, "Tasks");
     assert_eq!(body["trickplay"]["enabled"], true);
     assert_eq!(body["segments"]["running"], serde_json::Value::Null);
 
-    let res =
-        testing::request(&t.state, Method::DELETE, "/api/v1/trickplay/queue", Some(&admin), None)
-            .await;
+    let res = t.delete(&admin, "/api/v1/trickplay/queue").await;
     assert_eq!(res.status, StatusCode::OK);
     assert_eq!(res.json()["dropped"], 0);
     assert_schema(&res.json(), "TrickplayDropped");
@@ -44,9 +42,7 @@ async fn timed_scans_are_listed_soonest_first() {
         .await
         .unwrap();
     }
-    let body = testing::request(&t.state, Method::GET, "/api/v1/tasks", Some(&admin), None)
-        .await
-        .json();
+    let body = t.get_ok(&admin, "/api/v1/tasks").await;
     assert_schema(&body, "Tasks");
     let timers = body["timers"].as_array().unwrap();
     assert_eq!(timers.len(), 2);

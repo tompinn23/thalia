@@ -4,9 +4,8 @@
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 
-use crate::testing::{app, user};
 use crate::testing::media::{self, FIXTURES};
-use crate::testing::send;
+use crate::testing::{TestResponse, app, request, send, user};
 
 #[tokio::test]
 async fn a_movie_plays_directly_by_range() {
@@ -24,11 +23,7 @@ async fn a_movie_plays_directly_by_range() {
         "codecs": {"h264": {}, "aac": {}, "ac3": {}},
         "directPlay": [{"container": "mkv", "codecs": ["h264", "aac", "ac3"]}]
     });
-    let start = |body: Value| {
-        let path = path.clone();
-        let admin = admin.clone();
-        async move { send(state, Method::POST, &path, Some(&admin), &[], Some(body)).await }
-    };
+    let start = |body: Value| app.post(&admin, &path, body);
 
     let r = start(json!({"device": device})).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.json());
@@ -52,29 +47,19 @@ async fn a_movie_plays_directly_by_range() {
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
 
     // An id that isn't one, or no such item: 404.
-    let r = send(
-        state,
-        Method::POST,
-        "/api/v1/items/x/playback",
-        Some(&admin),
-        &[],
-        Some(json!({"device": device})),
-    )
-    .await;
-    assert_eq!(r.status, StatusCode::NOT_FOUND);
-    let r = send(
-        state,
-        Method::POST,
-        "/api/v1/items/99999/playback",
-        Some(&admin),
-        &[],
-        Some(json!({"device": device})),
-    )
-    .await;
-    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    for bad in ["x", "99999"] {
+        let r = app
+            .post(
+                &admin,
+                &format!("/api/v1/items/{bad}/playback"),
+                json!({"device": device}),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{bad}");
+    }
 
     // The URL carries a media token, so a player with nothing else can fetch it.
-    let r = send(state, Method::GET, &url, None, &[], None).await;
+    let r = request(state, Method::GET, &url, None, None).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(&r.body[..], &bytes[..]);
 
@@ -87,10 +72,13 @@ async fn a_movie_plays_directly_by_range() {
     let r = start(json!({"device": device, "mediaTokens": false})).await;
     let plain = r.json()["url"].as_str().unwrap().to_string();
     assert_eq!(plain, format!("/api/v1/files/{}/stream", movie.file_id));
-    let r = send(state, Method::GET, &plain, None, &[], None).await;
+    let r = request(state, Method::GET, &plain, None, None).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
 
-    let whole = get(state, &plain, &admin, &[]).await;
+    let get = async |headers: &[(&str, &str)]| -> TestResponse {
+        send(state, Method::GET, &plain, Some(&admin), headers, None).await
+    };
+    let whole = get(&[]).await;
     assert_eq!(whole.status, StatusCode::OK);
     assert_eq!(&whole.body[..], &bytes[..]);
     assert_eq!(whole.header("accept-ranges"), "bytes");
@@ -104,7 +92,7 @@ async fn a_movie_plays_directly_by_range() {
     let last_modified = whole.header("last-modified").to_string();
     assert!(last_modified.ends_with(" GMT"), "{last_modified}");
 
-    let part = get(state, &plain, &admin, &[("range", "bytes=100-199")]).await;
+    let part = get(&[("range", "bytes=100-199")]).await;
     assert_eq!(part.status, StatusCode::PARTIAL_CONTENT);
     assert_eq!(&part.body[..], &bytes[100..200]);
     assert_eq!(
@@ -128,55 +116,22 @@ async fn a_movie_plays_directly_by_range() {
     assert_eq!(head.header("content-length"), "10");
 
     // If-Range with an old version's tag: the whole (new) file; with this one, the range.
-    let stale = get(
-        state,
-        &plain,
-        &admin,
-        &[("range", "bytes=100-199"), ("if-range", "\"0-0\"")],
-    )
-    .await;
+    let stale = get(&[("range", "bytes=100-199"), ("if-range", "\"0-0\"")]).await;
     assert_eq!(stale.status, StatusCode::OK);
     assert_eq!(stale.body.len(), bytes.len());
-    assert_eq!(
-        get(
-            state,
-            &plain,
-            &admin,
-            &[("range", "bytes=100-199"), ("if-range", &etag)]
-        )
-        .await
-        .status,
-        StatusCode::PARTIAL_CONTENT
-    );
-    assert_eq!(
-        get(
-            state,
-            &plain,
-            &admin,
-            &[("range", "bytes=100-199"), ("if-range", &last_modified)]
-        )
-        .await
-        .status,
-        StatusCode::PARTIAL_CONTENT
-    );
+    for current in [&etag, &last_modified] {
+        let r = get(&[("range", "bytes=100-199"), ("if-range", current)]).await;
+        assert_eq!(r.status, StatusCode::PARTIAL_CONTENT, "{current}");
+    }
 
-    let r = get(state, &plain, &admin, &[("if-none-match", &etag)]).await;
+    let r = get(&[("if-none-match", &etag)]).await;
     assert_eq!(r.status, StatusCode::NOT_MODIFIED);
     assert!(r.body.is_empty());
-    assert_eq!(
-        get(
-            state,
-            &plain,
-            &admin,
-            &[("if-modified-since", &last_modified)]
-        )
-        .await
-        .status,
-        StatusCode::NOT_MODIFIED
-    );
+    let r = get(&[("if-modified-since", &last_modified)]).await;
+    assert_eq!(r.status, StatusCode::NOT_MODIFIED);
 
     let range = format!("bytes={}-", bytes.len());
-    let past_end = get(state, &plain, &admin, &[("range", &range)]).await;
+    let past_end = get(&[("range", &range)]).await;
     assert_eq!(past_end.status, StatusCode::RANGE_NOT_SATISFIABLE);
     assert_eq!(
         past_end.header("content-range"),
@@ -188,17 +143,5 @@ async fn a_movie_plays_directly_by_range() {
     );
 
     std::fs::remove_file(&movie.path).unwrap();
-    assert_eq!(
-        get(state, &plain, &admin, &[]).await.status,
-        StatusCode::NOT_FOUND
-    );
-}
-
-async fn get(
-    state: &crate::state::AppState,
-    path: &str,
-    user: &crate::db::models::User,
-    headers: &[(&str, &str)],
-) -> crate::testing::TestResponse {
-    send(state, Method::GET, path, Some(user), headers, None).await
+    assert_eq!(get(&[]).await.status, StatusCode::NOT_FOUND);
 }

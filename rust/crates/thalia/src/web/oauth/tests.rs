@@ -70,16 +70,32 @@ async fn signed_in(state: &AppState, user: &User) -> Client {
     c
 }
 
+/// GET /oauth/authorize with the usual params, `extra` overriding or adding to them.
+async fn authorize(state: &AppState, c: &mut Client, extra: &[(&str, &str)]) -> TestResponse {
+    c.get(state, &authorize_path(&authorize_params(extra)))
+        .await
+}
+
 async fn code_for(state: &AppState, user: &User, extra: &[(&str, &str)]) -> String {
     let mut c = signed_in(state, user).await;
-    let res = c
-        .get(state, &authorize_path(&authorize_params(extra)))
-        .await;
-    redirect_query(&res)["code"].clone()
+    redirect_query(&authorize(state, &mut c, extra).await)["code"].clone()
 }
 
 async fn post_form(state: &AppState, path: &str, fields: &[(&str, &str)]) -> TestResponse {
     Client::new().form(state, Method::POST, path, fields).await
+}
+
+/// `(status, error code)` of an error answer.
+fn failure(res: &TestResponse) -> (u16, String) {
+    (res.status.as_u16(), error_of(res))
+}
+
+/// One string field of a token answer after signing in.
+async fn token_field(state: &AppState, user: &User, extra: &[(&str, &str)], key: &str) -> String {
+    sign_in(state, user, extra).await[key]
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 async fn exchange(state: &AppState, code: &str, verifier: &str) -> TestResponse {
@@ -139,7 +155,7 @@ async fn the_metadata_is_public_and_cached() {
     ] {
         let res = Client::new().get(&t.state, path).await;
         assert_eq!(res.status, 200);
-        assert_eq!(res.headers["cache-control"], "public, max-age=300");
+        assert_eq!(res.header("cache-control"), "public, max-age=300");
         let json = res.json();
         assert_eq!(json["issuer"], ISSUER);
         assert_eq!(json["token_endpoint"], format!("{ISSUER}/oauth/token"));
@@ -155,12 +171,10 @@ async fn the_metadata_is_public_and_cached() {
 async fn jwks_publishes_the_key_that_verifies_issued_tokens() {
     let t = app().await;
     let user = user_fixture(&t.state, "alice", "user").await;
-    let tokens = sign_in(&t.state, &user, &[]).await;
+    let token = token_field(&t.state, &user, &[], "access_token").await;
     let res = Client::new().get(&t.state, "/oauth/jwks").await;
     assert!(
-        res.headers["content-type"]
-            .to_str()
-            .unwrap()
+        res.header("content-type")
             .starts_with("application/jwk-set+json")
     );
     let set = res.json();
@@ -176,49 +190,29 @@ async fn jwks_publishes_the_key_that_verifies_issued_tokens() {
         jwk["e"].as_str().unwrap(),
     )
     .unwrap();
-    let token = tokens["access_token"].as_str().unwrap();
-    let header = jsonwebtoken::decode_header(token).unwrap();
+    let header = jsonwebtoken::decode_header(&token).unwrap();
     assert_eq!(header.kid.as_deref(), jwk["kid"].as_str());
     assert!(
-        crate::oauth::jwt::verify(token, header.typ.as_deref().unwrap_or("JWT"), &key).is_some()
+        crate::oauth::jwt::verify(&token, header.typ.as_deref().unwrap_or("JWT"), &key).is_some()
     );
 }
 
 // ---- GET /oauth/authorize ----
 
 #[tokio::test]
-async fn a_bad_client_or_redirect_uri_is_a_page_never_a_redirect() {
+async fn authorize_errors_are_a_page_for_a_bad_client_else_back_to_the_app() {
     let t = app().await;
     let mut c = Client::new();
-    let res = c
-        .get(
-            &t.state,
-            &authorize_path(&authorize_params(&[("client_id", "nope")])),
-        )
-        .await;
-    assert_eq!(res.status, 400);
-    assert!(String::from_utf8_lossy(&res.body).contains("oauth-error"));
-    let res = c
-        .get(
-            &t.state,
-            &authorize_path(&authorize_params(&[(
-                "redirect_uri",
-                "https://evil.example",
-            )])),
-        )
-        .await;
-    assert_eq!(res.status, 400);
-}
-
-#[tokio::test]
-async fn other_errors_go_back_to_the_app_with_state_and_iss() {
-    let t = app().await;
-    let res = Client::new()
-        .get(
-            &t.state,
-            &authorize_path(&authorize_params(&[("code_challenge_method", "plain")])),
-        )
-        .await;
+    // A bad client or redirect URI is never redirected to.
+    for bad in [
+        ("client_id", "nope"),
+        ("redirect_uri", "https://evil.example"),
+    ] {
+        let res = authorize(&t.state, &mut c, &[bad]).await;
+        assert_eq!(res.status, 400);
+        assert!(res.text().contains("oauth-error"));
+    }
+    let res = authorize(&t.state, &mut c, &[("code_challenge_method", "plain")]).await;
     let q = redirect_query(&res);
     assert_eq!(q["error"], "invalid_request");
     assert_eq!(q["state"], "xyz");
@@ -226,84 +220,59 @@ async fn other_errors_go_back_to_the_app_with_state_and_iss() {
 }
 
 #[tokio::test]
-async fn a_signed_out_browser_signs_in_and_comes_back() {
+async fn a_signed_out_browser_signs_in_and_comes_back_but_prompt_none_never_asks() {
     let t = app().await;
-    let user = user_fixture(&t.state, "alice", "user").await;
+    user_fixture(&t.state, "alice", "user").await;
     let mut c = Client::new();
-    let path = authorize_path(&authorize_params(&[]));
-    let res = c.get(&t.state, &path).await;
+    let res = authorize(&t.state, &mut c, &[("prompt", "none")]).await;
+    let q = redirect_query(&res);
+    assert_eq!(
+        (q["error"].as_str(), q["state"].as_str()),
+        ("login_required", "xyz")
+    );
+
+    let res = authorize(&t.state, &mut c, &[]).await;
     assert_eq!(location(&res), "/users/log-in");
     // Signing in goes back to the request, which now gives a code.
     let csrf = c.csrf(&t.state).await;
+    let fields = [
+        ("_csrf_token", csrf.as_str()),
+        ("user[username]", "alice"),
+        ("user[password]", crate::web::auth::test_support::PASSWORD),
+    ];
     let res = c
-        .form(
-            &t.state,
-            Method::POST,
-            "/users/log-in",
-            &[
-                ("_csrf_token", &csrf),
-                ("user[username]", "alice"),
-                ("user[password]", crate::web::auth::test_support::PASSWORD),
-            ],
-        )
+        .form(&t.state, Method::POST, "/users/log-in", &fields)
         .await;
     let back = location(&res);
     assert!(back.starts_with("/oauth/authorize?"), "{back}");
-    let res = c.get(&t.state, &back).await;
-    assert!(redirect_query(&res).contains_key("code"));
-    let _ = user;
+    assert!(redirect_query(&c.get(&t.state, &back).await).contains_key("code"));
 }
 
 #[tokio::test]
-async fn prompt_none_never_shows_the_sign_in_page() {
-    let t = app().await;
-    let res = Client::new()
-        .get(
-            &t.state,
-            &authorize_path(&authorize_params(&[("prompt", "none")])),
-        )
-        .await;
-    let q = redirect_query(&res);
-    assert_eq!(q["error"], "login_required");
-    assert_eq!(q["state"], "xyz");
-}
-
-#[tokio::test]
-async fn prompt_login_asks_for_the_password_again() {
+async fn prompt_login_asks_for_the_password_again_and_a_disabled_account_is_refused() {
     let t = app().await;
     let user = user_fixture(&t.state, "alice", "user").await;
     let mut c = signed_in(&t.state, &user).await;
-    let res = c
-        .get(
-            &t.state,
-            &authorize_path(&authorize_params(&[("prompt", "login")])),
-        )
-        .await;
+    let res = authorize(&t.state, &mut c, &[("prompt", "login")]).await;
     assert_eq!(location(&res), "/users/log-in");
     // Back without prompt=login, it still wants a password typed after now.
-    let without = authorize_path(&authorize_params(&[]));
     // Make "now" later than the sign-in's authenticated_at.
     sqlx::query("UPDATE users_tokens SET authenticated_at = ?")
         .bind(Ts::from(chrono::Utc::now() - chrono::Duration::seconds(10)))
         .execute(t.state.db())
         .await
         .unwrap();
-    let res = c.get(&t.state, &without).await;
-    assert_eq!(location(&res), "/users/log-in");
-}
+    assert_eq!(
+        location(&authorize(&t.state, &mut c, &[]).await),
+        "/users/log-in"
+    );
 
-#[tokio::test]
-async fn a_disabled_account_is_refused() {
-    let t = app().await;
-    let user = user_fixture(&t.state, "alice", "user").await;
     let mut c = signed_in(&t.state, &user).await;
     sqlx::query("UPDATE users SET disabled = 1")
         .execute(t.state.db())
         .await
         .unwrap();
-    let res = c
-        .get(&t.state, &authorize_path(&authorize_params(&[])))
-        .await;
+    let res = authorize(&t.state, &mut c, &[]).await;
     assert_eq!(redirect_query(&res)["error"], "access_denied");
 }
 
@@ -329,27 +298,21 @@ async fn registered_app(t: &testing::TestApp) -> Vec<(String, String)> {
     ])
 }
 
-fn consent_fields(
-    params: &[(String, String)],
-    csrf: &str,
-    decision: &str,
-) -> Vec<(String, String)> {
-    let mut fields = params.to_vec();
-    fields.push(("_csrf_token".into(), csrf.into()));
-    fields.push(("decision".into(), decision.into()));
-    fields
-}
-
+/// POSTs the consent form: the authorize params plus the CSRF token and the decision.
 async fn answer(
     t: &testing::TestApp,
     c: &mut Client,
-    fields: Vec<(String, String)>,
+    params: &[(String, String)],
+    csrf: &str,
+    decision: &str,
 ) -> TestResponse {
-    let refs: Vec<(&str, &str)> = fields
+    let mut fields: Vec<(&str, &str)> = params
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    c.form(&t.state, Method::POST, "/oauth/authorize", &refs)
+    fields.push(("_csrf_token", csrf));
+    fields.push(("decision", decision));
+    c.form(&t.state, Method::POST, "/oauth/authorize", &fields)
         .await
 }
 
@@ -357,11 +320,15 @@ async fn answer(
 async fn a_registered_app_asks_first_listing_what_the_role_allows() {
     let t = app().await;
     let params = registered_app(&t).await;
+    // Signed out, it asks for the password before asking.
+    let res = Client::new().get(&t.state, &authorize_path(&params)).await;
+    assert_eq!(location(&res), "/users/log-in");
+
     let user = user_fixture(&t.state, "alice", "user").await;
     let mut c = signed_in(&t.state, &user).await;
     let res = c.get(&t.state, &authorize_path(&params)).await;
     assert_eq!(res.status, 200);
-    let html = String::from_utf8_lossy(&res.body);
+    let html = res.text();
     assert!(html.contains("id=\"oauth-consent\""));
     assert!(html.contains("Browse your libraries"));
     assert!(
@@ -372,35 +339,36 @@ async fn a_registered_app_asks_first_listing_what_the_role_allows() {
     let csrf = c.csrf(&t.state).await;
     assert!(html.contains(&csrf));
 
-    let res = answer(&t, &mut c, consent_fields(&params, &csrf, "allow")).await;
+    let res = answer(&t, &mut c, &params, &csrf, "allow").await;
     let q = query_of(&res, "https://app.example/cb?");
     assert!(q.contains_key("code"));
     assert_eq!(q["state"], "xyz");
 
-    let res = answer(&t, &mut c, consent_fields(&params, &csrf, "deny")).await;
-    let q = query_of(&res, "https://app.example/cb?");
-    assert_eq!(q["error"], "access_denied");
+    let res = answer(&t, &mut c, &params, &csrf, "deny").await;
+    assert_eq!(
+        query_of(&res, "https://app.example/cb?")["error"],
+        "access_denied"
+    );
 
     // The answer is checked like the request.
     let mut changed = params.clone();
     changed.retain(|(k, _)| k != "redirect_uri");
     changed.push(("redirect_uri".into(), "https://evil.example/cb".into()));
-    let res = answer(&t, &mut c, consent_fields(&changed, &csrf, "allow")).await;
-    assert_eq!(res.status, 400);
+    assert_eq!(
+        answer(&t, &mut c, &changed, &csrf, "allow").await.status,
+        400
+    );
 
     // And it needs the session's CSRF token.
-    let res = answer(&t, &mut c, consent_fields(&params, "forged", "allow")).await;
-    assert_eq!(res.status, 403);
-}
+    assert_eq!(
+        answer(&t, &mut c, &params, "forged", "allow").await.status,
+        403
+    );
 
-#[tokio::test]
-async fn prompt_none_cant_ask_so_it_answers_consent_required() {
-    let t = app().await;
-    let mut params = registered_app(&t).await;
-    params.push(("prompt".into(), "none".into()));
-    let user = user_fixture(&t.state, "alice", "user").await;
-    let mut c = signed_in(&t.state, &user).await;
-    let res = c.get(&t.state, &authorize_path(&params)).await;
+    // prompt=none can't ask, so it says so.
+    let mut none = params.clone();
+    none.push(("prompt".into(), "none".into()));
+    let res = c.get(&t.state, &authorize_path(&none)).await;
     assert_eq!(
         query_of(&res, "https://app.example/cb?")["error"],
         "consent_required"
@@ -412,35 +380,19 @@ async fn built_in_apps_dont_ask_unless_prompt_consent() {
     let t = app().await;
     let user = user_fixture(&t.state, "alice", "user").await;
     let mut c = signed_in(&t.state, &user).await;
-    let res = c
-        .get(&t.state, &authorize_path(&authorize_params(&[])))
-        .await;
-    assert!(redirect_query(&res).contains_key("code"));
-    let res = c
-        .get(
-            &t.state,
-            &authorize_path(&authorize_params(&[("prompt", "consent")])),
-        )
-        .await;
+    assert!(redirect_query(&authorize(&t.state, &mut c, &[]).await).contains_key("code"));
+    let res = authorize(&t.state, &mut c, &[("prompt", "consent")]).await;
     assert_eq!(res.status, 200);
-    let html = String::from_utf8_lossy(&res.body);
+    let html = res.text();
     assert!(html.contains("oauth-consent"));
     // The hidden fields leave prompt=consent out.
     assert!(!html.contains("name=\"prompt\""));
 }
 
-#[tokio::test]
-async fn signed_out_it_asks_for_the_password_before_asking() {
-    let t = app().await;
-    let params = registered_app(&t).await;
-    let res = Client::new().get(&t.state, &authorize_path(&params)).await;
-    assert_eq!(location(&res), "/users/log-in");
-}
-
 // ---- authorization_code grant ----
 
 #[tokio::test]
-async fn gives_tokens() {
+async fn gives_tokens_and_never_admin_scopes_to_a_user() {
     let t = app().await;
     let user = user_fixture(&t.state, "alice", "user").await;
     let json = sign_in(&t.state, &user, &[]).await;
@@ -455,79 +407,54 @@ async fn gives_tokens() {
     assert_eq!(claims["aud"], IOS);
     assert_eq!(claims["nonce"], "n-0S6");
     assert_eq!(claims["preferred_username"], "alice");
-}
 
-#[tokio::test]
-async fn a_user_doesnt_get_admin_scopes_even_when_the_client_may_ask() {
-    let t = app().await;
+    // Even when the client may ask for admin, a user's role doesn't allow it.
     sqlx::query("UPDATE oauth_clients SET scopes = ? WHERE client_id = ?")
         .bind(sqlx::types::Json(crate::apps::scopes()))
         .bind(IOS)
         .execute(t.state.db())
         .await
         .unwrap();
-    let user = user_fixture(&t.state, "alice", "user").await;
     let json = sign_in(&t.state, &user, &[("scope", "openid admin")]).await;
     assert_eq!(json["scope"], "openid");
 }
 
 #[tokio::test]
-async fn a_wrong_verifier_is_refused_and_burns_the_code() {
+async fn a_wrong_verifier_burns_the_code_and_a_replayed_one_revokes_its_refresh_token() {
     let t = app().await;
     let user = user_fixture(&t.state, "alice", "user").await;
+    let invalid = (400, "invalid_grant".to_string());
     let code = code_for(&t.state, &user, &[]).await;
     let res = exchange(&t.state, &code, &format!("x{VERIFIER}")).await;
-    assert_eq!(
-        (res.status.as_u16(), error_of(&res).as_str()),
-        (400, "invalid_grant")
-    );
-    let res = exchange(&t.state, &code, VERIFIER).await;
-    assert_eq!(
-        (res.status.as_u16(), error_of(&res).as_str()),
-        (400, "invalid_grant")
-    );
-}
+    assert_eq!(failure(&res), invalid);
+    assert_eq!(failure(&exchange(&t.state, &code, VERIFIER).await), invalid);
 
-#[tokio::test]
-async fn a_replayed_code_revokes_the_refresh_token_it_gave() {
-    let t = app().await;
-    let user = user_fixture(&t.state, "alice", "user").await;
     let code = code_for(&t.state, &user, &[]).await;
     let rt = exchange(&t.state, &code, VERIFIER).await.json()["refresh_token"]
         .as_str()
         .unwrap()
         .to_string();
-    assert_eq!(
-        error_of(&exchange(&t.state, &code, VERIFIER).await),
-        "invalid_grant"
-    );
-    assert_eq!(error_of(&refresh(&t.state, &rt).await), "invalid_grant");
+    assert_eq!(failure(&exchange(&t.state, &code, VERIFIER).await), invalid);
+    assert_eq!(failure(&refresh(&t.state, &rt).await), invalid);
     let ips: Vec<(Option<String>,)> =
         sqlx::query_as("SELECT ip FROM audit_events WHERE type = 'code_replayed'")
             .fetch_all(t.state.db())
             .await
             .unwrap();
-    assert_eq!(ips, vec![(Some("127.0.0.1".to_string()),)]);
+    // One for each burned code that was presented again.
+    assert_eq!(ips, vec![(Some("127.0.0.1".to_string()),); 2]);
 }
 
 #[tokio::test]
 async fn token_answers_are_no_store_and_an_unknown_client_is_a_401() {
     let t = app().await;
-    let res = post_form(
-        &t.state,
-        "/oauth/token",
-        &[("grant_type", "refresh_token"), ("client_id", IOS)],
-    )
-    .await;
-    assert_eq!(res.headers["cache-control"], "no-store");
-    let res = post_form(
-        &t.state,
-        "/oauth/token",
-        &[("grant_type", "refresh_token"), ("client_id", "x")],
-    )
-    .await;
-    assert_eq!(res.status, 401);
-    assert_eq!(error_of(&res), "invalid_client");
+    let no_token = async |client: &str| {
+        let fields = [("grant_type", "refresh_token"), ("client_id", client)];
+        post_form(&t.state, "/oauth/token", &fields).await
+    };
+    assert_eq!(no_token(IOS).await.header("cache-control"), "no-store");
+    let res = no_token("x").await;
+    assert_eq!(failure(&res), (401, "invalid_client".to_string()));
 }
 
 #[tokio::test]
@@ -535,20 +462,17 @@ async fn remembers_the_devices_user_agent() {
     let t = app().await;
     let user = user_fixture(&t.state, "alice", "user").await;
     let code = code_for(&t.state, &user, &[]).await;
-    Client::new()
-        .header("user-agent", "calliope/1.0 iOS")
-        .form(
-            &t.state,
-            Method::POST,
-            "/oauth/token",
-            &[
-                ("grant_type", "authorization_code"),
-                ("client_id", IOS),
-                ("code", &code),
-                ("redirect_uri", REDIRECT),
-                ("code_verifier", VERIFIER),
-            ],
-        )
+    let fields = [
+        ("grant_type", "authorization_code"),
+        ("client_id", IOS),
+        ("code", &code),
+        ("redirect_uri", REDIRECT),
+        ("code_verifier", VERIFIER),
+    ];
+    let client = Client::new().header("user-agent", "calliope/1.0 iOS");
+    client
+        .clone()
+        .form(&t.state, Method::POST, "/oauth/token", &fields)
         .await;
     let (agent,): (Option<String>,) = sqlx::query_as("SELECT user_agent FROM oauth_refresh_tokens")
         .fetch_one(t.state.db())
@@ -563,10 +487,7 @@ async fn remembers_the_devices_user_agent() {
 async fn refresh_rotates_and_reuse_signs_the_device_out() {
     let t = app().await;
     let user = user_fixture(&t.state, "alice", "user").await;
-    let first = sign_in(&t.state, &user, &[]).await["refresh_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let first = token_field(&t.state, &user, &[], "refresh_token").await;
     let res = refresh(&t.state, &first).await;
     assert_eq!(res.status, 200);
     let second = res.json()["refresh_token"].as_str().unwrap().to_string();
@@ -583,13 +504,19 @@ async fn refresh_rotates_and_reuse_signs_the_device_out() {
 }
 
 #[tokio::test]
-async fn refresh_stops_once_the_account_is_disabled() {
+async fn refresh_may_narrow_scopes_never_widen_them_and_stops_for_a_disabled_account() {
     let t = app().await;
     let user = user_fixture(&t.state, "alice", "user").await;
-    let rt = sign_in(&t.state, &user, &[]).await["refresh_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let rt = token_field(&t.state, &user, &[], "refresh_token").await;
+    let fields = [
+        ("grant_type", "refresh_token"),
+        ("client_id", IOS),
+        ("refresh_token", &rt),
+        ("scope", "openid admin"),
+    ];
+    let res = post_form(&t.state, "/oauth/token", &fields).await;
+    assert_eq!(failure(&res), (400, "invalid_scope".to_string()));
+
     sqlx::query("UPDATE users SET disabled = 1")
         .execute(t.state.db())
         .await
@@ -598,49 +525,17 @@ async fn refresh_stops_once_the_account_is_disabled() {
 }
 
 #[tokio::test]
-async fn refresh_may_narrow_scopes_never_widen_them() {
-    let t = app().await;
-    let user = user_fixture(&t.state, "alice", "user").await;
-    let rt = sign_in(&t.state, &user, &[]).await["refresh_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let res = post_form(
-        &t.state,
-        "/oauth/token",
-        &[
-            ("grant_type", "refresh_token"),
-            ("client_id", IOS),
-            ("refresh_token", &rt),
-            ("scope", "openid admin"),
-        ],
-    )
-    .await;
-    assert_eq!(
-        (res.status.as_u16(), error_of(&res).as_str()),
-        (400, "invalid_scope")
-    );
-}
-
-#[tokio::test]
 async fn revoke_signs_the_device_out_and_is_fine_with_unknown_tokens() {
     let t = app().await;
     let user = user_fixture(&t.state, "alice", "user").await;
-    let rt = sign_in(&t.state, &user, &[]).await["refresh_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let rt = token_field(&t.state, &user, &[], "refresh_token").await;
     for token in [rt.as_str(), "unknown"] {
-        let res = post_form(
-            &t.state,
-            "/oauth/revoke",
-            &[
-                ("token", token),
-                ("token_type_hint", "refresh_token"),
-                ("client_id", IOS),
-            ],
-        )
-        .await;
+        let fields = [
+            ("token", token),
+            ("token_type_hint", "refresh_token"),
+            ("client_id", IOS),
+        ];
+        let res = post_form(&t.state, "/oauth/revoke", &fields).await;
         assert_eq!(res.status, 200);
         assert!(res.body.is_empty());
     }
@@ -722,7 +617,7 @@ async fn device_flow_pending_slow_down_approved_then_tokens_once() {
             ],
         )
         .await;
-    let html = String::from_utf8_lossy(&asked.body).to_string();
+    let html = asked.text();
     assert!(html.contains("connect-asked"), "{html}");
     assert!(html.contains("<li>Play</li>"));
     let done = c
@@ -737,7 +632,7 @@ async fn device_flow_pending_slow_down_approved_then_tokens_once() {
             ],
         )
         .await;
-    assert!(String::from_utf8_lossy(&done.body).contains("connect-allowed"));
+    assert!(done.text().contains("connect-allowed"));
 
     wait_interval(&t.state).await;
     let res = poll(&t.state, &device_code).await;
@@ -783,7 +678,7 @@ async fn device_flow_denied_and_expired() {
 }
 
 #[tokio::test]
-async fn the_ios_client_may_not_use_the_device_flow() {
+async fn the_ios_client_may_not_use_the_device_flow_and_oauth_device_goes_to_connect() {
     let t = app().await;
     let res = post_form(
         &t.state,
@@ -791,34 +686,29 @@ async fn the_ios_client_may_not_use_the_device_flow() {
         &[("client_id", IOS)],
     )
     .await;
-    assert_eq!(
-        (res.status.as_u16(), error_of(&res).as_str()),
-        (400, "unauthorized_client")
-    );
-}
+    assert_eq!(failure(&res), (400, "unauthorized_client".to_string()));
 
-#[tokio::test]
-async fn oauth_device_goes_on_to_connect_with_the_code() {
-    let t = app().await;
-    let res = Client::new()
-        .get(&t.state, "/oauth/device?user_code=BCDF-GHJK")
-        .await;
-    assert_eq!(location(&res), "/connect?user_code=BCDF-GHJK");
-    let res = Client::new().get(&t.state, "/oauth/device").await;
-    assert_eq!(location(&res), "/connect");
+    for (from, to) in [
+        (
+            "/oauth/device?user_code=BCDF-GHJK",
+            "/connect?user_code=BCDF-GHJK",
+        ),
+        ("/oauth/device", "/connect"),
+    ] {
+        let res = Client::new().get(&t.state, from).await;
+        assert_eq!(location(&res), to);
+    }
 }
 
 // ---- bearer tokens ----
 
 #[tokio::test]
-async fn access_tokens_work_on_the_api() {
+async fn access_tokens_work_on_the_api_within_their_scopes() {
     let t = app().await;
     let user = user_fixture(&t.state, "alice", "user").await;
-    let token = sign_in(&t.state, &user, &[]).await["access_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let me = with_token(&t.state, &token, "/api/v1/me").await;
+    let tokens = sign_in(&t.state, &user, &[]).await;
+    let token = tokens["access_token"].as_str().unwrap();
+    let me = with_token(&t.state, token, "/api/v1/me").await;
     assert_eq!(me.status, 200);
     assert_eq!(
         me.json()["scopes"],
@@ -835,45 +725,31 @@ async fn access_tokens_work_on_the_api() {
         )
         .await;
     assert_eq!(res.status, 204);
-}
 
-#[tokio::test]
-async fn an_id_token_isnt_an_access_token() {
-    let t = app().await;
-    let user = user_fixture(&t.state, "alice", "user").await;
-    let id_token = sign_in(&t.state, &user, &[]).await["id_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    // An id token isn't an access token.
+    let id_token = tokens["id_token"].as_str().unwrap();
     assert_eq!(
-        with_token(&t.state, &id_token, "/api/v1/me").await.status,
+        with_token(&t.state, id_token, "/api/v1/me").await.status,
         401
     );
-}
 
-#[tokio::test]
-async fn a_token_without_library_read_cant_list_history() {
-    let t = app().await;
-    let user = user_fixture(&t.state, "alice", "user").await;
-    let token = sign_in(&t.state, &user, &[("scope", "openid")]).await["access_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let res = with_token(&t.state, &token, "/api/v1/me/history").await;
-    assert_eq!(res.status, 403);
-    // And /me has no image token without it.
+    // Without library:read: no history, and no image token on /me.
+    let token = token_field(&t.state, &user, &[("scope", "openid")], "access_token").await;
+    assert_eq!(
+        with_token(&t.state, &token, "/api/v1/me/history")
+            .await
+            .status,
+        403
+    );
     let me = with_token(&t.state, &token, "/api/v1/me").await.json();
     assert!(me["imageToken"].is_null());
 }
 
 #[tokio::test]
-async fn userinfo_says_who_it_is_for() {
+async fn userinfo_says_who_it_is_for_and_needs_a_token_not_the_cookie() {
     let t = app().await;
     let user = user_fixture(&t.state, "alice", "user").await;
-    let token = sign_in(&t.state, &user, &[]).await["access_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let token = token_field(&t.state, &user, &[], "access_token").await;
     let res = with_token(&t.state, &token, "/oauth/userinfo").await;
     assert_eq!(
         res.json(),
@@ -885,25 +761,18 @@ async fn userinfo_says_who_it_is_for() {
         .await;
     assert_eq!(res.status, 200);
 
-    let token = sign_in(&t.state, &user, &[("scope", "library:read")]).await["access_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let token = token_field(
+        &t.state,
+        &user,
+        &[("scope", "library:read")],
+        "access_token",
+    )
+    .await;
     let res = with_token(&t.state, &token, "/oauth/userinfo").await;
-    assert_eq!(res.status, 403);
-    assert_eq!(error_of(&res), "insufficient_scope");
-}
+    assert_eq!(failure(&res), (403, "insufficient_scope".to_string()));
 
-#[tokio::test]
-async fn userinfo_needs_a_token_not_the_cookie() {
-    let t = app().await;
-    let user = user_fixture(&t.state, "alice", "user").await;
     let mut c = signed_in(&t.state, &user).await;
     let res = c.get(&t.state, "/oauth/userinfo").await;
-    assert_eq!(res.status, 401);
-    assert_eq!(error_of(&res), "invalid_token");
-    assert_eq!(
-        res.headers["www-authenticate"],
-        r#"Bearer realm="calliope""#
-    );
+    assert_eq!(failure(&res), (401, "invalid_token".to_string()));
+    assert_eq!(res.header("www-authenticate"), r#"Bearer realm="calliope""#);
 }

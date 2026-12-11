@@ -749,6 +749,24 @@ mod tests {
     use axum::http::Method;
     use serde_json::json;
 
+    const BEARER_REALM: &str = r#"Bearer realm="calliope""#;
+
+    /// Signs `alice` in through the form with "remember me" ticked.
+    async fn remembered_alice(t: &testing::TestApp) -> Client {
+        user_fixture(&t.state, "alice", "user").await;
+        let mut c = Client::new();
+        let csrf = c.csrf(&t.state).await;
+        let fields = [
+            ("_csrf_token", csrf.as_str()),
+            ("user[username]", "alice"),
+            ("user[password]", PASSWORD),
+            ("user[remember_me]", "true"),
+        ];
+        c.form(&t.state, Method::POST, "/users/log-in", &fields)
+            .await;
+        c
+    }
+
     #[tokio::test]
     async fn signed_out_api_requests_are_401s() {
         let t = testing::app().await;
@@ -759,10 +777,7 @@ mod tests {
             res.json(),
             json!({"status": 401, "title": "Not signed in", "details": {}})
         );
-        assert_eq!(
-            res.headers["www-authenticate"],
-            r#"Bearer realm="calliope""#
-        );
+        assert_eq!(res.header("www-authenticate"), BEARER_REALM);
     }
 
     #[tokio::test]
@@ -772,14 +787,21 @@ mod tests {
         let res = c.get(&t.state, "/api/v1/me").await;
         assert_eq!(res.status, StatusCode::UNAUTHORIZED);
         assert_eq!(
-            res.headers["www-authenticate"],
+            res.header("www-authenticate"),
             r#"Bearer realm="calliope", error="invalid_token""#
         );
         // And it doesn't fall back to the cookie.
         let user = user_fixture(&t.state, "alice", "user").await;
         let mut c = Client::new();
         c.log_in(&t.state, &user).await;
-        let mut c = c.header("authorization", "Bearer nonsense");
+        let mut bad = c.clone().header("authorization", "Bearer nonsense");
+        assert_eq!(bad.get(&t.state, "/api/v1/me").await.status, 401);
+
+        // A disabled account's cookie doesn't sign in either.
+        sqlx::query("UPDATE users SET disabled = 1")
+            .execute(t.state.db())
+            .await
+            .unwrap();
         assert_eq!(c.get(&t.state, "/api/v1/me").await.status, 401);
     }
 
@@ -801,81 +823,32 @@ mod tests {
             "Cookie sign-in needs a same-origin request"
         );
 
-        let res = c
-            .json(&t.state, Method::POST, "/api/v1/me/sign-out", json!({}))
-            .await;
+        let sign_out = "/api/v1/me/sign-out";
+        let res = c.json(&t.state, Method::POST, sign_out, json!({})).await;
         assert_eq!(res.status, 403);
         assert_eq!(
             res.json()["title"],
             "Cookie sign-in needs a same-origin request with an X-CSRF: 1 header"
         );
         let mut csrf = c.clone().header("x-csrf", "1");
-        let res = csrf
-            .json(&t.state, Method::POST, "/api/v1/me/sign-out", json!({}))
-            .await;
+        let res = csrf.json(&t.state, Method::POST, sign_out, json!({})).await;
         assert_eq!(res.status, 204);
         // Signed out everywhere, this browser too.
         assert_eq!(c.get(&t.state, "/api/v1/me").await.status, 401);
     }
 
     #[tokio::test]
-    async fn a_disabled_account_is_not_signed_in() {
+    async fn remember_me_signs_in_without_the_session_and_reissues_after_a_few_days() {
         let t = testing::app().await;
-        let user = user_fixture(&t.state, "alice", "user").await;
-        let mut c = Client::new();
-        c.log_in(&t.state, &user).await;
-        sqlx::query("UPDATE users SET disabled = 1")
-            .execute(t.state.db())
-            .await
-            .unwrap();
-        assert_eq!(c.get(&t.state, "/api/v1/me").await.status, 401);
-    }
-
-    #[tokio::test]
-    async fn remember_me_signs_in_without_the_session() {
-        let t = testing::app().await;
-        let user = user_fixture(&t.state, "alice", "user").await;
-        let mut c = Client::new();
-        let csrf = c.csrf(&t.state).await;
-        c.form(
-            &t.state,
-            Method::POST,
-            "/users/log-in",
-            &[
-                ("_csrf_token", &csrf),
-                ("user[username]", "alice"),
-                ("user[password]", PASSWORD),
-                ("user[remember_me]", "true"),
-            ],
-        )
-        .await;
+        let mut c = remembered_alice(&t).await;
         assert!(c.cookies.contains_key(REMEMBER_ME_COOKIE));
         c.cookies.remove(SESSION_COOKIE);
         let me = c.get(&t.state, "/api/v1/me").await;
         assert_eq!(me.status, 200);
-        assert_eq!(me.json()["id"], user.id);
+        assert_eq!(me.json()["username"], "alice");
         // The remembered token went back into a session.
         assert!(c.cookies.contains_key(SESSION_COOKIE));
-    }
 
-    #[tokio::test]
-    async fn reissues_a_token_after_a_few_days() {
-        let t = testing::app().await;
-        let _user = user_fixture(&t.state, "alice", "user").await;
-        let mut c = Client::new();
-        let csrf = c.csrf(&t.state).await;
-        c.form(
-            &t.state,
-            Method::POST,
-            "/users/log-in",
-            &[
-                ("_csrf_token", &csrf),
-                ("user[username]", "alice"),
-                ("user[password]", PASSWORD),
-                ("user[remember_me]", "true"),
-            ],
-        )
-        .await;
         let remembered = c.cookies[REMEMBER_ME_COOKIE].clone();
         let ten_days_ago = Ts::from(Utc::now() - chrono::Duration::days(10));
         sqlx::query("UPDATE users_tokens SET inserted_at = ?, authenticated_at = ?")
@@ -886,12 +859,14 @@ mod tests {
             .unwrap();
         let res = c.get(&t.state, "/api/v1/me").await;
         assert_eq!(res.status, 200);
-        let set: Vec<_> = res.headers.get_all("set-cookie").iter().collect();
-        let remember = set
+        let remember = res
+            .headers
+            .get_all("set-cookie")
             .iter()
-            .find(|v| v.to_str().unwrap().starts_with(REMEMBER_ME_COOKIE))
+            .map(|v| v.to_str().unwrap())
+            .find(|v| v.starts_with(REMEMBER_ME_COOKIE))
             .expect("a new remember-me cookie");
-        assert!(remember.to_str().unwrap().contains("Max-Age=1209600"));
+        assert!(remember.contains("Max-Age=1209600"));
         assert_ne!(c.cookies[REMEMBER_ME_COOKIE], remembered);
         // Two tokens now; the new one keeps the old authenticated_at.
         let rows: Vec<(Ts,)> = sqlx::query_as("SELECT authenticated_at FROM users_tokens")

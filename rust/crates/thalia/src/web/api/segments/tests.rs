@@ -1,9 +1,9 @@
 //! GET /files/{fileId}/segments.
 
-use axum::http::{Method, StatusCode};
+use axum::http::StatusCode;
 
-use crate::testing::fixtures::{file, library_fixture};
 use crate::testing;
+use crate::testing::fixtures::{file, library_fixture};
 use crate::web::api::items::openapi_check::assert_schema;
 
 #[tokio::test]
@@ -25,27 +25,15 @@ async fn a_files_segments_by_start() {
         .await
         .unwrap();
     }
-    let res = testing::request(
-        &t.state,
-        Method::GET,
-        &format!("/api/v1/files/{id}/segments"),
-        Some(&user),
-        None,
-    )
-    .await;
-    assert_eq!(res.status, StatusCode::OK);
-    let body = res.json();
+    let body = t
+        .get_ok(&user, &format!("/api/v1/files/{id}/segments"))
+        .await;
     assert_eq!(body[0]["type"], "intro");
     assert_eq!(body[1]["type"], "credits");
     assert_schema(&body[0], "Segment");
 
-    let res = testing::request(
-        &t.state,
-        Method::GET,
-        "/api/v1/files/999/segments",
-        Some(&user),
-        None,
-    )
-    .await;
-    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        t.get(&user, "/api/v1/files/999/segments").await.status,
+        StatusCode::NOT_FOUND
+    );
 }

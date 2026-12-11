@@ -2,7 +2,7 @@
 //! track and a Windows-1252 subtitle file beside it, served as SubRip and WebVTT, as UTF-8.
 //! (The playback response naming the subtitle's URL is the playback module's test.)
 
-use axum::http::{Method, StatusCode};
+use axum::http::StatusCode;
 
 use crate::db::Ts;
 use crate::db::models::User;
@@ -53,62 +53,52 @@ async fn setup() -> Setup {
 
 impl Setup {
     async fn get(&self, path: &str) -> TestResponse {
-        testing::request(&self.t.state, Method::GET, path, Some(&self.admin), None).await
+        self.t.get(&self.admin, path).await
     }
-}
 
-fn text(res: &TestResponse) -> String {
-    String::from_utf8(res.body.to_vec()).unwrap()
+    /// The subtitle of stream `index` in `ext` ("srt" or "vtt").
+    async fn subtitle(&self, index: u32, ext: &str) -> TestResponse {
+        self.get(&format!(
+            "/api/v1/files/{}/subtitles/{index}.{ext}",
+            self.file.id
+        ))
+        .await
+    }
 }
 
 #[tokio::test]
 async fn an_embedded_subrip_track_as_subrip_and_webvtt() {
     let s = setup().await;
     // Stream 3 is the fixture's forced English SubRip track.
-    let srt = s
-        .get(&format!("/api/v1/files/{}/subtitles/3.srt", s.file.id))
-        .await;
+    let srt = s.subtitle(3, "srt").await;
     assert_eq!(srt.status, StatusCode::OK);
-    assert!(text(&srt).contains("Hello"));
+    assert!(srt.text().contains("Hello"));
     assert_eq!(
-        srt.headers["content-type"],
+        srt.header("content-type"),
         "application/x-subrip; charset=utf-8"
     );
-    assert_eq!(srt.headers["cache-control"], "private, max-age=86400");
+    assert_eq!(srt.header("cache-control"), "private, max-age=86400");
 
-    let vtt = text(
-        &s.get(&format!("/api/v1/files/{}/subtitles/3.vtt", s.file.id))
-            .await,
-    );
+    let vtt = s.subtitle(3, "vtt").await.text();
     assert!(vtt.starts_with("WEBVTT"), "{vtt}");
     assert!(vtt.contains("World"));
 
-    let res = s
-        .get(&format!("/api/v1/files/{}/subtitles/9.srt", s.file.id))
-        .await;
-    assert_eq!(res.status, StatusCode::NOT_FOUND);
-    assert_schema(&res.json(), "Error");
-    let res = s
-        .get(&format!("/api/v1/files/{}/subtitles/3.txt", s.file.id))
-        .await;
-    assert_eq!(res.status, StatusCode::NOT_FOUND);
-    assert_schema(&res.json(), "Error");
+    for (index, ext) in [(9, "srt"), (3, "txt")] {
+        let res = s.subtitle(index, ext).await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND, "{index}.{ext}");
+        assert_schema(&res.json(), "Error");
+    }
 }
 
 #[tokio::test]
 async fn a_subtitle_file_beside_the_media_decoded_to_utf8() {
     let s = setup().await;
     // Numbered after the file's own four streams.
-    let srt = s
-        .get(&format!("/api/v1/files/{}/subtitles/4.srt", s.file.id))
-        .await;
+    let srt = s.subtitle(4, "srt").await;
     assert_eq!(srt.status, StatusCode::OK);
-    assert!(text(&srt).contains("Café 5 €"), "{}", text(&srt));
+    assert!(srt.text().contains("Café 5 €"), "{}", srt.text());
 
-    let vtt = text(
-        &s.get(&format!("/api/v1/files/{}/subtitles/4.vtt", s.file.id))
-            .await,
-    );
+    let vtt = s.subtitle(4, "vtt").await.text();
     assert!(vtt.starts_with("WEBVTT"));
     assert!(vtt.contains("Café 5 €"));
 }
@@ -120,9 +110,7 @@ async fn pictures_can_only_be_burned_in() {
         .execute(s.t.state.db())
         .await
         .unwrap();
-    let res = s
-        .get(&format!("/api/v1/files/{}/subtitles/3.srt", s.file.id))
-        .await;
+    let res = s.subtitle(3, "srt").await;
     assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         res.json()["title"],
@@ -193,26 +181,16 @@ async fn a_files_font_attachments() {
     let (&index, content_type) = fonts.iter().next().unwrap();
     assert_eq!(*content_type, "font/ttf");
 
-    let res = testing::request(
-        &t.state,
-        Method::GET,
-        &format!("/api/v1/files/{}/fonts/{index}", file.id),
-        Some(&admin),
-        None,
-    )
-    .await;
+    let res = t
+        .get(&admin, &format!("/api/v1/files/{}/fonts/{index}", file.id))
+        .await;
     assert_eq!(res.status, StatusCode::OK);
-    assert_eq!(res.headers["content-type"], "font/ttf");
+    assert_eq!(res.header("content-type"), "font/ttf");
     assert_eq!(&res.body[..], b"not really a font");
     for bad in ["99", "x", "-1"] {
-        let res = testing::request(
-            &t.state,
-            Method::GET,
-            &format!("/api/v1/files/{}/fonts/{bad}", file.id),
-            Some(&admin),
-            None,
-        )
-        .await;
+        let res = t
+            .get(&admin, &format!("/api/v1/files/{}/fonts/{bad}", file.id))
+            .await;
         assert_eq!(res.status, StatusCode::NOT_FOUND, "{bad}");
     }
 }
