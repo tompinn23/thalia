@@ -9,6 +9,9 @@ import defaultFontUrl from "jassub/dist/default.woff2"
 import {toAss} from "./ass"
 
 const WORKER_URL = "/assets/js/jassub-worker.js"
+/** libass's thread scripts, copied beside it by build.rs: the bundle has no import.meta.url to find them by. */
+const WASM_WORKER_URL = "/assets/js/wasm/jassub-worker.js"
+const MODERN_WASM_WORKER_URL = "/assets/js/wasm/jassub-worker-modern.js"
 
 /** JASSUB needs WebAssembly, a worker and an OffscreenCanvas to draw into. */
 export const canRenderSubtitles = () =>
@@ -27,6 +30,7 @@ export class SubtitleRenderer {
   /** Font paths already handed to libass. */
   #fonts = new Set()
   #scale = 1
+  #delay = 0
   /** The loaded track's styles as the file wrote them: the sizes #scale applies to. */
   #styles
 
@@ -53,9 +57,12 @@ export class SubtitleRenderer {
       this.#instance = new JASSUB({
         video: this.#video,
         subContent: ass,
+        timeOffset: -this.#delay,
         workerUrl: WORKER_URL,
         wasmUrl: absolute(wasmUrl),
         modernWasmUrl: absolute(modernWasmUrl),
+        wasmWorkerUrl: absolute(WASM_WORKER_URL),
+        modernWasmWorkerUrl: absolute(MODERN_WASM_WORKER_URL),
         // Loaded before the first frame, so styled lines don't flash in the fallback font.
         fonts: newFonts,
         availableFonts: {"liberation sans": absolute(defaultFontUrl)},
@@ -76,6 +83,16 @@ export class SubtitleRenderer {
   async setScale(scale) {
     this.#scale = scale
     await this.#applyScale()
+  }
+
+  /** Shows lines `seconds` later than the file says (negative: earlier); kept for later tracks. */
+  async setDelay(seconds) {
+    this.#delay = seconds
+    if (this.#instance) this.#instance.timeOffset = -seconds
+    // Still starting: its first frame will use it.
+    if (!this.#instance?.renderer) return
+    // A paused video sends no frames: draw this one again.
+    await this.#instance.resize(true)
   }
 
   /** Every style's text, outline and shadow scale together, so the file's relative sizes hold. */

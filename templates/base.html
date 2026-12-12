@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#141216">
+<title>{{ layout.title }} · calliope</title>
+<link rel="icon" href="/images/calliope.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="stylesheet" href="/assets/css/app.css">
+</head>
+<body>
+<main class="grid min-h-screen place-items-center px-4 py-12">
+  <div class="w-full max-w-md">
+    <a href="/" class="mb-8 flex items-center justify-center gap-3">
+      <img src="/images/calliope-mark.svg" alt="" width="36" height="36">
+      <span class="font-display text-2xl tracking-wide">calliope</span>
+    </a>
+    <div class="border border-line bg-surface p-8">
+{% block content %}{% endblock %}
+    </div>
+  </div>
+</main>
+<div class="fixed top-4 right-4 z-50 space-y-2" aria-live="polite">
+{% if let Some(info) = layout.info %}  <div class="flex w-80 sm:w-96 gap-3 border bg-surface-2 p-4 text-sm shadow-xl shadow-black/40 border-accent/60" role="status" id="flash-info"><span class="hero-information-circle size-5 shrink-0"></span><p>{{ info }}</p></div>
+{% endif %}{% if let Some(error) = layout.error %}  <div class="flex w-80 sm:w-96 gap-3 border bg-surface-2 p-4 text-sm shadow-xl shadow-black/40 border-danger/70 text-danger" role="alert" id="flash-error"><span class="hero-exclamation-circle size-5 shrink-0"></span><p>{{ error }}</p></div>
+{% endif %}</div>
+</body>
+</html>

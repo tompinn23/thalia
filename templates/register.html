@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block content %}
+<header class="pb-4">
+  <h1 class="font-display text-2xl leading-9">Register for an account</h1>
+  <p class="text-sm text-muted">
+    Already registered?
+    <a href="/users/log-in" class="font-semibold text-accent hover:underline">Log in</a>
+    to your account now.
+  </p>
+</header>
+<form id="registration_form" action="/users/register" method="post">
+  <input type="hidden" name="_csrf_token" value="{{ csrf }}">
+  <div class="mb-3">
+    <label for="user_username">
+      <span class="mb-1 block text-xs font-semibold uppercase tracking-wide text-muted">Username</span>
+      <input id="user_username" name="user[username]" type="text" value="{{ username }}" autocomplete="username" spellcheck="false" required autofocus class="w-full border border-line bg-bg px-3 py-2 text-ink placeholder:text-muted/60 outline-none transition focus:border-accent">
+    </label>
+  </div>
+  <div class="mb-3">
+    <label for="user_password">
+      <span class="mb-1 block text-xs font-semibold uppercase tracking-wide text-muted">Password</span>
+      <input id="user_password" name="user[password]" type="password" autocomplete="new-password" required class="w-full border border-line bg-bg px-3 py-2 text-ink placeholder:text-muted/60 outline-none transition focus:border-accent">
+    </label>
+  </div>
+  <div class="mb-3">
+    <label for="user_password_confirmation">
+      <span class="mb-1 block text-xs font-semibold uppercase tracking-wide text-muted">Confirm password</span>
+      <input id="user_password_confirmation" name="user[password_confirmation]" type="password" autocomplete="new-password" class="w-full border border-line bg-bg px-3 py-2 text-ink placeholder:text-muted/60 outline-none transition focus:border-accent">
+    </label>
+  </div>
+  <div class="mb-3">
+    <label for="user_email">
+      <span class="mb-1 block text-xs font-semibold uppercase tracking-wide text-muted">Email (optional)</span>
+      <input id="user_email" name="user[email]" type="email" value="{{ email }}" autocomplete="email" spellcheck="false" class="w-full border border-line bg-bg px-3 py-2 text-ink placeholder:text-muted/60 outline-none transition focus:border-accent">
+    </label>
+  </div>
+  <p class="-mt-2 mb-4 text-xs text-muted">Only used to send you notifications. You can add or change it later.</p>
+  <button class="inline-flex items-center justify-center gap-2 font-semibold cursor-pointer transition duration-150 active:scale-[0.98] px-4 py-2 text-sm bg-accent text-accent-ink hover:brightness-110 w-full">Create an account</button>
+</form>
+{% endblock %}
