@@ -1,2 +1,6 @@
 /target/
 /data/
+/native/ffmpeg/build/
+/native/tools/
+/dist/
+/lv/e2e/node_modules/

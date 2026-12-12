@@ -14,7 +14,7 @@ use crate::testing::fixtures::library_fixture;
 use crate::testing::{self, TestApp};
 use crate::web::api::items::openapi_check::assert_schema;
 
-pub(crate) const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/fixtures/media");
+pub(crate) const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/test/fixtures/media");
 
 /// Runs the system ffmpeg to make a test file.
 pub(crate) fn ffmpeg_ok(args: &[&str]) {

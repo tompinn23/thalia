@@ -1,0 +1,9 @@
+{
+  "name": "lv-e2e",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "phoenix_live_view": "1.2.15"
+  }
+}

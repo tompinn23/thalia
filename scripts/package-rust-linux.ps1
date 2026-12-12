@@ -1,4 +1,4 @@
-# Builds dist/thalia-rust-<version>-linux-x86_64.zip: the Rust server (rust/) and everything it
+# Builds dist/thalia-rust-<version>-linux-x86_64.zip: the server and everything it
 # needs on a Linux box, with its data/ folder, to be copied over, unzipped and started with
 # thalia/thalia.sh.
 #

@@ -1,10 +1,11 @@
 //! Fills `item_metadata` for a library by asking the
 //! enabled providers, in chain order, about each show (with its seasons and episodes) and each
-//! movie. [`refresh`] runs after every scan; [`refresh_all`] is an admin's "refresh metadata"
-//! (see [`crate::metadata::refresher`]).
+//! movie, then fanart.tv for missing and low-resolution artwork ([`crate::metadata::fanart`]).
+//! [`refresh`] runs after every scan; [`refresh_all`] is an admin's "refresh metadata" (see
+//! [`crate::metadata::refresher`]).
 //!
-//! * Items refreshed within 30 days by the same chain are skipped; adding, removing, reordering
-//!   or switching a provider makes everything stale, and so does one that was down at the last
+//! * Items refreshed within 30 days by the same providers are skipped; adding, removing,
+//!   reordering or switching one makes everything stale, and so does one that was down at the last
 //!   refresh coming back.
 //! * A provider whose `load` fails (down, wrong key) is skipped for the whole refresh; one that
 //!   fails for an item is skipped for that item.
@@ -20,12 +21,14 @@ use std::path::Path;
 
 use chrono::{Duration, Utc};
 use serde::Serialize;
+use serde_json::Value;
 use sqlx::types::Json;
 
 use crate::db::Pool;
 use crate::db::Ts;
 use crate::db::models::MetadataProvider;
 use crate::metadata::Metadata;
+use crate::metadata::fanart::{self, Fanart, Subject};
 use crate::metadata::info::Info;
 use crate::metadata::provider::{self, Kind, Loaded, MovieRef, SeasonRef, ShowRef};
 
@@ -142,8 +145,15 @@ impl Metadata {
             .await?
             .ok_or_else(|| anyhow::anyhow!("library {library_id} not found"))?;
         let (chain, load_failures) = load_chain(enabled_providers(&self.db).await?).await;
+        let mut failures: Failures = load_failures;
+        let fanart = load_fanart(self.fanart().await?, &mut failures).await;
         // Only the providers that loaded: one that was down makes its items stale again later.
-        let asked: Vec<String> = chain.iter().map(|l| l.key.clone()).collect();
+        let asked: Vec<String> = chain
+            .iter()
+            .map(|l| l.key.clone())
+            .chain(fanart.iter().map(|(key, _)| key.clone()))
+            .collect();
+        let fanart = fanart.map(|(_, client)| client);
 
         let rows = rows(&self.db, library_id).await?;
         let mut children: Children = HashMap::new();
@@ -163,17 +173,21 @@ impl Metadata {
         progress(0, total);
 
         let mut result = RefreshResult::default();
-        let mut failures: Failures = load_failures;
         for (index, row) in stale.iter().enumerate() {
             match row.item_type.as_str() {
                 "show" => {
-                    let results =
+                    let mut results =
                         show_tree(&chain, row, &children, &files, &roots, &mut failures).await;
-                    save(&self.db, results, &asked).await?;
                     let seasons = children
                         .get(&Some(row.id))
                         .map(Vec::as_slice)
                         .unwrap_or(&[]);
+                    if let Some(fanart) = &fanart {
+                        results = self
+                            .show_artwork(fanart, row, seasons, results, &mut failures)
+                            .await;
+                    }
+                    save(&self.db, results, &asked).await?;
                     result.shows += 1;
                     result.seasons += seasons.len();
                     result.episodes += seasons
@@ -183,7 +197,12 @@ impl Metadata {
                 }
                 "movie" => {
                     let item_files = files.get(&row.id).cloned().unwrap_or_default();
-                    let results = movie(&chain, row, item_files, &roots, &mut failures).await;
+                    let mut results = movie(&chain, row, item_files, &roots, &mut failures).await;
+                    if let Some(fanart) = &fanart {
+                        results = self
+                            .movie_artwork(fanart, row, results, &mut failures)
+                            .await;
+                    }
                     save(&self.db, results, &asked).await?;
                     result.movies += 1;
                 }
@@ -209,12 +228,115 @@ impl Metadata {
         );
         Ok(result)
     }
+
+    /// Adds fanart.tv's artwork for a show and its seasons to what the chain answered.
+    async fn show_artwork(
+        &self,
+        fanart: &Fanart,
+        show: &Row,
+        seasons: &[Row],
+        mut results: HashMap<i64, Merged>,
+        failures: &mut Failures,
+    ) -> HashMap<i64, Merged> {
+        let Some(merged) = results.get(&show.id).filter(|m| m.answered) else {
+            return results;
+        };
+        match fanart.show(&known_ids(show, &merged.info)).await {
+            Err(reason) => failed(failures, fanart::NAME, reason),
+            Ok(None) => {}
+            Ok(Some(found)) => {
+                let seasons = seasons
+                    .iter()
+                    .map(|s| (s.id, Subject::Season(s.season_number.unwrap_or(0))));
+                for (id, subject) in std::iter::once((show.id, Subject::Show)).chain(seasons) {
+                    if let Some(merged) = results.remove(&id) {
+                        let merged = self.add_artwork(merged, &found, subject, failures).await;
+                        results.insert(id, merged);
+                    }
+                }
+            }
+        }
+        results
+    }
+
+    /// Adds fanart.tv's artwork for a movie to what the chain answered.
+    async fn movie_artwork(
+        &self,
+        fanart: &Fanart,
+        movie: &Row,
+        mut results: HashMap<i64, Merged>,
+        failures: &mut Failures,
+    ) -> HashMap<i64, Merged> {
+        let Some(merged) = results.remove(&movie.id) else {
+            return results;
+        };
+        let merged = match fanart.movie(&known_ids(movie, &merged.info)).await {
+            Err(reason) => {
+                failed(failures, fanart::NAME, reason);
+                merged
+            }
+            Ok(None) => merged,
+            Ok(Some(found)) => {
+                self.add_artwork(merged, &found, Subject::Movie, failures)
+                    .await
+            }
+        };
+        results.insert(movie.id, merged);
+        results
+    }
+
+    /// Only an item the chain answered for is saved, so only its artwork is worth looking at.
+    async fn add_artwork(
+        &self,
+        mut merged: Merged,
+        found: &Value,
+        subject: Subject,
+        failures: &mut Failures,
+    ) -> Merged {
+        if !merged.answered {
+            return merged;
+        }
+        let (images, errors) = self.artwork_from(found, subject, &merged.info.images).await;
+        for reason in errors {
+            failed(failures, fanart::NAME, reason);
+        }
+        if !images.is_empty() {
+            merged.info.images.extend(images);
+            merged.sources.push(fanart::NAME.to_string());
+        }
+        merged
+    }
+}
+
+/// The ids already on the item, filled in with the chain's.
+fn known_ids(row: &Row, info: &Info) -> BTreeMap<String, String> {
+    let mut ids = info.ids.clone();
+    ids.extend(row.ids.clone());
+    ids
+}
+
+/// fanart.tv and what `asked` records for it, when it is switched on and answers.
+async fn load_fanart(
+    config: Option<MetadataProvider>,
+    failures: &mut Failures,
+) -> Option<(String, Fanart)> {
+    let config = config.filter(|c| c.enabled)?;
+    match Fanart::load(&config).await {
+        Ok(client) => Some((format!("{}:{}", config.kind, config.id), client)),
+        Err(reason) => {
+            failed(failures, fanart::NAME, reason);
+            None
+        }
+    }
 }
 
 async fn enabled_providers(db: &Pool) -> sqlx::Result<Vec<MetadataProvider>> {
-    sqlx::query_as("SELECT * FROM metadata_providers WHERE enabled = 1 ORDER BY position, id")
-        .fetch_all(db)
-        .await
+    sqlx::query_as(
+        "SELECT * FROM metadata_providers WHERE enabled = 1 AND kind != 'fanart' \
+         ORDER BY position, id",
+    )
+    .fetch_all(db)
+    .await
 }
 
 /// Each provider's load; one that fails is left out of the chain.
@@ -563,15 +685,19 @@ mod tests {
         vec!["/media/tv".to_string(), "/media/tv/special".to_string()]
     }
 
+    fn folder(root: &str, name: &str) -> String {
+        Path::new(root).join(name).to_string_lossy().into_owned()
+    }
+
     #[test]
     fn the_show_folder_is_the_first_folder_under_the_deepest_root() {
         assert_eq!(
-            top_folder(&roots(), "/media/tv/Show (2005)/Season 01/x.mkv").as_deref(),
-            Some("/media/tv/Show (2005)")
+            top_folder(&roots(), "/media/tv/Show (2005)/Season 01/x.mkv"),
+            Some(folder("/media/tv", "Show (2005)"))
         );
         assert_eq!(
-            top_folder(&roots(), "/media/tv/special/Other/x.mkv").as_deref(),
-            Some("/media/tv/special/Other")
+            top_folder(&roots(), "/media/tv/special/Other/x.mkv"),
+            Some(folder("/media/tv/special", "Other"))
         );
         assert_eq!(top_folder(&roots(), "/media/tv/x.mkv"), None);
         assert_eq!(top_folder(&roots(), "/elsewhere/Show/x.mkv"), None);

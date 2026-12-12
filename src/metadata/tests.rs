@@ -71,6 +71,84 @@ async fn add_provider(state: &AppState, kind: &str, url: Option<&str>, key: &str
     state.metadata.create_provider(new).await.unwrap();
 }
 
+async fn add_fanart(state: &AppState, url: &str) {
+    state.metadata.save_fanart_key("fkey").await.unwrap();
+    // The form never keeps a fanart.tv URL: tests point it at a mock.
+    sqlx::query("UPDATE metadata_providers SET url = ? WHERE kind = 'fanart'")
+        .bind(url)
+        .execute(&state.db)
+        .await
+        .unwrap();
+}
+
+fn png(width: u32) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(width, 10)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+#[tokio::test]
+async fn fanart_replaces_low_resolution_images_with_wider_ones() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let found = json!({
+        "movieposter": [{"url": format!("{url}/img/1000"), "lang": "en", "likes": "1"}],
+        "moviebackground": [{"url": format!("{url}/img/1920"), "lang": "en", "likes": "1"}]
+    });
+    let router = Router::new()
+        .route(
+            "/movies/{id}",
+            get(move || async move { axum::Json(found) }),
+        )
+        .route(
+            "/img/{width}",
+            get(
+                |axum::extract::Path(width): axum::extract::Path<u32>| async move {
+                    ([("content-type", "image/png")], png(width))
+                },
+            ),
+        );
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let t = testing::app().await;
+    let dir = t.dir.path().join("movies");
+    let folder = dir.join("Serenity (2005)");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy(
+        Path::new(MEDIA).join("sample.mkv"),
+        folder.join("Serenity (2005).mkv"),
+    )
+    .unwrap();
+    std::fs::write(
+        folder.join("movie.nfo"),
+        "<movie><uniqueid type=\"tmdb\">16320</uniqueid></movie>",
+    )
+    .unwrap();
+    // A small poster is replaced; a backdrop already as wide as fanart.tv's is kept.
+    std::fs::write(folder.join("poster.png"), png(300)).unwrap();
+    std::fs::write(folder.join("fanart.png"), png(1920)).unwrap();
+    add_fanart(&t.state, &url).await;
+
+    let mut events = t.state.events.subscribe();
+    let lib = library(&t.state, &dir, "Movies", "movies", None).await;
+    t.state.scanner.start_scan(lib).await.unwrap();
+    wait_for_completed(&mut events, lib).await;
+
+    let id: i64 = sqlx::query_scalar("SELECT id FROM items WHERE library_id = ?")
+        .bind(lib)
+        .fetch_one(&t.state.db)
+        .await
+        .unwrap();
+    let m = meta(&t.state, id).await;
+    assert_eq!(m.images.0["poster"], format!("{url}/img/1000"));
+    assert_eq!(
+        m.images.0["backdrop"].as_str().map(Path::new),
+        Some(folder.join("fanart.png").as_path())
+    );
+}
+
 async fn meta(state: &AppState, item_id: i64) -> crate::db::models::ItemMetadata {
     sqlx::query_as("SELECT * FROM item_metadata WHERE item_id = ?")
         .bind(item_id)
@@ -270,18 +348,7 @@ async fn radarr_and_fanart_fill_a_movie_and_a_bad_key_is_a_failure_not_a_crash()
     )
     .await;
     add_provider(&t.state, "radarr", Some(&radarr_url), "secret").await;
-    // Set straight in the table: the form never keeps a fanart.tv URL, tests point it at a mock.
-    let now = Ts::now();
-    sqlx::query(
-        "INSERT INTO metadata_providers (kind, name, url, api_key, position, enabled, inserted_at, updated_at) \
-         VALUES ('fanart', 'fanart', ?, 'fkey', 2, 1, ?, ?)",
-    )
-    .bind(&fanart_url)
-    .bind(now)
-    .bind(now)
-    .execute(&t.state.db)
-    .await
-    .unwrap();
+    add_fanart(&t.state, &fanart_url).await;
     // A Sonarr with the wrong key: skipped for the whole refresh.
     add_provider(&t.state, "sonarr", Some(&radarr_url), "wrong").await;
     sqlx::query("UPDATE metadata_providers SET position = 3 WHERE kind = 'sonarr'")
@@ -328,7 +395,7 @@ async fn radarr_and_fanart_fill_a_movie_and_a_bad_key_is_a_failure_not_a_crash()
     assert_eq!(collection, (Some("99"), Some("Firefly"), Some(7.8)));
     assert_eq!(m.images.0["poster"], "https://cdn/m.jpg");
     assert_eq!(m.images.0["logo"], "https://fan/en.png");
-    assert_eq!(m.sources.0, vec!["radarr", "fanart"]);
+    assert_eq!(m.sources.0, vec!["radarr", "fanart.tv"]);
     assert_eq!(
         m.ratings.0,
         vec![
@@ -401,18 +468,22 @@ async fn provider_validation_follows_the_changeset() {
         .is_err()
     );
 
+    // fanart.tv has its own single row, outside the chain.
+    t.state.metadata.save_fanart_key("first").await.unwrap();
+    t.state.metadata.save_fanart_key(" second ").await.unwrap();
+    let fanart = t.state.metadata.fanart().await.unwrap().unwrap();
+    assert_eq!(fanart.api_key.as_deref(), Some("second"));
+    assert_eq!(t.state.metadata.list_providers().await.unwrap().len(), 1);
+
     let ok = t
         .state
         .metadata
         .create_provider(new(
-            json!({"kind": "fanart", "name": "F", "url": "http://ignored", "api_key": " key "}),
+            json!({"kind": "sonarr", "name": "S", "url": "http://x", "api_key": " key "}),
         ))
         .await
         .unwrap();
-    assert_eq!(
-        (ok.url, ok.api_key.as_deref(), ok.position),
-        (None, Some("key"), 1)
-    );
+    assert_eq!((ok.api_key.as_deref(), ok.position), (Some("key"), 1));
 
     let local: i64 = sqlx::query_scalar("SELECT id FROM metadata_providers WHERE kind = 'local'")
         .fetch_one(&t.state.db)

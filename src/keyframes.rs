@@ -253,7 +253,7 @@ mod tests {
     use crate::db::Ts;
     use crate::testing;
 
-    const MEDIA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/fixtures/media");
+    const MEDIA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/test/fixtures/media");
 
     async fn file_row(state: &crate::state::AppState, path: &str) -> MediaFile {
         let now = Ts::now();

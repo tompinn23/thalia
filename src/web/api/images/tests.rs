@@ -15,7 +15,7 @@ const URL: &str = "https://artworks.example/posters/78874-1.jpg";
 fn images_dir() -> std::path::PathBuf {
     std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../test/support/fixtures/images"
+        "/test/support/fixtures/images"
     ))
     .to_path_buf()
 }

@@ -1,5 +1,5 @@
 //! One layer of the metadata chain: local .nfo files, a
-//! Sonarr, a Radarr or fanart.tv. Each is asked about one show, season or movie, and answers
+//! Sonarr or a Radarr. Each is asked about one show, season or movie, and answers
 //! what it knows: an empty [`Info`] when it knows nothing, `Err(reason)` when it couldn't be asked
 //! (the chain moves on, and what was known before is kept).
 //!
@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::db::models::MetadataProvider;
 use crate::metadata::info::Info;
-use crate::metadata::{fanart, local, radarr, sonarr};
+use crate::metadata::{local, radarr, sonarr};
 
 /// What is known about a show so far, from its folder name or earlier providers.
 #[derive(Clone, Debug)]
@@ -54,7 +54,6 @@ pub enum Kind {
     Local,
     Sonarr,
     Radarr,
-    Fanart,
 }
 
 impl Kind {
@@ -63,7 +62,6 @@ impl Kind {
             Kind::Local => "local",
             Kind::Sonarr => "sonarr",
             Kind::Radarr => "radarr",
-            Kind::Fanart => "fanart",
         }
     }
 
@@ -72,7 +70,6 @@ impl Kind {
             "local" => Some(Kind::Local),
             "sonarr" => Some(Kind::Sonarr),
             "radarr" => Some(Kind::Radarr),
-            "fanart" => Some(Kind::Fanart),
             _ => None,
         }
     }
@@ -84,7 +81,7 @@ impl Kind {
 }
 
 /// A provider's settings (`Metadata.provider_config/1`): the URL and API key; both None for the
-/// local provider, and no URL for fanart.tv (tests may set one to point it at a mock).
+/// local provider.
 #[derive(Clone, Debug, Default)]
 pub struct Config {
     pub url: Option<String>,
@@ -108,7 +105,6 @@ pub enum Loaded {
     Local,
     Sonarr(sonarr::Loaded),
     Radarr(radarr::Loaded),
-    Fanart(fanart::Loaded),
 }
 
 /// Called once per refresh, before any lookup: the provider with what the lookups need, e.g.
@@ -118,7 +114,6 @@ pub async fn load(kind: Kind, config: Config) -> Result<Loaded, String> {
         Kind::Local => Loaded::Local,
         Kind::Sonarr => Loaded::Sonarr(sonarr::load(config).await?),
         Kind::Radarr => Loaded::Radarr(radarr::load(config).await?),
-        Kind::Fanart => Loaded::Fanart(fanart::load(config).await?),
     })
 }
 
@@ -131,7 +126,6 @@ impl Loaded {
             }
             Loaded::Sonarr(s) => Ok(s.show(show)),
             Loaded::Radarr(_) => Ok(Info::default()),
-            Loaded::Fanart(f) => f.show(show).await,
         }
     }
 
@@ -142,7 +136,7 @@ impl Loaded {
                 blocking(move || local::season(&show, &season)).await
             }
             Loaded::Sonarr(s) => s.season(show, season).await,
-            Loaded::Radarr(_) | Loaded::Fanart(_) => Ok(SeasonInfo::default()),
+            Loaded::Radarr(_) => Ok(SeasonInfo::default()),
         }
     }
 
@@ -154,7 +148,6 @@ impl Loaded {
             }
             Loaded::Sonarr(_) => Ok(Info::default()),
             Loaded::Radarr(r) => r.movie(movie).await,
-            Loaded::Fanart(f) => f.movie(movie).await,
         }
     }
 }

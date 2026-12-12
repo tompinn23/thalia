@@ -8,7 +8,7 @@ use crate::db::Ts;
 use crate::state::AppState;
 use crate::testing::fixtures;
 
-pub const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/fixtures/media");
+pub const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/test/fixtures/media");
 
 pub struct Movie {
     pub item_id: i64,

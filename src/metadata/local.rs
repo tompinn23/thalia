@@ -562,7 +562,7 @@ mod tests {
     fn write(path: &Path, text: &str) -> String {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
-        path.to_string_lossy().into_owned()
+        s(path.components().collect())
     }
 
     fn s(p: PathBuf) -> String {

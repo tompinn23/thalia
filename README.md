@@ -1,104 +1,87 @@
-# Thalia (Rust)
+# Thalia
 
-The Thalia media server, ported from the Elixir/Phoenix code in `lib/`. It serves the same
-JSON API (`priv/openapi.yaml`), the same OAuth/OpenID server and the same database, and a port
-of its web UI (see `src/web/ui/`).
+A media server for films and shows, written in Rust. It scans your folders, reads metadata from
+NFO files, Sonarr, Radarr and fanart.tv, and plays to the web UI and the calliope apps: direct
+when the device can, remuxed or transcoded over HLS when it can't. Sign-in is its own
+OAuth 2 / OpenID Connect server.
+
+Linux x86-64 is the production target. Windows (GNU toolchain) works for development. macOS is
+untested.
 
 ## Build
 
 ```sh
-cd rust
 cargo build --release
 ```
 
-The build links FFmpeg's libraries from the release `native/ffmpeg/fetch-libs.sh` pins
-(`libs-9.0.2-5`). If `native/ffmpeg/build/libs/<platform>` is missing, the build downloads
-them itself. Set `THALIA_FFMPEG_DIR` to use libraries somewhere else.
+The build needs libclang, for the FFmpeg bindings. On first run it downloads, checksum-verified:
 
-The build also makes the web UI's stylesheet and scripts from `assets/`. The first build
-downloads the Tailwind and esbuild programs it needs, checksum-pinned, into `native/tools/`.
-
-Linux x86-64 and Windows (GNU) build and run. macOS is untested.
+- FFmpeg's libraries and headers, pinned by `native/ffmpeg/fetch-libs.sh`, into
+  `native/ffmpeg/build/`. Set `THALIA_FFMPEG_DIR` to use a copy elsewhere.
+- Tailwind and esbuild, for the web UI's assets, into `native/tools/`.
 
 ## Run
 
+The server loads FFmpeg's libraries and runs the ffmpeg program from `native/` inside its data
+directory. A packaged install has them there already. For development, put them in place once,
+with `windows-x86_64` or `linux-x86_64` as the platform:
+
 ```sh
-SECRET_KEY_BASE=... DATA_DIR=/var/lib/thalia target/release/thalia
+native/ffmpeg/cli/fetch-cli.sh <platform>
+mkdir -p data/native
+cp native/ffmpeg/build/libs/<platform>/*.dll data/native/     # Linux: *.so.*
+cp native/ffmpeg/build/cli/<platform>/ffmpeg* data/native/
 ```
+
+Then:
+
+```sh
+SECRET_KEY_BASE=<64 random bytes> cargo run --release
+```
+
+On the first start, with no accounts, the log shows a one-time setup token. Use it at
+`http://localhost:4000/setup` to create the admin.
+
+`thalia serve` is the default; `thalia migrate` only migrates the database.
 
 | Variable | Default | |
 |---|---|---|
-| `SECRET_KEY_BASE` | required | Signs cookies and derives the media-token key. Reuse the Elixir server's value to keep media URLs it issued working. |
-| `DATA_DIR` | `data` in the working directory | See below. |
-| `PORT` / `LISTEN_ADDRESS` | `4000` / `::` | |
-| `THALIA_ISSUER` | `http://<hostname>:<port>` | The public URL, as it goes in tokens. |
+| `SECRET_KEY_BASE` | required | Signs cookies and derives the media-token key. At least 32 bytes. |
+| `DATA_DIR` | `data` | Database, logs, caches and `native/`. |
+| `PORT` | `4000` | |
+| `LISTEN_ADDRESS` | `::` | `127.0.0.1` or `::1` for this machine only. |
+| `THALIA_ISSUER` | `http://<hostname>:<port>` | Public URL, as it goes in tokens. Changing it signs apps out. |
 | `POOL_SIZE` | `5` | Database connections. |
 | `THALIA_LOCKED_SETTINGS` | none | Comma-separated settings admins can't change. |
 | `RUST_LOG` | `info` | Log filter. |
 
-The data directory holds everything the server keeps:
+The server speaks plain HTTP. For HTTPS, which iOS needs outside the local network, put a proxy
+in front of it.
 
-- `thalia.db`: SQLite, migrated on start.
-- `logs/`
-- `native/`: ffmpeg, its `ffmpeg-cli.properties`, and FFmpeg's libraries (avutil, avcodec,
-  avformat), which the server loads on start. Packaging puts them there; for development, copy
-  them from `native/ffmpeg/build/`.
-- artwork, trickplay, chapter pictures, transcodes, subtitles
-
-Subcommands: `thalia serve` (the default) and `thalia migrate`.
-
-On first start with no accounts, the server logs a one-time setup token. Use it at `/setup`
-or `POST /api/v1/setup`.
-
-## Compatibility with the Elixir server
-
-- **Database:** same schema. Migrations are recorded in Ecto's `schema_migrations`, and
-  timestamps, booleans and JSON columns are stored the way ecto_sqlite3 stored them. Point the
-  Rust server at an existing `thalia.db`.
-- **Tokens:** OAuth signing keys, refresh tokens and media tokens carry over. Browser sessions
-  don't, so anyone signed in through a browser signs in once more.
-- **Passwords:** read and written in pbkdf2_elixir's `$pbkdf2-sha512$` format. This is checked
-  against reference test vectors, but not yet against a hash made by the Elixir server.
-
-## Layout
-
-- `src/`: the server, organised by domain (accounts, libraries, scanner, transcode,
-  ...) with the HTTP layer in `web/`. Each part is a service struct that owns its dependencies;
-  `state.rs` builds them all once at startup and hands them to handlers. See `PORTING.md`.
-- `build.rs`: finds (or fetches) the FFmpeg libraries and generates bindings with
-  bindgen.
-- `src/web/ui/`: the LiveView pages, built on `lv/`, a LiveView server for axum that speaks to
-  Phoenix's own JavaScript client. `assets/` holds their stylesheet, hooks and player.
-- `src/probe/`: reading media files with FFmpeg. `sys.rs` holds the bindings and
-  `native.rs` the only unsafe code (formerly the C NIF `c_src/thalia_probe.c`). Probes run
-  in-process on tokio's blocking threads, at most one per core. A panic is caught and fails that
-  probe; a call past its deadline is interrupted inside FFmpeg. A segfault in FFmpeg's C code
-  takes the server down, as it did the Elixir server.
-
-## Tests
+## Package for Linux
 
 ```sh
+powershell -File scripts\package-rust-linux.ps1
+```
+
+Builds in a Debian bookworm container (`wslc`) and writes
+`dist/thalia-rust-<version>-linux-x86_64.zip`. On the target, unzip it and run
+`thalia/thalia.sh`, which writes `thalia.env` with a new secret on first run. It needs glibc 2.36
+or newer.
+
+## Upgrading from the Elixir server
+
+Point `DATA_DIR` at the existing data: the database schema is the same. Keep `SECRET_KEY_BASE`
+so media URLs already issued still work. OAuth keys and refresh tokens carry over; browsers sign
+in once more.
+
+## Development
+
+```sh
+(cd lv/e2e && npm install)
 cargo test --workspace
 ```
 
-Some tests run the system ffmpeg; it needs libx264 and chromaprint. Fixtures come from
-`test/fixtures/media`.
-
-## Known gaps
-
-- **Not ported:** the downloads page and menu items. Metadata providers are managed in the
-  admin UI and have no API routes, as in the Elixir server.
-- **Untested here:** the hardware encoders (NVENC, Quick Sync, VA-API, AMF) and their
-  tone-mapping paths are ported but have no GPU to run on. Only the software paths are tested.
-- **Differences in error responses** (status codes and the `{status, title, details}` shape are
-  the same):
-  - Validation messages are worded differently, and a body with the wrong shape or type (a
-    string where a number belongs, an unknown enum value, a missing required field) is a 400
-    whose `details.body` holds the parser's message. Values sent as the wrong type are no
-    longer coerced, so `"true"` is not accepted for a boolean.
-  - Some error texts differ slightly from Elixir's: crashed scans and Sonarr/Radarr errors.
-- **Other minor differences:**
-  - Images are resized in pure Rust instead of libvips, so output can differ by a pixel.
-    16-bit PNGs come out 8-bit, and WebP output is lossless only.
-  - An ffmpeg without the `ffmpeg-cli.properties` file next to it runs with a warning instead
-    of being refused. A checksum mismatch is still refused.
+One test of `lv` needs Node. Some tests run the `ffmpeg` on the `PATH`, which needs libx264 and chromaprint.
+[AGENTS.md](AGENTS.md) has the conventions, the known test failures and links to the
+specifications in `docs/`.

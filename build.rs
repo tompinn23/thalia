@@ -123,10 +123,7 @@ fn web_assets(out: &Path) {
     println!("cargo:rerun-if-changed=src");
 
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let tools = root
-        .parent()
-        .expect("the crate is at <repo>/rust")
-        .join("native/tools");
+    let tools = root.join("native/tools");
     let (tailwind, esbuild) = web_tools(&tools);
 
     let assets = root.join("assets");
@@ -334,8 +331,7 @@ fn libs_dir(platform: &str) -> PathBuf {
         return dir;
     }
 
-    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let repo = manifest.parent().expect("the crate is at <repo>/rust");
+    let repo = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let script = repo.join("native/ffmpeg/fetch-libs.sh");
     let dir = repo.join("native/ffmpeg/build/libs").join(platform);
     println!("cargo:rerun-if-changed={}", script.display());

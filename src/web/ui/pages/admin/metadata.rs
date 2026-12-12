@@ -1,5 +1,6 @@
 //! Metadata: the providers asked about each show, season and movie, in chain order. Add a
-//! Sonarr, Radarr or fanart.tv, edit, reorder, switch off, remove, and test that one answers.
+//! Sonarr or Radarr, edit, reorder, switch off, remove, and test that one answers. fanart.tv,
+//! which only supplies artwork, has its own card under them.
 
 use std::collections::HashMap;
 
@@ -39,8 +40,17 @@ pub struct EditForm {
     api_key: String,
 }
 
+#[derive(Deserialize)]
+pub struct FanartForm {
+    api_key: String,
+}
+
 #[derive(Event)]
 pub enum MetadataEvent {
+    #[event(form)]
+    SaveFanart(FanartForm),
+    ToggleFanart,
+    RemoveFanart,
     ShowAdd,
     HideAdd,
     #[event(form)]
@@ -81,6 +91,8 @@ enum Test {
 
 pub struct Metadata {
     providers: Vec<MetadataProvider>,
+    fanart: Option<MetadataProvider>,
+    fanart_errors: FieldErrors,
     add: Option<(AddForm, FieldErrors)>,
     editing: Option<(i64, FieldErrors)>,
     tests: HashMap<i64, Test>,
@@ -92,7 +104,6 @@ fn kind_label(kind: &str) -> &'static str {
     match kind {
         "sonarr" => "Sonarr",
         "radarr" => "Radarr",
-        "fanart" => "fanart.tv",
         _ => "Local",
     }
 }
@@ -107,43 +118,10 @@ fn blank_form() -> AddForm {
 }
 
 fn add_card(form: &AddForm, errors: &FieldErrors) -> Rendered {
-    let kinds = [
-        choice("Sonarr", "sonarr"),
-        choice("Radarr", "radarr"),
-        choice("fanart.tv", "fanart"),
-    ];
+    let kinds = [choice("Sonarr", "sonarr"), choice("Radarr", "radarr")];
     let kind = match form.kind {
         NewKind::Sonarr => "sonarr",
         NewKind::Radarr => "radarr",
-        NewKind::Fanart => "fanart",
-    };
-    let fanart = form.kind == NewKind::Fanart;
-    let url = if fanart {
-        html! {
-            <p class="mb-4 text-xs text-muted">
-                "Logos and other artwork for movies and shows, looked up by the ids found before it: put it after Sonarr and Radarr."
-            </p>
-        }
-    } else {
-        html! {
-            {Input {
-                id: "provider_config_url",
-                name: "url",
-                label: Some("URL"),
-                value: &form.url,
-                errors: errors.get("url"),
-                placeholder: Some("http://localhost:8989"),
-                required: true,
-                ..Default::default()
-            }
-            .render()}
-            <p class="-mt-2 mb-4 text-xs text-muted">"Include any URL base, e.g. /sonarr."</p>
-        }
-    };
-    let key_help = if fanart {
-        "A personal API key, from your fanart.tv profile."
-    } else {
-        "In Settings → General → Security."
     };
     let content = html! {
         <h3 class="mb-4 font-semibold">"New provider"</h3>
@@ -162,7 +140,18 @@ fn add_card(form: &AddForm, errors: &FieldErrors) -> Rendered {
                 }
                 .render()}
             </div>
-            {url}
+            {Input {
+                id: "provider_config_url",
+                name: "url",
+                label: Some("URL"),
+                value: &form.url,
+                errors: errors.get("url"),
+                placeholder: Some("http://localhost:8989"),
+                required: true,
+                ..Default::default()
+            }
+            .render()}
+            <p class="-mt-2 mb-4 text-xs text-muted">"Include any URL base, e.g. /sonarr."</p>
             {Input {
                 id: "provider_config_api_key",
                 name: "api_key",
@@ -175,7 +164,7 @@ fn add_card(form: &AddForm, errors: &FieldErrors) -> Rendered {
                 ..Default::default()
             }
             .render()}
-            <p class="-mt-2 mb-4 text-xs text-muted">{key_help}</p>
+            <p class="-mt-2 mb-4 text-xs text-muted">"In Settings → General → Security."</p>
             <div class="flex gap-2">
                 <button class={primary()} phx-disable-with="Adding…">"Add provider"</button>
                 <button type="button" class={ghost(Size::Md)} phx-click={MetadataEvent::HideAdd}>"Cancel"</button>
@@ -187,18 +176,16 @@ fn add_card(form: &AddForm, errors: &FieldErrors) -> Rendered {
 
 fn edit_form(provider: &MetadataProvider, errors: &FieldErrors) -> Rendered {
     let id = provider.id;
-    let url = (provider.kind != "fanart").then(|| {
-        Input {
-            id: &format!("url-{id}"),
-            name: "url",
-            label: Some("URL"),
-            value: provider.url.as_deref().unwrap_or_default(),
-            errors: errors.get("url"),
-            required: true,
-            ..Default::default()
-        }
-        .render()
-    });
+    let url = Input {
+        id: &format!("url-{id}"),
+        name: "url",
+        label: Some("URL"),
+        value: provider.url.as_deref().unwrap_or_default(),
+        errors: errors.get("url"),
+        required: true,
+        ..Default::default()
+    }
+    .render();
     html! {
         <form id={format!("edit-provider-{id}")} phx-submit={MetadataEvent::SAVE} class="mt-4 border-t border-line pt-4">
             <input type="hidden" name="provider_id" value={id}>
@@ -365,7 +352,95 @@ impl Metadata {
     }
 
     fn find(&self, id: i64) -> Option<&MetadataProvider> {
-        self.providers.iter().find(|p| p.id == id)
+        self.providers
+            .iter()
+            .chain(&self.fanart)
+            .find(|p| p.id == id)
+    }
+
+    fn fanart_card(&self) -> Rendered {
+        let saved = self.fanart.as_ref();
+        let controls = saved.map(|fanart| {
+            let id = fanart.id;
+            let test = self.tests.get(&id);
+            let running = matches!(test, Some(Test::Running));
+            let connected = matches!(test, Some(Test::Connected)).then(|| {
+                html! {
+                    <span id={format!("test-ok-{id}")} class="text-emerald-300">
+                        {icon("hero-check", "size-4 align-[-2px]")}
+                        " Connected"
+                    </span>
+                }
+            });
+            let failed = match test {
+                Some(Test::Failed(error)) => Some(html! {
+                    <p id={format!("test-error-{id}")} class="mt-3 break-words font-mono text-xs text-danger">
+                        {error.as_str()}
+                    </p>
+                }),
+                _ => None,
+            };
+            html! {
+                <div class="mt-4 flex flex-wrap items-center gap-4 text-sm">
+                    <button
+                        id={format!("test-{id}")}
+                        type="button"
+                        phx-click={MetadataEvent::Test { id }}
+                        disabled={running}
+                        class="cursor-pointer text-muted transition hover:text-accent disabled:cursor-wait"
+                    >
+                        {if running { "Testing…" } else { "Test" }}
+                    </button>
+                    <button
+                        id="toggle-fanart"
+                        type="button"
+                        phx-click={MetadataEvent::ToggleFanart}
+                        class={text_button(false)}
+                    >
+                        {if fanart.enabled { "Switch off" } else { "Switch on" }}
+                    </button>
+                    <button
+                        id="remove-fanart"
+                        type="button"
+                        phx-click={MetadataEvent::RemoveFanart}
+                        data-confirm="Remove fanart.tv?"
+                        class="cursor-pointer text-muted transition hover:text-danger"
+                    >
+                        "Remove"
+                    </button>
+                    {connected}
+                </div>
+                {failed}
+            }
+        });
+        let off = saved
+            .is_some_and(|f| !f.enabled)
+            .then(|| meta("Switched off."));
+        let content = html! {
+            <h3 class="mb-4 text-lg font-semibold">"fanart.tv"</h3>
+            {off}
+            <form id="fanart-form" phx-submit={MetadataEvent::SAVE_FANART}>
+                {Input {
+                    id: "fanart_api_key",
+                    name: "api_key",
+                    kind: "password",
+                    label: Some("API key"),
+                    errors: self.fanart_errors.get("api_key"),
+                    placeholder: saved.map(|_| "Unchanged"),
+                    autocomplete: Some("off"),
+                    required: true,
+                    ..Default::default()
+                }
+                .render()}
+                <button class={primary()} phx-disable-with="Saving…">"Save"</button>
+            </form>
+            {controls}
+        };
+        let kind = match saved {
+            Some(f) if !f.enabled => CardKind::Muted,
+            _ => CardKind::Normal,
+        };
+        card(Some("fanart-card"), kind, content)
     }
 
     /// The ids in chain order with `id` moved `by` places.
@@ -384,11 +459,43 @@ impl Metadata {
     async fn change(&mut self, cx: &mut Cx<'_>, event: MetadataEvent) -> ViewResult<()> {
         let providers = &cx.app.metadata;
         let result = match event {
+            MetadataEvent::SaveFanart(form) => {
+                match providers.save_fanart_key(&form.api_key).await {
+                    Ok(()) => {
+                        self.fanart_errors = FieldErrors::new();
+                        if let Some(fanart) = &self.fanart {
+                            self.tests.remove(&fanart.id);
+                        }
+                        Ok(Some("Saved.".to_string()))
+                    }
+                    Err(ProviderError::Invalid(errors)) => {
+                        self.fanart_errors = errors;
+                        return Ok(());
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            MetadataEvent::ToggleFanart => {
+                let Some(enabled) = self.fanart.as_ref().map(|f| f.enabled) else {
+                    return Ok(());
+                };
+                providers.set_fanart_enabled(!enabled).await?;
+                let message = if enabled {
+                    "Switched off."
+                } else {
+                    "Switched on."
+                };
+                Ok(Some(message.to_string()))
+            }
+            MetadataEvent::RemoveFanart => {
+                providers.remove_fanart().await?;
+                Ok(Some("Removed.".to_string()))
+            }
             MetadataEvent::Create(form) => {
                 let new = NewProvider {
                     kind: form.kind,
                     name: form.name.clone(),
-                    url: (form.kind != NewKind::Fanart).then(|| form.url.clone()),
+                    url: Some(form.url.clone()),
                     api_key: Some(form.api_key.clone()),
                     enabled: None,
                 };
@@ -463,6 +570,7 @@ impl Metadata {
             Err(error) => cx.flash.error(error),
         }
         self.providers = cx.app.metadata.list_providers().await?;
+        self.fanart = cx.app.metadata.fanart().await?;
         Ok(())
     }
 }
@@ -475,6 +583,8 @@ impl Page for Metadata {
     async fn load(cx: &mut Cx<'_>, _params: ()) -> ViewResult<Loaded<Self>> {
         Ok(Loaded::Show(Metadata {
             providers: cx.app.metadata.list_providers().await?,
+            fanart: cx.app.metadata.fanart().await?,
+            fanart_errors: FieldErrors::new(),
             add: None,
             editing: None,
             tests: HashMap::new(),
@@ -550,6 +660,7 @@ impl Page for Metadata {
             {meta("Asked in this order about every show, season and movie. Earlier providers win; later ones only fill in what's still missing.")}
             {add}
             {cards}
+            {self.fanart_card()}
         };
         admin(section("metadata", "Metadata", actions, content))
     }

@@ -556,7 +556,7 @@ mod tests {
 
     use super::*;
 
-    const MEDIA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/fixtures/media");
+    const MEDIA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/test/fixtures/media");
 
     fn media(name: &str) -> PathBuf {
         Path::new(MEDIA).join(name)

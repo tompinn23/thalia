@@ -117,6 +117,8 @@ pub enum UsersError {
     WrongPassword,
     #[error("the username is taken")]
     UsernameTaken,
+    #[error("This server has no admin yet: create one at /setup first.")]
+    NoAdmin,
     #[error("invalid: {0}")]
     Invalid(#[from] FieldErrors),
     #[error(transparent)]
@@ -130,6 +132,7 @@ impl From<UsersError> for ApiError {
             UsersError::LastAdmin => ApiError::last_admin(),
             UsersError::WrongPassword => ApiError::wrong_password(),
             UsersError::UsernameTaken => ApiError::conflict("That username is taken"),
+            UsersError::NoAdmin => ApiError::conflict(e.to_string()),
             UsersError::Invalid(errors) => errors.into(),
             UsersError::Db(e) => e.into(),
         }
@@ -275,10 +278,19 @@ impl Users {
         Ok(())
     }
 
-    /// Makes an ordinary account for someone signing up. A blank email is none.
+    /// Makes an ordinary account for someone signing up. A blank email is none. Refused while
+    /// there are no accounts: the first one would close setup and leave the server without an
+    /// admin.
     pub async fn register(&self, account: &NewAccount, email: &str) -> UResult<User> {
         let email = checked_email(email)?;
         let mut tx = self.db.begin().await?;
+        if sqlx::query("SELECT 1 FROM users LIMIT 1")
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_none()
+        {
+            return Err(UsersError::NoAdmin);
+        }
         let user = insert_user(&mut tx, account, Role::User).await?;
         write_email(&mut tx, user.id, email.as_deref()).await?;
         tx.commit().await?;

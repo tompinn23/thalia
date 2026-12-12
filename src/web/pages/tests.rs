@@ -1,4 +1,4 @@
-//! Signing in and out, /connect and /setup.
+//! Signing in, out and up, /connect and /setup.
 
 use axum::http::Method;
 
@@ -193,6 +193,33 @@ async fn connect_with_an_unknown_code_says_so() {
     let page = res.text();
     assert!(page.contains("That code isn"), "{page}");
     assert!(page.contains("t waiting to sign in. Check it and try again."));
+}
+
+#[tokio::test]
+async fn signing_up_waits_for_the_first_admin() {
+    let t = testing::app().await;
+    let mut c = Client::new();
+    let csrf = c.csrf(&t.state).await;
+    let fields = [
+        ("_csrf_token", csrf.as_str()),
+        ("user[username]", "alice"),
+        ("user[password]", PASSWORD),
+        ("user[password_confirmation]", PASSWORD),
+        ("user[email]", ""),
+    ];
+
+    let res = c
+        .form(&t.state, Method::POST, "/users/register", &fields)
+        .await;
+    assert_eq!(res.status, 200);
+    assert_eq!(count(&t, "SELECT count(*) FROM users").await, 0);
+
+    testing::user(&t.state, "admin", "admin").await;
+    let res = c
+        .form(&t.state, Method::POST, "/users/register", &fields)
+        .await;
+    assert_eq!(location(&res), "/users/log-in");
+    assert_eq!(count(&t, "SELECT count(*) FROM users").await, 2);
 }
 
 #[tokio::test]

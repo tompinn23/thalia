@@ -1,4 +1,4 @@
-//! The JSON API (priv/openapi.yaml), one file per Phoenix controller. Each file exports
+//! The JSON API (docs/openapi.yaml), one file per Phoenix controller. Each file exports
 //! `routes()`, with paths relative to `/api/v1` (or `/api` for [`public_routes`]).
 
 use axum::Router;

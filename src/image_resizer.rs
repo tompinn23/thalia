@@ -392,10 +392,7 @@ pub fn sheet_blocking(
 mod tests {
     use super::*;
 
-    const FIXTURES: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../test/support/fixtures/images"
-    );
+    const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/test/support/fixtures/images");
 
     static N: AtomicU64 = AtomicU64::new(1);
 

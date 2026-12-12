@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Rust Thalia (rust/) for linux-x86_64 into one zip, inside a clean Debian container.
+# Builds Thalia for linux-x86_64 into one zip, inside a clean Debian container.
 # Run by scripts/package-rust-linux.ps1, which mounts the source at /src (read-only) and the
 # output folder at /out; not meant to be run by hand.
 #
@@ -32,12 +32,9 @@ apt-get install -y -qq --no-install-recommends \
 echo ">> clean copy of the source"
 mkdir -p "$BUILD"
 tar -C "$SRC" -cf - \
-    --exclude=./rust/target --exclude=./rust/data --exclude=./rust/lv/target \
-    --exclude='./rust/*.db' --exclude='./rust/*.db-*' \
-    --exclude=./_build --exclude=./deps --exclude=./dist --exclude=./tmp --exclude=./data \
-    --exclude=./native/ffmpeg/build --exclude=./native/vips/build --exclude=./native/tools \
-    --exclude='./*.db' --exclude='./*.db-*' --exclude=./erl_crash.dump \
-    --exclude=./.git --exclude=./assets/node_modules . |
+    --exclude=./target --exclude=./lv/target --exclude=./data --exclude=./dist \
+    --exclude=./native/ffmpeg/build --exclude=./native/tools \
+    --exclude='./*.db' --exclude='./*.db-*' --exclude=./.git . |
     tar -C "$BUILD" -xf -
 cd "$BUILD"
 
@@ -46,12 +43,12 @@ native/ffmpeg/fetch-libs.sh "$PLATFORM"
 native/ffmpeg/cli/fetch-cli.sh "$PLATFORM"
 
 echo ">> server"
-(cd rust && cargo build --release --locked)
+cargo build --release --locked
 
 echo ">> zip"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/data/native" "$STAGE/licenses"
-install -m 755 rust/target/release/thalia "$STAGE/thalia"
+install -m 755 target/release/thalia "$STAGE/thalia"
 install -m 755 scripts/package/thalia-rust.sh "$STAGE/thalia.sh"
 cp -a native/ffmpeg/build/libs/$PLATFORM/lib*.so.* "$STAGE/data/native/"
 cp -a native/ffmpeg/build/cli/$PLATFORM/ffmpeg native/ffmpeg/build/cli/$PLATFORM/ffmpeg-cli.properties \
@@ -60,7 +57,7 @@ cp -a native/ffmpeg/build/cli/$PLATFORM/ffmpeg native/ffmpeg/build/cli/$PLATFORM
 chmod 755 "$STAGE/data/native/ffmpeg"
 cp -a native/ffmpeg/build/cli/$PLATFORM/licenses/. "$STAGE/licenses/"
 
-VERSION=$(grep -m1 '^version' rust/Cargo.toml | sed -E 's/.*"(.*)".*/\1/')
+VERSION=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"(.*)".*/\1/')
 ZIP=$OUT/thalia-rust-$VERSION-$PLATFORM.zip
 rm -f "$ZIP"
 # -y keeps symlinks as links; unzip on Linux restores the executable bits.

@@ -2,7 +2,8 @@
 //!
 //! Metadata (admin): the chain of providers asked about each show, season and movie, in order.
 //! Earlier providers win; later ones only fill the gaps ([`info::Info::fill`]). See [`provider`]
-//! and the `metadata_providers` rows ([`MetadataProvider`]).
+//! and the `metadata_providers` rows ([`MetadataProvider`]). fanart.tv has a row there too but
+//! is not part of the chain: see [`fanart`].
 
 pub mod arr;
 pub mod fanart;
@@ -69,7 +70,6 @@ static URL_FORMAT: LazyLock<Regex> =
 pub enum NewKind {
     Sonarr,
     Radarr,
-    Fanart,
 }
 
 /// A provider to add at the end of the chain.
@@ -136,11 +136,13 @@ pub enum RefreshError {
 }
 
 impl Metadata {
-    /// Every provider, in chain order.
+    /// The chain's providers, in order.
     pub async fn list_providers(&self) -> sqlx::Result<Vec<MetadataProvider>> {
-        sqlx::query_as("SELECT * FROM metadata_providers ORDER BY position, id")
-            .fetch_all(&self.db)
-            .await
+        sqlx::query_as(
+            "SELECT * FROM metadata_providers WHERE kind != 'fanart' ORDER BY position, id",
+        )
+        .fetch_all(&self.db)
+        .await
     }
 }
 
@@ -153,8 +155,8 @@ fn clean(value: Option<&str>) -> Option<String> {
         .map(String::from)
 }
 
-/// The name, URL and key a provider of `kind` would have, or what's wrong with them. Fanart
-/// takes no URL; the local provider needs neither it nor a key.
+/// The name, URL and key a provider of `kind` would have, or what's wrong with them. The local
+/// provider needs neither a URL nor a key.
 fn checked(
     kind: &str,
     name: Option<String>,
@@ -163,18 +165,15 @@ fn checked(
 ) -> Result<(String, Option<String>, Option<String>), FieldErrors> {
     let mut errors = FieldErrors::new();
     errors.check(name.is_some(), "name", "can't be blank");
-    let url = if kind == "fanart" { None } else { url };
     if kind != "local" {
         errors.check(api_key.is_some(), "api_key", "can't be blank");
-        if kind != "fanart" {
-            match &url {
-                None => errors.add("url", "can't be blank"),
-                Some(u) if !URL_FORMAT.is_match(u) => errors.add(
-                    "url",
-                    "must be an http:// or https:// address, without spaces",
-                ),
-                Some(_) => {}
-            }
+        match &url {
+            None => errors.add("url", "can't be blank"),
+            Some(u) if !URL_FORMAT.is_match(u) => errors.add(
+                "url",
+                "must be an http:// or https:// address, without spaces",
+            ),
+            Some(_) => {}
         }
     }
     errors.into_result()?;
@@ -182,7 +181,7 @@ fn checked(
 }
 
 impl Metadata {
-    /// Adds a Sonarr, Radarr or fanart.tv at the end of the chain.
+    /// Adds a Sonarr or Radarr at the end of the chain.
     pub async fn create_provider(
         &self,
         new: NewProvider,
@@ -190,7 +189,6 @@ impl Metadata {
         let kind = match new.kind {
             NewKind::Sonarr => Kind::Sonarr,
             NewKind::Radarr => Kind::Radarr,
-            NewKind::Fanart => Kind::Fanart,
         };
         let (name, url, api_key) = checked(
             kind.as_str(),
@@ -222,7 +220,7 @@ impl Metadata {
     }
 
     async fn fetch_provider(&self, id: i64) -> Result<MetadataProvider, ProviderError> {
-        sqlx::query_as("SELECT * FROM metadata_providers WHERE id = ?")
+        sqlx::query_as("SELECT * FROM metadata_providers WHERE id = ? AND kind != 'fanart'")
             .bind(id)
             .fetch_optional(&self.db)
             .await?
@@ -271,7 +269,7 @@ impl Metadata {
         Ok(row)
     }
 
-    /// Removes a Sonarr, Radarr or fanart.tv. The local provider stays: switch it off instead.
+    /// Removes a Sonarr or Radarr. The local provider stays: switch it off instead.
     pub async fn delete_provider(&self, id: i64) -> Result<MetadataProvider, ProviderError> {
         let config = self.fetch_provider(id).await?;
         if config.kind == "local" {
@@ -287,9 +285,10 @@ impl Metadata {
     /// Puts the providers in this order. `ids` must be every provider's id, once; otherwise
     /// `Err(NotFound)`.
     pub async fn reorder_providers(&self, ids: &[i64]) -> Result<(), ProviderError> {
-        let mut existing: Vec<i64> = sqlx::query_scalar("SELECT id FROM metadata_providers")
-            .fetch_all(&self.db)
-            .await?;
+        let mut existing: Vec<i64> =
+            sqlx::query_scalar("SELECT id FROM metadata_providers WHERE kind != 'fanart'")
+                .fetch_all(&self.db)
+                .await?;
         let mut wanted = ids.to_vec();
         existing.sort_unstable();
         wanted.sort_unstable();
@@ -313,6 +312,9 @@ impl Metadata {
 /// Asks the provider for everything it lists, as a refresh would first: an error when it can't be
 /// reached or rejects the key.
 pub async fn test_provider(config: &MetadataProvider) -> Result<(), String> {
+    if config.kind == fanart::KIND {
+        return fanart::Fanart::load(config).await.map(|_| ());
+    }
     let kind =
         Kind::parse(&config.kind).ok_or_else(|| format!("unknown kind {:?}", config.kind))?;
     provider::load(kind, provider::Config::of(config))

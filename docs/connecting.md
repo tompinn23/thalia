@@ -5,7 +5,7 @@ it moves between networks. A server can be reached at several addresses: its LAN
 address (Tailscale, WireGuard), a domain behind a proxy. The server doesn't know which one an app
 can reach, so the app tries them all and uses the fastest that answers.
 
-The endpoints named here are in `priv/openapi.yaml`.
+The endpoints named here are in [openapi.yaml](openapi.yaml).
 
 ## What to store per server
 

@@ -226,7 +226,7 @@ fn vint_length(byte: u8) -> usize {
 mod tests {
     use super::*;
 
-    const MEDIA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/fixtures/media");
+    const MEDIA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/test/fixtures/media");
 
     #[test]
     fn headers() {

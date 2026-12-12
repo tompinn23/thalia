@@ -87,6 +87,7 @@ async fn the_pages_of_a_library_load() {
     )
     .await;
     page(&t, &mut c, "/admin/metadata", "id=\"add-provider\"").await;
+    page(&t, &mut c, "/admin/metadata", "id=\"fanart-form\"").await;
     page(&t, &mut c, "/admin/tasks", "id=\"tasks\"").await;
     page(
         &t,

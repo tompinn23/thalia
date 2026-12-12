@@ -816,6 +816,10 @@ mod tests {
     #[tokio::test]
     async fn probes_the_system_ffmpeg_and_reports() {
         let t = crate::testing::app().await;
+        // Software only, so the choice doesn't depend on the machine's GPU.
+        t.state
+            .settings
+            .update(|settings| settings.transcode_hardware = false);
         let capabilities = &t.state.capabilities;
         assert!(capabilities.hardware_report(&t.state.now_playing).is_none());
         let caps = capabilities.get().await;
@@ -830,7 +834,7 @@ mod tests {
             report
                 .notes
                 .iter()
-                .any(|n| n.starts_with("No GPU video encoder works here"))
+                .any(|n| n.starts_with("Hardware acceleration is off"))
         );
     }
 }

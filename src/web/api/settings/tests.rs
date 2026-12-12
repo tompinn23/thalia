@@ -1,5 +1,5 @@
 //! The admin side of the API: settings, system info, libraries and scans. JSON responses are
-//! checked against priv/openapi.yaml.
+//! checked against docs/openapi.yaml.
 //!
 //! Scans: there's no scanner in these tests (it's another module's), so a queued scan stays
 //! queued until the test finishes it as the scanner would. The tasks snapshot and trickplay

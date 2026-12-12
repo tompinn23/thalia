@@ -47,6 +47,21 @@ impl Metadata {
             .filter(|url| url.starts_with("http")))
     }
 
+    /// How wide a source's image is, downloading a URL's first.
+    pub async fn image_width(&self, source: &str) -> Result<u32, String> {
+        let path = self.image_file(source).await?;
+        tokio::task::spawn_blocking(move || {
+            image::ImageReader::open(&path)
+                .and_then(|reader| reader.with_guessed_format())
+                .map_err(image::ImageError::IoError)
+                .and_then(|reader| reader.into_dimensions())
+                .map(|(width, _)| width)
+                .map_err(|e| format!("could not read the size of {}: {e}", path.display()))
+        })
+        .await
+        .map_err(|e| format!("the image reader crashed: {e}"))?
+    }
+
     /// The image file for a source: a local one as it is, a URL's downloaded first when it isn't
     /// kept yet. Transient download failures are retried, with warnings.
     pub async fn image_file(&self, source: &str) -> Result<PathBuf, String> {

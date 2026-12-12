@@ -1,4 +1,4 @@
-//! Checks responses against `priv/openapi.yaml` (OpenAPI 3.1, so JSON Schema 2020-12): for
+//! Checks responses against `docs/openapi.yaml` (OpenAPI 3.1, so JSON Schema 2020-12): for
 //! tests, so the Rust API keeps the spec's shapes. Reusable from any test as
 //! `crate::web::api::items::openapi_check::assert_schema(&value, "Item")`.
 
@@ -10,7 +10,7 @@ use serde_json::Value;
 fn spec() -> &'static Value {
     static SPEC: OnceLock<Value> = OnceLock::new();
     SPEC.get_or_init(|| {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../priv/openapi.yaml");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/openapi.yaml");
         let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("reading {path}: {e}"));
         serde_yaml::from_str(&text).expect("openapi.yaml parses")
     })

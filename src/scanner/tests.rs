@@ -14,7 +14,7 @@ use crate::scanner::SCANS_TOPIC;
 use crate::state::AppState;
 use crate::testing;
 
-pub const MEDIA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/fixtures/media");
+pub const MEDIA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/test/fixtures/media");
 
 /// A library with one root (created if needed), through the same context function as the API's.
 pub async fn library(
@@ -87,7 +87,7 @@ fn sample() -> std::path::PathBuf {
 async fn a_scan_keeps_subtitle_files_in_line_with_the_files_beside_the_videos() {
     let t = testing::app().await;
     let dir = t.dir.path().join("movies");
-    let video = dir.join("Amélie (2001)/Amélie (2001).mkv");
+    let video = dir.join("Amélie (2001)").join("Amélie (2001).mkv");
     std::fs::create_dir_all(video.parent().unwrap()).unwrap();
     std::fs::copy(sample(), &video).unwrap();
     let english = video.with_extension("en.srt");

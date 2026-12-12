@@ -1,5 +1,5 @@
 //! The browsing API end to end, as an app would use it. JSON responses are checked against
-//! priv/openapi.yaml.
+//! docs/openapi.yaml.
 
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
