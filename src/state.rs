@@ -4,20 +4,21 @@
 //! services it names, through the `FromRef` impls the derive writes.
 
 use axum::extract::FromRef;
+use tokio_util::sync::CancellationToken;
 
 use crate::config::{Config, SharedSettings};
 use crate::db::Pool;
 use crate::events::Events;
 use crate::{
-    accounts::Accounts, apps::Apps, chapter_images::ChapterImages, device_auth::DeviceAuth,
-    discovery::Discovery, ffmpeg::Ffmpeg, health::Health, image_resizer::ImageResizer,
-    keyframes::Keyframes, libraries::Libraries, lists::Lists, media::Media,
-    media_tokens::MediaTokens, metadata::Metadata, now_playing::NowPlaying, oauth::OAuth,
-    oauth::keys::Keys, playback::Playback, preferences::Preferences, probe::Probe,
+    accounts::Accounts, apps::Apps, backup::Backups, chapter_images::ChapterImages,
+    device_auth::DeviceAuth, discovery::Discovery, ffmpeg::Ffmpeg, health::Health,
+    image_resizer::ImageResizer, keyframes::Keyframes, libraries::Libraries, lists::Lists,
+    media::Media, media_tokens::MediaTokens, metadata::Metadata, now_playing::NowPlaying,
+    oauth::OAuth, oauth::keys::Keys, playback::Playback, preferences::Preferences, probe::Probe,
     scanner::Scanner, security::Security, segments::Segments, server::ServerInfo,
     server::ServerSettings, setup::Setup, subtitles::Subtitles, tasks::Tasks,
     transcode::Capabilities, transcode::Transcoder, trickplay::Trickplay, users::Users,
-    web::auth::AuthServices,
+    web::auth::AuthServices, webhooks::Webhooks,
 };
 
 #[derive(Clone, FromRef)]
@@ -58,6 +59,10 @@ pub struct AppState {
     pub device_auth: DeviceAuth,
     pub setup: Setup,
     pub auth: AuthServices,
+    pub webhooks: Webhooks,
+    pub backups: Backups,
+    /// Cancelled when the server is asked to stop: what stays open closes then.
+    pub shutdown: CancellationToken,
 }
 
 impl AppState {
@@ -143,6 +148,9 @@ impl AppState {
             &config.secret_key_base,
         );
 
+        let backups = Backups::new(db.clone(), config.data_dir.join("backups"));
+        let webhooks = Webhooks::new(&config.secret_key_base, &config.issuer());
+
         let subtitles = Subtitles::new(
             ffmpeg.clone(),
             media.clone(),
@@ -202,6 +210,9 @@ impl AppState {
             device_auth,
             setup,
             auth,
+            webhooks,
+            backups,
+            shutdown: CancellationToken::new(),
         }
     }
 
@@ -216,6 +227,7 @@ impl AppState {
         self.segments.spawn();
         self.capabilities.spawn();
         self.subtitles.start().await?;
+        self.backups.spawn();
         Ok(())
     }
 

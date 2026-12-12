@@ -11,6 +11,7 @@
 use serde::Deserialize;
 use sqlx::SqliteConnection;
 
+use crate::accounts::throttle::Guesser;
 use crate::accounts::{self, Accounts, password};
 use crate::db::models::User;
 use crate::db::{Pool, Ts};
@@ -115,6 +116,8 @@ pub enum UsersError {
     LastAdmin,
     #[error("the current password is wrong")]
     WrongPassword,
+    #[error("too many wrong passwords")]
+    TooManyAttempts,
     #[error("the username is taken")]
     UsernameTaken,
     #[error("This server has no admin yet: create one at /setup first.")]
@@ -131,6 +134,7 @@ impl From<UsersError> for ApiError {
             UsersError::NotFound => ApiError::not_found(),
             UsersError::LastAdmin => ApiError::last_admin(),
             UsersError::WrongPassword => ApiError::wrong_password(),
+            UsersError::TooManyAttempts => ApiError::too_many_passwords(),
             UsersError::UsernameTaken => ApiError::conflict("That username is taken"),
             UsersError::NoAdmin => ApiError::conflict(e.to_string()),
             UsersError::Invalid(errors) => errors.into(),
@@ -197,7 +201,10 @@ impl Users {
         // Setting what's there already is no change, and isn't recorded as one.
         let role = changes.role.map(Role::as_str).filter(|r| *r != user.role);
         let disabled = changes.disabled.filter(|d| *d != user.disabled);
-        let hashed_password = changes.password.as_deref().map(password::hash_pwd_salt);
+        let hashed_password = match changes.password.clone() {
+            Some(new) => Some(password::blocking(move || password::hash_pwd_salt(&new)).await),
+            None => None,
+        };
 
         let still_admin =
             role.unwrap_or(user.role.as_str()) == "admin" && !disabled.unwrap_or(user.disabled);
@@ -240,7 +247,7 @@ impl Users {
 
     /// Changes the caller's own password. Needs the current one when the account has one, so a
     /// token alone can't take the account over; signs the account out everywhere, like an admin
-    /// setting it. There's no throttling of wrong current passwords yet.
+    /// setting it. Wrong current passwords count against the same limit as sign-ins.
     pub async fn change_own_password(
         &self,
         scope: &Scope,
@@ -248,10 +255,15 @@ impl Users {
         new: &str,
     ) -> UResult<()> {
         let user = &scope.user;
-        if user.hashed_password.is_some()
-            && !accounts::valid_password(Some(user), current.unwrap_or_default())
-        {
-            return Err(UsersError::WrongPassword);
+        if user.hashed_password.is_some() {
+            let who = Guesser::new(&user.username, scope.ip.as_deref());
+            if !self.accounts.throttle.admit(&who) {
+                return Err(UsersError::TooManyAttempts);
+            }
+            if !accounts::valid_password(Some(user), current.unwrap_or_default()).await {
+                return Err(UsersError::WrongPassword);
+            }
+            self.accounts.throttle.succeeded(&who);
         }
         let changes = UserChanges {
             password: Some(new.to_string()),
@@ -434,13 +446,15 @@ pub async fn insert_user(
     role: Role,
 ) -> UResult<User> {
     account.validate()?;
+    let plain = account.password.clone();
+    let hashed_password = password::blocking(move || password::hash_pwd_salt(&plain)).await;
     let now = Ts::now();
     let inserted = sqlx::query_as::<_, User>(
         "INSERT INTO users (username, hashed_password, role, disabled, inserted_at, updated_at) \
          VALUES (?, ?, ?, 0, ?, ?) RETURNING *",
     )
     .bind(account.username.to_lowercase())
-    .bind(password::hash_pwd_salt(&account.password))
+    .bind(hashed_password)
     .bind(role.as_str())
     .bind(now)
     .bind(now)
@@ -620,6 +634,11 @@ mod tests {
             .unwrap();
         assert!(updated.disabled);
         assert!(!signed_in(db, &token).await);
+        let enable = UserChanges {
+            disabled: Some(false),
+            ..Default::default()
+        };
+        users.update_user(&scope, user.id, &enable).await.unwrap();
 
         let token = session(db, &user).await;
         let bad = UserChanges {

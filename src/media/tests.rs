@@ -390,3 +390,30 @@ async fn sidecars_are_numbered_after_the_files_streams() {
     assert_eq!(raw[0]["attached_pic"], false);
     assert!(raw[0]["dynamic_range"].is_null());
 }
+
+#[tokio::test]
+async fn a_genre_filter_matches_ignoring_case() {
+    let s = setup().await;
+    let show = item_id(&s.t.state, "show", "Firefly").await;
+    sqlx::query(
+        "INSERT INTO item_metadata (item_id, genres, fetched_at) VALUES (?, '[\"Drama\"]', ?)",
+    )
+    .bind(show)
+    .bind(Ts::now())
+    .execute(&s.t.state.db)
+    .await
+    .unwrap();
+    let media = Media::new(s.t.state.db.clone());
+    for (genre, expected) in [("drama", 1), ("Comedy", 0)] {
+        let opts = ListOptions {
+            genre: Some(genre.to_string()),
+            limit: 10,
+            ..Default::default()
+        };
+        let page = media
+            .list_library_items(&s.scope, s.library.id, &opts)
+            .await
+            .unwrap();
+        assert_eq!(page.total, expected, "{genre}");
+    }
+}

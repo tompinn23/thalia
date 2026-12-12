@@ -1,6 +1,7 @@
 //! Thalia: a media server. A port of the Elixir/Phoenix server (lib/thalia, lib/thalia_web) to
 //! Rust; the LiveView UI is not ported. Module names follow the Elixir contexts.
 
+pub mod backup;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -11,6 +12,7 @@ pub mod state;
 pub mod testing;
 pub mod validation;
 pub mod web;
+pub mod webhooks;
 
 // Accounts, sign-in and the OAuth server.
 pub mod accounts;

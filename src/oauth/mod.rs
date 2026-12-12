@@ -515,6 +515,7 @@ async fn grant_code(ctx: Ctx<'_>) -> OResult<Tokens> {
         &user,
         &code.scopes.0,
         Issue {
+            granted: code.scopes.0.clone(),
             auth_time: code.auth_time,
             nonce: code.nonce.clone(),
             family_id,
@@ -638,6 +639,7 @@ async fn grant_refresh(ctx: Ctx<'_>) -> OResult<Tokens> {
         &user,
         &scopes,
         Issue {
+            granted: token.scopes.0.clone(),
             auth_time: token.auth_time,
             nonce: None,
             family_id: token.family_id.clone(),
@@ -775,6 +777,7 @@ async fn grant_device(ctx: Ctx<'_>) -> OResult<Tokens> {
         &user,
         &device.scopes.0,
         Issue {
+            granted: device.scopes.0.clone(),
             auth_time: device.auth_time.unwrap_or_else(Ts::now),
             nonce: None,
             family_id: new_id(),
@@ -846,6 +849,9 @@ impl OAuth {
 }
 
 struct Issue {
+    /// What was granted at sign-in, which the refresh token keeps (RFC 6749 §6): a narrower
+    /// request or role only limits the access token.
+    granted: Vec<String>,
     auth_time: Ts,
     nonce: Option<String>,
     family_id: String,
@@ -892,7 +898,7 @@ async fn issue_tokens(
         .bind(&opts.family_id)
         .bind(&client.client_id)
         .bind(user.id)
-        .bind(Json(scopes))
+        .bind(Json(&opts.granted))
         .bind(opts.auth_time)
         .bind(
             opts.user_agent

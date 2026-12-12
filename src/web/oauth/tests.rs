@@ -271,7 +271,7 @@ async fn prompt_login_asks_for_the_password_again_and_a_disabled_account_is_refu
         .await
         .unwrap();
     let res = authorize(&t.state, &mut c, &[]).await;
-    assert_eq!(redirect_query(&res)["error"], "access_denied");
+    assert_eq!(location(&res), "/users/log-in");
 }
 
 // ---- consent ----
@@ -517,6 +517,60 @@ async fn refresh_may_narrow_scopes_never_widen_them_and_stops_for_a_disabled_acc
         .await
         .unwrap();
     assert_eq!(error_of(&refresh(&t.state, &rt).await), "invalid_grant");
+}
+
+#[tokio::test]
+async fn a_narrower_refresh_does_not_shrink_what_the_next_one_gets() {
+    let t = app().await;
+    let user = user_fixture(&t.state, "alice", "user").await;
+    let rt = token_field(&t.state, &user, &[], "refresh_token").await;
+    let fields = [
+        ("grant_type", "refresh_token"),
+        ("client_id", IOS),
+        ("refresh_token", &rt),
+        ("scope", "library:read"),
+    ];
+    let narrow = post_form(&t.state, "/oauth/token", &fields).await.json();
+    assert_eq!(narrow["scope"], "library:read");
+    let next = narrow["refresh_token"].as_str().unwrap();
+    let full = refresh(&t.state, next).await.json();
+    assert_eq!(full["scope"], "openid profile library:read playback");
+}
+
+#[tokio::test]
+async fn another_apps_token_cannot_manage_the_account() {
+    let t = app().await;
+    let params = registered_app(&t).await;
+    let user = user_fixture(&t.state, "alice", "user").await;
+    let mut c = signed_in(&t.state, &user).await;
+    let csrf = c.csrf(&t.state).await;
+    let allowed = answer(&t, &mut c, &params, &csrf, "allow").await;
+    let code = query_of(&allowed, "https://app.example/cb?")["code"].clone();
+    let client_id = &params.iter().find(|(k, _)| k == "client_id").unwrap().1;
+    let fields = [
+        ("grant_type", "authorization_code"),
+        ("client_id", client_id.as_str()),
+        ("code", code.as_str()),
+        ("redirect_uri", "https://app.example/cb"),
+        ("code_verifier", VERIFIER),
+    ];
+    let tokens = post_form(&t.state, "/oauth/token", &fields).await.json();
+    let other = tokens["access_token"].as_str().unwrap();
+    assert_eq!(
+        with_token(&t.state, other, "/api/v1/me/devices")
+            .await
+            .status,
+        403
+    );
+    // The browser session and calliope's own apps may.
+    assert_eq!(c.get(&t.state, "/api/v1/me/devices").await.status, 200);
+    let token = token_field(&t.state, &user, &[], "access_token").await;
+    assert_eq!(
+        with_token(&t.state, &token, "/api/v1/me/devices")
+            .await
+            .status,
+        200
+    );
 }
 
 #[tokio::test]

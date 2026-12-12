@@ -20,6 +20,7 @@ use axum::{Json, Router};
 use bytes::Bytes;
 use serde_json::Value;
 use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
 
 use crate::db::models::Scan;
 use crate::error::{ApiError, ApiResult};
@@ -73,29 +74,36 @@ async fn show(
     Ok(Json(scan_json(&scan)))
 }
 
-async fn events(State(scanner): State<Scanner>, auth: Auth) -> ApiResult<Response> {
+async fn events(
+    State(scanner): State<Scanner>,
+    State(shutdown): State<CancellationToken>,
+    auth: Auth,
+) -> ApiResult<Response> {
     auth.require("library:read")?;
     // Subscribed before the snapshot, so no change falls between the two.
     let rx = scanner.subscribe();
     let active = scanner.list_active_scans().await?;
     let first: Vec<Bytes> = active.iter().map(event).collect();
     let stream = futures::stream::unfold(
-        (first.into_iter(), rx),
-        |(mut pending, mut rx)| async move {
+        (first.into_iter(), rx, shutdown),
+        |(mut pending, mut rx, shutdown)| async move {
             if let Some(chunk) = pending.next() {
-                return Some((Ok::<_, std::io::Error>(chunk), (pending, rx)));
+                return Some((Ok::<_, std::io::Error>(chunk), (pending, rx, shutdown)));
             }
             loop {
-                match tokio::time::timeout(KEEPALIVE, rx.recv()).await {
-                    Err(_) => {
-                        return Some((Ok(Bytes::from_static(b": keepalive\n\n")), (pending, rx)));
-                    }
+                let received = tokio::select! {
+                    () = shutdown.cancelled() => return None,
+                    received = tokio::time::timeout(KEEPALIVE, rx.recv()) => received,
+                };
+                let chunk = match received {
+                    Err(_) => Bytes::from_static(b": keepalive\n\n"),
                     Ok(Ok(e)) if e.topic == SCANS_TOPIC && e.name == "scan" => {
-                        return Some((Ok(payload_event(&e.payload)), (pending, rx)));
+                        payload_event(&e.payload)
                     }
                     Ok(Ok(_)) | Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
                     Ok(Err(broadcast::error::RecvError::Closed)) => return None,
-                }
+                };
+                return Some((Ok(chunk), (pending, rx, shutdown)));
             }
         },
     );

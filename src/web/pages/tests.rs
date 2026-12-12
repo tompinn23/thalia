@@ -117,6 +117,32 @@ async fn invalid_credentials_go_back_to_the_sign_in_page() {
 }
 
 #[tokio::test]
+async fn too_many_wrong_passwords_refuse_even_the_right_one() {
+    let t = testing::app().await;
+    user_fixture(&t.state, "alice", "user").await;
+    let mut c = Client::new();
+    for _ in 0..10 {
+        log_in_form(&t, &mut c, "wrong", &[]).await;
+    }
+    let res = log_in_form(&t, &mut c, PASSWORD, &[]).await;
+    assert_eq!(location(&res), "/users/log-in");
+    let throttled = count(
+        &t,
+        "SELECT count(*) FROM audit_events WHERE type = 'sign_in_throttled' AND username = 'alice'",
+    )
+    .await;
+    assert_eq!(throttled, 1);
+    assert_eq!(
+        count(
+            &t,
+            "SELECT count(*) FROM users_tokens WHERE context = 'session'"
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
 async fn a_form_without_the_sessions_csrf_token_is_refused() {
     let t = testing::app().await;
     user_fixture(&t.state, "alice", "user").await;

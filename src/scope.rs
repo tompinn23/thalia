@@ -1,6 +1,7 @@
 //! Who is calling (Thalia.Accounts.Scope): a user, and for an OAuth access token or media token
 //! what it grants. Passed to domain functions as their first argument, as in the Elixir code.
 
+use crate::apps;
 use crate::db::models::User;
 use crate::error::{ApiError, ApiResult};
 
@@ -83,6 +84,16 @@ impl Scope {
             Ok(())
         } else {
             Err(ApiError::insufficient_scope(oauth_scope))
+        }
+    }
+
+    /// 403 for a token issued to another app: managing the account itself is for the browser
+    /// session and calliope's own apps.
+    pub fn require_first_party(&self) -> ApiResult<()> {
+        match (&self.scopes, &self.client_id) {
+            (None, _) => Ok(()),
+            (Some(_), Some(client_id)) if apps::is_built_in(client_id) => Ok(()),
+            _ => Err(ApiError::first_party_only()),
         }
     }
 

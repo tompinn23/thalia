@@ -213,12 +213,19 @@ const SCROLLER: &str =
     "scroller mt-2 flex gap-4 overflow-x-auto px-[clamp(16px,4vw,48px)] pt-1 pb-3";
 
 /// A titled, sideways-scrolling row of posters.
-pub fn media_row(id: &str, title: &str, items: &[Item], see_all: &str) -> Rendered {
+pub fn media_row(id: &str, title: &str, items: &[Item], see_all: Option<&str>) -> Rendered {
+    let see_all = see_all.map(|to| {
+        go(
+            to,
+            "text-sm text-muted transition hover:text-accent",
+            "See all",
+        )
+    });
     html! {
         <section id={id} class="mt-8">
             <header class="flex items-baseline justify-between px-[clamp(16px,4vw,48px)]">
                 <h2 class="font-display text-lg">{title}</h2>
-                {go(see_all, "text-sm text-muted transition hover:text-accent", "See all")}
+                {see_all}
             </header>
             <ul class={SCROLLER}>
                 {keyed(

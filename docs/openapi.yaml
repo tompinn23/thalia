@@ -947,6 +947,28 @@ paths:
               schema: { $ref: "#/components/schemas/Item" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /api/v1/items/{itemId}/watchlist:
+    parameters:
+      - $ref: "#/components/parameters/itemId"
+    put:
+      tags: [watch]
+      operationId: addToWatchlist
+      security: [{ bearer: ["playback"] }]
+      summary: Put a movie or show on your watchlist
+      responses:
+        "204": { description: On it; one already there keeps its place }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [watch]
+      operationId: removeFromWatchlist
+      security: [{ bearer: ["playback"] }]
+      summary: Take a movie or show off your watchlist
+      responses:
+        "204": { description: Off it }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/v1/files/{fileId}/stream:
     parameters:
       - name: fileId
@@ -1459,6 +1481,34 @@ paths:
                     type: array
                     items: { type: object, additionalProperties: true }
 
+  /api/hooks/arr:
+    post:
+      tags: [auth]
+      operationId: arrWebhook
+      security: [{ webhook: [] }]
+      summary: Told by Sonarr or Radarr that files changed
+      description: |
+        The webhook for their "Connect" settings. `Download`, `Rename`, `EpisodeFileDelete`,
+        `SeriesDelete`, `MovieFileDelete` and `MovieDelete` scan every library of the sender's kind
+        (`series`: shows; `movie`: movies), again afterwards if one is being scanned. Other events
+        do nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [eventType]
+              additionalProperties: true
+              properties:
+                eventType: { type: string }
+                series: { type: object, additionalProperties: true }
+                movie: { type: object, additionalProperties: true }
+      responses:
+        "204": { description: Noted }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
   /api/v1/setup:
     get:
       tags: [auth]
@@ -1554,7 +1604,7 @@ paths:
     get:
       tags: [auth]
       operationId: getMyPreferences
-      security: [{ bearer: [] }]
+      security: [{ bearer: ["playback"] }]
       summary: Which audio and subtitle tracks you want by default
       responses:
         "200":
@@ -1566,7 +1616,7 @@ paths:
     put:
       tags: [auth]
       operationId: saveMyPreferences
-      security: [{ bearer: [] }]
+      security: [{ bearer: ["playback"] }]
       summary: Choose which audio and subtitle tracks you want by default
       description: |
         Replaces what was saved, so send every field you want kept. They apply when a playback
@@ -1617,6 +1667,19 @@ paths:
       security: [{ bearer: ["library:read"] }]
       summary: Movies and episodes played or started, most recently played first
       description: One entry per item, at its last play; `watch.playCount` says how often it was finished.
+      responses:
+        "200": { $ref: "#/components/responses/ItemPage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/v1/me/watchlist:
+    parameters:
+      - $ref: "#/components/parameters/limit"
+      - $ref: "#/components/parameters/offset"
+    get:
+      tags: [watch]
+      operationId: watchlist
+      security: [{ bearer: ["library:read"] }]
+      summary: The movies and shows on your watchlist, newest addition first
       responses:
         "200": { $ref: "#/components/responses/ItemPage" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -1952,6 +2015,7 @@ paths:
       operationId: listMyDevices
       security: [{ bearer: [] }]
       summary: The devices you are signed in on
+      description: Only for calliope's own apps and the browser session; another app's token gets 403.
       responses:
         "200":
           description: Most recently used first
@@ -1970,6 +2034,7 @@ paths:
       operationId: revokeMyDevice
       security: [{ bearer: [] }]
       summary: Sign one of your devices out
+      description: Only for calliope's own apps and the browser session; another app's token gets 403.
       responses:
         "204": { description: Signed out }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -1983,7 +2048,8 @@ paths:
       summary: Change your password
       description: |
         Needs the current one, if the account has one. Signs you out everywhere, this token
-        included: whoever knew the old password is out too.
+        included: whoever knew the old password is out too. Only for calliope's own apps and the
+        browser session; another app's token gets 403.
       requestBody:
         required: true
         content:
@@ -2003,6 +2069,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Too many wrong current passwords; see the sign-in limit
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /api/v1/me/sign-out:
     post:
@@ -2010,6 +2081,7 @@ paths:
       operationId: signOutMe
       security: [{ bearer: [] }]
       summary: Sign yourself out everywhere
+      description: Only for calliope's own apps and the browser session; another app's token gets 403.
       responses:
         "204": { description: Signed out, this token included }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -2499,6 +2571,10 @@ paths:
 
 components:
   securitySchemes:
+    webhook:
+      type: http
+      scheme: basic
+      description: Any username, with the webhook password shown on the web UI's Metadata page.
     cookie:
       type: apiKey
       in: cookie

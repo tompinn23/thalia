@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::lists::{ItemList, Kind};
 use crate::media::{ItemType, Person, WatchInfo};
-use crate::web::ui::actions::menu;
+use crate::web::ui::actions::{menu, watchlist_button};
 use crate::web::ui::components::{
     TagKind, Variant, fragments, icon, link_button, notice, progress_bar, tag,
 };
@@ -22,6 +22,7 @@ pub struct Params {
 struct Shown {
     info: WatchInfo,
     people: Vec<Person>,
+    listed: bool,
 }
 
 pub struct Movie {
@@ -38,6 +39,11 @@ async fn read(cx: &Cx<'_>, id: String) -> ViewResult<Movie> {
     let shown = match info.filter(|info| info.item.item_type == ItemType::Movie) {
         Some(info) => Some(Shown {
             people: cx.app.media.people(info.item.id).await?,
+            listed: cx
+                .app
+                .media
+                .is_watchlisted(cx.viewer.user.id, info.item.id)
+                .await?,
             info,
         }),
         None => None,
@@ -81,7 +87,12 @@ impl Page for Movie {
     }
 
     fn render(&self, _viewer: &Viewer) -> Rendered {
-        let Some(Shown { info, people }) = &self.shown else {
+        let Some(Shown {
+            info,
+            people,
+            listed,
+        }) = &self.shown
+        else {
             return notice("no-movie", "No such movie", None);
         };
         let item = &info.item;
@@ -104,6 +115,7 @@ impl Page for Movie {
                 Variant::Primary,
                 html! { {icon("hero-play-solid", "size-4")}{label} },
             )}
+            {watchlist_button(item.id, *listed)}
             {item_menu(
                 "movie-menu",
                 &format!("More actions for {}", item.title),

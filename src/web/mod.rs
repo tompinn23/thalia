@@ -7,6 +7,7 @@ pub mod api;
 pub mod auth;
 pub mod byte_range;
 pub mod extract;
+mod forwarded;
 pub mod json;
 pub mod oauth;
 pub mod pages;
@@ -28,7 +29,8 @@ pub fn no_store() -> SetResponseHeaderLayer<HeaderValue> {
 
 /// The whole app.
 pub fn router(state: AppState) -> Router {
-    // /api/health, /api/v1/system/info, /api/v1/setup: anyone, never cached.
+    // /api/health, /api/v1/system/info, /api/v1/setup: anyone, never cached. /api/hooks/arr
+    // checks its own password.
     let public_api = api::public_routes().layer(no_store());
 
     // /api/v1: a signed-in user (bearer token, media token or cookie): ThaliaWeb.API.Auth.
@@ -44,6 +46,10 @@ pub fn router(state: AppState) -> Router {
         .merge(pages::routes(state.clone()))
         .merge(ui::routes(state.clone()))
         .fallback(not_found)
+        .layer(middleware::from_fn_with_state(
+            state.config.trusted_proxies.clone().into(),
+            forwarded::forwarded_client,
+        ))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

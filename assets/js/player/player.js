@@ -10,7 +10,7 @@ import {detectDevice, learnFromFailure} from "./device"
 import {attach, playlistEnd} from "./engine"
 import {audioLabel, formatTime, isImageSubtitle, subtitleLabel} from "./format"
 import {h, ICONS} from "./dom"
-import {menu, statsPanel} from "./panels"
+import {delayStepper, formatDelay, menu, statsPanel} from "./panels"
 import {createSeekBar} from "./seekbar"
 import {SubtitleRenderer, canRenderSubtitles} from "./subtitles"
 
@@ -61,6 +61,9 @@ export function createPlayer(root, item, onNext) {
     subtitleIndex: null,
     subtitleNote: undefined,
     subtitleDelivery: "",
+    /** Whether the subtitle is drawn here, so it can be delayed; burned-in ones can't. */
+    subtitleDrawn: false,
+    subtitleDelay: 0,
     subtitleScale: SUBTITLE_SIZES.find((o) => o.value === Number(prefs.get("subtitleScale")))?.value ?? 1,
     segments: [],
     trickplay: null,
@@ -84,6 +87,7 @@ export function createPlayer(root, item, onNext) {
   let countdownTimer
   let toastTimer
   let stats
+  let stepper
 
   // ---------------------------------------------------------------- DOM
   const video = h("video", {class: "player__video", playsinline: true, preload: "auto", poster: item.poster})
@@ -345,6 +349,7 @@ export function createPlayer(root, item, onNext) {
 
   function renderMenu() {
     stats = undefined
+    stepper = undefined
     const close = () => setMenu(null)
     let panel
     switch (s.menu) {
@@ -352,6 +357,9 @@ export function createPlayer(root, item, onNext) {
         popover.replaceChildren()
         return
       case "subtitles":
+        if (s.subtitleDrawn) {
+          stepper = delayStepper({value: s.subtitleDelay, onStep: delaySubtitles, onReset: () => setSubtitleDelay(0)})
+        }
         panel = menu({
           id: "player-subtitle-menu",
           title: "Subtitles",
@@ -359,6 +367,7 @@ export function createPlayer(root, item, onNext) {
           onSelect: selectSubtitle,
           onClose: close,
           note: s.subtitleNote,
+          footer: stepper?.el,
           options: [{value: null, label: "Off"}, ...subtitleTracks().map((t) => ({value: t.streamIndex, ...subtitleLabel(t)}))],
         })
         break
@@ -552,6 +561,7 @@ export function createPlayer(root, item, onNext) {
    */
   async function applySubtitles(res, index, f) {
     const sub = index == null ? null : res.subtitle
+    s.subtitleDrawn = false
     if (!sub) {
       s.subtitleNote = undefined
       s.subtitleDelivery = ""
@@ -582,7 +592,9 @@ export function createPlayer(root, item, onNext) {
         renderer = new SubtitleRenderer(video)
         await renderer.setScale(s.subtitleScale)
       }
+      await renderer.setDelay(s.subtitleDelay)
       await renderer.show(sub.url, sub.fonts ?? [])
+      s.subtitleDrawn = true
       const how = sub.delivery === "CONVERT" ? `converted to ${sub.format ?? "text"} by the server` : (sub.format ?? "text")
       const fonts = sub.fonts?.length ? `, ${sub.fonts.length} font${sub.fonts.length === 1 ? "" : "s"} from the file` : ""
       s.subtitleDelivery = `${how}, drawn with libass (WebAssembly)${fonts}`
@@ -685,6 +697,9 @@ export function createPlayer(root, item, onNext) {
     const before = selectedSubtitle()
     prefs.set("subtitleLanguage", index == null ? "off" : (subtitleTracks().find((t) => t.streamIndex === index)?.language ?? "und"))
     if (index === s.subtitleIndex) return
+    // The delay corrects one track's timing: another starts from the file's.
+    setSubtitleDelay(0)
+    s.subtitleDrawn = false
     // Turning off a text subtitle needs nothing from the server.
     if (index == null && !(before && isImageSubtitle(before))) {
       s.subtitleIndex = null
@@ -695,6 +710,19 @@ export function createPlayer(root, item, onNext) {
       return
     }
     start({at: video.currentTime, audio: s.audioIndex, subtitle: index})
+  }
+
+  function setSubtitleDelay(seconds) {
+    s.subtitleDelay = seconds
+    stepper?.show(seconds)
+    renderer?.setDelay(seconds).catch((err) => showToast(`Couldn't delay the subtitles: ${err.message}`))
+  }
+
+  function delaySubtitles(step) {
+    if (!s.subtitleDrawn || s.subtitleIndex == null) return
+    // Whole tenths, so steps don't drift.
+    setSubtitleDelay(Math.round((s.subtitleDelay + step) * 10) / 10)
+    showToast(`Subtitle delay ${formatDelay(s.subtitleDelay)}`, 2000)
   }
 
   function selectAudio(index) {
@@ -746,6 +774,33 @@ export function createPlayer(root, item, onNext) {
     sync()
   }
 
+  // ---------------------------------------------------------------- media keys
+  /** What the system's media keys and lock screen show and do. */
+  const mediaActions = {
+    play: () => play(),
+    pause: () => video.pause(),
+    seekbackward: (d) => seek(video.currentTime - (d.seekOffset ?? 10)),
+    seekforward: (d) => seek(video.currentTime + (d.seekOffset ?? 10)),
+    seekto: (d) => seek(d.seekTime),
+    ...(item.next ? {nexttrack: () => playNext()} : {}),
+  }
+
+  function claimMediaKeys() {
+    if (!("mediaSession" in navigator)) return
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: item.title,
+      artist: item.subtitle ?? "",
+      artwork: item.poster ? [{src: item.poster}] : [],
+    })
+    for (const [action, handler] of Object.entries(mediaActions)) navigator.mediaSession.setActionHandler(action, handler)
+  }
+
+  function releaseMediaKeys() {
+    if (!("mediaSession" in navigator)) return
+    navigator.mediaSession.metadata = null
+    for (const action of Object.keys(mediaActions)) navigator.mediaSession.setActionHandler(action, null)
+  }
+
   // ---------------------------------------------------------------- events
   function onKeydown(e) {
     const target = e.target
@@ -778,6 +833,12 @@ export function createPlayer(root, item, onNext) {
         break
       case "c":
         toggleSubtitles()
+        break
+      case "z":
+        delaySubtitles(-0.1)
+        break
+      case "x":
+        delaySubtitles(0.1)
         break
       case "s":
         if (!activeSegment()) return
@@ -877,6 +938,7 @@ export function createPlayer(root, item, onNext) {
   window.addEventListener("keydown", onKeydown)
   window.addEventListener("pagehide", leave)
   document.addEventListener("fullscreenchange", sync)
+  claimMediaKeys()
 
   // ---------------------------------------------------------------- start
   video.volume = Math.min(1, Math.max(0, Number(prefs.get("volume") ?? 1)))
@@ -902,6 +964,7 @@ export function createPlayer(root, item, onNext) {
       window.removeEventListener("keydown", onKeydown)
       window.removeEventListener("pagehide", leave)
       document.removeEventListener("fullscreenchange", sync)
+      releaseMediaKeys()
       s.engine?.destroy()
       renderer?.destroy()
     },

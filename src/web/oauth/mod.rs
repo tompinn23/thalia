@@ -91,7 +91,6 @@ fn metadata_json(issuer: &str) -> Value {
         "revocation_endpoint": format!("{issuer}/oauth/revoke"),
         "userinfo_endpoint": format!("{issuer}/oauth/userinfo"),
         "jwks_uri": format!("{issuer}/oauth/jwks"),
-        "end_session_endpoint": format!("{issuer}/oauth/logout"),
         "scopes_supported": crate::apps::scopes(),
         "response_types_supported": ["code"],
         "response_modes_supported": ["query"],

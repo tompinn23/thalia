@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::accounts::Accounts;
+use crate::accounts::throttle::Guesser;
 use crate::device_auth::{Asked, DeviceAuth};
 use crate::oauth::DecideError;
 use crate::security::{Record, Security};
@@ -425,6 +426,13 @@ async fn log_in(
         "Welcome back!"
     };
     let ip = browser.ip.clone();
+    let who = Guesser::new(&username, ip.as_deref());
+    if !accounts.throttle.admit(&who) {
+        let flash = &mut browser.session_mut().flash;
+        flash.error = Some("Too many attempts. Wait a while and try again.".into());
+        flash.username = Some(username.chars().take(30).collect());
+        return browser.respond(redirect("/users/log-in"));
+    }
     let user = match accounts
         .get_user_by_username_and_password(&username, &password)
         .await
@@ -434,6 +442,7 @@ async fn log_in(
     };
     match user {
         Some(user) => {
+            accounts.throttle.succeeded(&who);
             security
                 .record_or_log(
                     "sign_in",
@@ -464,6 +473,19 @@ async fn log_in(
                     },
                 )
                 .await;
+            if accounts.throttle.blocked(&who) {
+                security
+                    .record_or_log(
+                        "sign_in_throttled",
+                        Record {
+                            username: Some(&short),
+                            ip: ip.as_deref(),
+                            detail: Some("web".into()),
+                            ..Default::default()
+                        },
+                    )
+                    .await;
+            }
             let flash = &mut browser.session_mut().flash;
             flash.error = Some("Invalid username or password".into());
             flash.username = Some(username.chars().take(30).collect());

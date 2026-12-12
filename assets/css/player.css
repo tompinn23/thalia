@@ -510,6 +510,31 @@
   color: var(--player-muted);
 }
 
+.player-menu__delay {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-top: 0.4rem;
+  padding: 0.4rem 0.6rem 0.1rem;
+  border-top: 1px solid var(--player-line);
+}
+
+.player-menu__delay .player-menu__label {
+  margin-right: auto;
+}
+
+.player-menu__step {
+  min-width: 2rem;
+  padding: 0.25rem 0.5rem;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.player-menu__step:hover,
+.player-menu__step:focus-visible {
+  background: var(--player-line);
+}
+
 .player-menu__note {
   margin: 0.4rem 0.6rem 0.3rem;
   padding-top: 0.5rem;

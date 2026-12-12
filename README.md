@@ -53,10 +53,27 @@ On the first start, with no accounts, the log shows a one-time setup token. Use 
 | `THALIA_ISSUER` | `http://<hostname>:<port>` | Public URL, as it goes in tokens. Changing it signs apps out. |
 | `POOL_SIZE` | `5` | Database connections. |
 | `THALIA_LOCKED_SETTINGS` | none | Comma-separated settings admins can't change. |
+| `THALIA_TRUSTED_PROXIES` | none | Comma-separated addresses or CIDR ranges of your proxies. |
 | `RUST_LOG` | `info` | Log filter. |
 
 The server speaks plain HTTP. For HTTPS, which iOS needs outside the local network, put a proxy
 in front of it.
+
+Behind a proxy, list its address in `THALIA_TRUSTED_PROXIES` and have it add `X-Forwarded-For`,
+so that sign-in limits and the audit log see each client's address rather than the proxy's.
+
+## Sonarr and Radarr webhooks
+
+To show imports, renames and deletions at once, add a Webhook connection in each, under
+Settings, Connect, with the method POST and the URL, username and password shown under Metadata
+in the web UI's admin pages. The URL is built from `THALIA_ISSUER`.
+
+## Backups
+
+The server copies its database to `backups/` in the data directory once a day and keeps the
+newest 7. To restore, stop the server, delete `thalia.db-wal` and `thalia.db-shm`, and copy a
+backup over `thalia.db`. Copy them elsewhere to survive a lost disk, and keep them private: they
+hold the accounts and signing keys.
 
 ## Package for Linux
 

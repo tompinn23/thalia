@@ -104,6 +104,12 @@ impl ApiError {
             "Too many wrong setup tokens; try again later",
         )
     }
+    pub fn too_many_passwords() -> Self {
+        Self::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many wrong passwords; try again later",
+        )
+    }
     pub fn locked() -> Self {
         Self::new(
             StatusCode::CONFLICT,
@@ -161,6 +167,12 @@ impl ApiError {
 
     pub fn unauthorized() -> Self {
         Self::new(StatusCode::UNAUTHORIZED, "Not signed in")
+    }
+    pub fn first_party_only() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "Only calliope's own apps may manage the account",
+        )
     }
     pub fn admin_only() -> Self {
         Self::new(StatusCode::FORBIDDEN, "Only admins may do this")

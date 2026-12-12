@@ -1,5 +1,7 @@
 //! The `thalia` program: `serve` (the default) and `migrate`.
 
+use std::time::Duration;
+
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
@@ -47,22 +49,62 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     thalia::db::migrate::run(&db).await?;
 
     let addr = std::net::SocketAddr::new(config.listen_address, config.port);
+    let stop = stop_signal()?;
     let state = AppState::new(config, db);
+    let shutdown = state.shutdown.clone();
     state.start().await?;
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "serving");
     // Once serving: an app that finds the server can reach it.
     state.discovery.announce();
-    axum::serve(
+    let server = axum::serve(
         listener,
         thalia::web::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
-    .await?;
+    .with_graceful_shutdown(shutdown.clone().cancelled_owned());
+    tokio::spawn({
+        let shutdown = shutdown.clone();
+        async move {
+            stop.await;
+            shutdown.cancel();
+        }
+    });
+    tokio::select! {
+        served = server.into_future() => served?,
+        // A download or a playing stream would otherwise hold the server open for hours.
+        () = async {
+            shutdown.cancelled().await;
+            tokio::time::sleep(DRAIN).await;
+        } => tracing::warn!("requests still open after {DRAIN:?}; stopping anyway"),
+    }
     Ok(())
+}
+
+/// How long open requests get to finish once asked to stop: under `docker stop`'s 10 seconds.
+const DRAIN: Duration = Duration::from_secs(5);
+
+/// Resolves on Ctrl+C, or on SIGTERM, which `systemctl stop` and `docker stop` send.
+#[cfg(unix)]
+fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+    })
+}
+
+/// Resolves on Ctrl+C.
+#[cfg(windows)]
+fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
+    let mut interrupt = tokio::signal::windows::ctrl_c()?;
+    Ok(async move {
+        interrupt.recv().await;
+    })
 }
 
 trait FromEnv {

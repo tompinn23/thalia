@@ -97,6 +97,7 @@ struct RawRow {
     tvdb: Option<String>,
     fetched_at: Option<Ts>,
     asked: Option<Json<Vec<String>>>,
+    added_at: Ts,
 }
 
 #[derive(Clone, Debug)]
@@ -111,6 +112,7 @@ struct Row {
     ids: BTreeMap<String, String>,
     fetched_at: Option<Ts>,
     asked: Option<Vec<String>>,
+    added_at: Ts,
 }
 
 type Failures = Vec<(String, String)>;
@@ -165,9 +167,9 @@ impl Metadata {
         let stale_before = Ts::from(Utc::now() - Duration::days(MAX_AGE_DAYS));
 
         let top = children.get(&None).cloned().unwrap_or_default();
-        let (stale, fresh): (Vec<Row>, Vec<Row>) = top
-            .into_iter()
-            .partition(|row| all || is_stale(row, &asked, &stale_before));
+        let (stale, fresh): (Vec<Row>, Vec<Row>) = top.into_iter().partition(|row| {
+            all || is_stale(row, &asked, &stale_before) || has_new(row, &children)
+        });
 
         let total = stale.len();
         progress(0, total);
@@ -367,6 +369,21 @@ fn is_stale(row: &Row, asked: &[String], stale_before: &Ts) -> bool {
         None => true,
         Some(fetched) => row.asked.as_deref().unwrap_or(&[]) != asked || fetched < stale_before,
     }
+}
+
+/// Whether a season or episode was added since the item was fetched, and has no metadata yet.
+fn has_new(row: &Row, children: &Children) -> bool {
+    let Some(fetched) = &row.fetched_at else {
+        return false;
+    };
+    let mut below: Vec<&Row> = children.get(&Some(row.id)).into_iter().flatten().collect();
+    while let Some(child) = below.pop() {
+        if child.fetched_at.is_none() && child.added_at >= *fetched {
+            return true;
+        }
+        below.extend(children.get(&Some(child.id)).into_iter().flatten());
+    }
+    false
 }
 
 fn failed(failures: &mut Failures, name: &str, reason: String) {
@@ -600,7 +617,7 @@ async fn rows(db: &Pool, library_id: i64) -> sqlx::Result<Vec<Row>> {
     let raw: Vec<RawRow> = sqlx::query_as(
         "SELECT i.id, i.parent_id, i.type, i.title, i.year, i.season_number, i.episode_number, \
          COALESCE(i.imdb_id, m.imdb_id) AS imdb, COALESCE(i.tmdb_id, m.tmdb_id) AS tmdb, \
-         COALESCE(i.tvdb_id, m.tvdb_id) AS tvdb, m.fetched_at, m.asked \
+         COALESCE(i.tvdb_id, m.tvdb_id) AS tvdb, m.fetched_at, m.asked, i.added_at \
          FROM items i LEFT JOIN item_metadata m ON m.item_id = i.id \
          WHERE i.library_id = ? ORDER BY i.sort_title, i.season_number, i.episode_number",
     )
@@ -628,6 +645,7 @@ async fn rows(db: &Pool, library_id: i64) -> sqlx::Result<Vec<Row>> {
                 ids,
                 fetched_at: r.fetched_at,
                 asked: r.asked.map(|a| a.0),
+                added_at: r.added_at,
             }
         })
         .collect())
@@ -724,5 +742,31 @@ mod tests {
                 "Sonarr: down 3"
             ]
         );
+    }
+
+    #[test]
+    fn a_show_has_something_new_when_an_episode_arrived_after_it_was_fetched() {
+        let at = |seconds: i64| Ts::from(Utc::now() + Duration::seconds(seconds));
+        let row = |id, parent_id, fetched_at, added_at| Row {
+            id,
+            parent_id,
+            item_type: String::new(),
+            title: String::new(),
+            year: None,
+            season_number: None,
+            episode_number: None,
+            ids: BTreeMap::new(),
+            fetched_at,
+            asked: None,
+            added_at,
+        };
+        let show = row(1, None, Some(at(0)), at(-60));
+        let season = row(2, Some(1), Some(at(0)), at(-60));
+        let children = |episode: Row| -> Children {
+            HashMap::from([(Some(1), vec![season.clone()]), (Some(2), vec![episode])])
+        };
+        assert!(has_new(&show, &children(row(3, Some(2), None, at(60)))));
+        // One no provider had anything for doesn't keep the show stale.
+        assert!(!has_new(&show, &children(row(3, Some(2), None, at(-60)))));
     }
 }

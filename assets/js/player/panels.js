@@ -6,7 +6,7 @@ import {channelsLabel, codecName, describeLimits, formatBitrate, formatBytes, fo
  * A list of choices, `options` being [{value, label, detail}]. Arrow keys move, Escape closes;
  * the selected choice takes focus when it's put on the page (`focus()`).
  */
-export function menu({id, title, options, selected, onSelect, onClose, note}) {
+export function menu({id, title, options, selected, onSelect, onClose, note, footer}) {
   const items = options.map((option) => {
     const checked = option.value === selected
     return h(
@@ -50,10 +50,30 @@ export function menu({id, title, options, selected, onSelect, onClose, note}) {
     {id, class: "player-menu", role: "dialog", "aria-label": title, onKeydown},
     h("p", {class: "player-menu__title"}, title),
     list,
+    footer,
     note && h("p", {class: "player-menu__note"}, note),
   )
   const focus = () => (list.querySelector('[aria-checked="true"]') ?? buttons()[0])?.focus({preventScroll: true})
   return {el, focus}
+}
+
+/** "+0.5 s", "−1.0 s", "0.0 s". */
+export const formatDelay = (seconds) => `${seconds > 0 ? "+" : seconds < 0 ? "−" : ""}${Math.abs(seconds).toFixed(1)} s`
+
+/** The subtitle delay: {el, show(seconds)}. `onStep` is given ±0.1; `onReset` puts it back to 0. */
+export function delayStepper({value, onStep, onReset}) {
+  const button = (id, label, text, onClick) =>
+    h("button", {type: "button", id, class: "player-menu__step", "aria-label": label, title: label, onClick}, text)
+  const current = button("player-subtitle-delay-value", "Reset subtitle delay", formatDelay(value), onReset)
+  const el = h(
+    "div",
+    {class: "player-menu__delay"},
+    h("span", {class: "player-menu__label"}, "Delay"),
+    button("player-subtitle-earlier", "Subtitles earlier (z)", "−", () => onStep(-0.1)),
+    current,
+    button("player-subtitle-later", "Subtitles later (x)", "+", () => onStep(0.1)),
+  )
+  return {el, show: (seconds) => (current.textContent = formatDelay(seconds))}
 }
 
 const SUBTITLE_CODECS = new Set(["ass", "ssa", "subrip", "webvtt"])

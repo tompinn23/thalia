@@ -385,16 +385,13 @@ fn manual(list: &models::ItemList) -> Result<()> {
 async fn check_items(db: &Pool, kind: Kind, item_ids: &[i64]) -> Result<()> {
     let mut types: HashMap<i64, String> = HashMap::new();
     for chunk in item_ids.chunks(500) {
-        let list = chunk
-            .iter()
-            .map(|id| id.to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!("SELECT id, type FROM items WHERE id IN ({list})");
-        let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-            .fetch_all(db)
-            .await?;
-        types.extend(rows);
+        let marks = vec!["?"; chunk.len()].join(", ");
+        let sql = format!("SELECT id, type FROM items WHERE id IN ({marks})");
+        let mut query = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(sql));
+        for id in chunk {
+            query = query.bind(id);
+        }
+        types.extend(query.fetch_all(db).await?);
     }
     if item_ids.iter().any(|id| !types.contains_key(id)) {
         Err(ListError::NotFound)

@@ -1,8 +1,10 @@
-//! The home page: the banner, continue watching, and each library's newest additions.
+//! The home page: the banner, continue watching, the watchlist, and each library's newest
+//! additions.
 
 use lv::{Rendered, ViewResult, html};
 
-use crate::media::Dashboard;
+use crate::media::{Dashboard, Item};
+use crate::web::params::Page as Slice;
 use crate::web::ui::components::{Variant, fragments, link_button, notice};
 use crate::web::ui::media::{continue_row, hero_carousel, media_row};
 use crate::web::ui::session::Viewer;
@@ -10,11 +12,24 @@ use crate::web::ui::view::{Cx, Go, Loaded, NoEvent, Page};
 
 pub struct Home {
     dashboard: Dashboard,
+    watchlist: Vec<Item>,
 }
 
 async fn read(cx: &Cx<'_>) -> ViewResult<Home> {
     Ok(Home {
         dashboard: cx.app.media.dashboard(&cx.viewer.scope()).await?,
+        watchlist: cx
+            .app
+            .media
+            .watchlist(
+                &cx.viewer.scope(),
+                Slice {
+                    limit: -1,
+                    offset: 0,
+                },
+            )
+            .await?
+            .items,
     })
 }
 
@@ -57,6 +72,8 @@ impl Page for Home {
         let hero = (!dashboard.hero.is_empty()).then(|| hero_carousel(&dashboard.hero));
         let continuing = (!dashboard.continue_watching.is_empty())
             .then(|| continue_row(&dashboard.continue_watching));
+        let watchlist = (!self.watchlist.is_empty())
+            .then(|| media_row("watchlist-row", "Watchlist", &self.watchlist, None));
         let rows = dashboard
             .rows
             .iter()
@@ -65,10 +82,10 @@ impl Page for Home {
                     &format!("library-row-{}", row.library.id),
                     &format!("Recently added in {}", row.library.name),
                     &row.recent,
-                    &format!("/libraries/{}", row.library.id),
+                    Some(&format!("/libraries/{}", row.library.id)),
                 )
             })
             .collect();
-        html! { <div>{hero}{continuing}{fragments(rows)}</div> }
+        html! { <div>{hero}{continuing}{watchlist}{fragments(rows)}</div> }
     }
 }

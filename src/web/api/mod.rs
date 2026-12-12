@@ -8,6 +8,7 @@ use crate::state::AppState;
 pub mod chapters;
 pub mod clients;
 pub mod health;
+pub mod hooks;
 pub mod images;
 pub mod items;
 pub mod libraries;
@@ -30,12 +31,14 @@ pub mod trickplay;
 pub mod users;
 pub mod watch;
 
-/// `/api/health`, `/api/v1/system/info`, `/api/v1/setup`: no credentials.
+/// `/api/health`, `/api/v1/system/info`, `/api/v1/setup` and `/api/hooks/arr`: no token or
+/// cookie.
 pub fn public_routes() -> Router<AppState> {
     Router::new()
         .merge(health::public_routes())
         .merge(system::public_routes())
         .merge(setup::public_routes())
+        .merge(hooks::public_routes())
 }
 
 /// `/api/v1`, behind `web::auth::api_pipeline`.

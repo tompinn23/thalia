@@ -27,6 +27,9 @@ if [[ ! -f $CONFIG ]]; then
 PORT=4000
 LISTEN_ADDRESS=::
 
+# A proxy in front: its address or CIDR range, to take each client's from X-Forwarded-For.
+# THALIA_TRUSTED_PROXIES=127.0.0.1,::1
+
 # The database, artwork, thumbnails, logs, and in native/ ffmpeg and its libraries.
 DATA_DIR=$HERE/data
 

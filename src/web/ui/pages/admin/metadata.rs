@@ -18,6 +18,7 @@ use crate::web::ui::components::{
 };
 use crate::web::ui::session::{Access, Viewer};
 use crate::web::ui::view::{Cx, Go, Loaded, Page};
+use crate::webhooks::Webhooks;
 
 #[derive(Clone, Deserialize)]
 pub struct AddForm {
@@ -91,6 +92,7 @@ enum Test {
 
 pub struct Metadata {
     providers: Vec<MetadataProvider>,
+    webhooks: Webhooks,
     fanart: Option<MetadataProvider>,
     fanart_errors: FieldErrors,
     add: Option<(AddForm, FieldErrors)>,
@@ -106,6 +108,30 @@ fn kind_label(kind: &str) -> &'static str {
         "radarr" => "Radarr",
         _ => "Local",
     }
+}
+
+/// What to put in Sonarr's and Radarr's webhook settings.
+fn webhook_card(webhooks: &Webhooks) -> Rendered {
+    let rows = [
+        ("webhook-url", "URL", webhooks.url()),
+        ("webhook-username", "Username", "thalia"),
+        ("webhook-password", "Password", webhooks.password()),
+    ];
+    let rows = keyed(
+        rows,
+        |(id, ..)| *id,
+        |(id, label, value)| {
+            html! {
+                <dt class="text-muted">{label}</dt>
+                <dd id={id} class="select-all break-all font-mono">{value}</dd>
+            }
+        },
+    );
+    let content = html! {
+        <h3 class="mb-4 text-lg font-semibold">"Sonarr and Radarr webhook"</h3>
+        <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">{rows}</dl>
+    };
+    card(Some("webhook-card"), CardKind::Normal, content)
 }
 
 fn blank_form() -> AddForm {
@@ -583,6 +609,7 @@ impl Page for Metadata {
     async fn load(cx: &mut Cx<'_>, _params: ()) -> ViewResult<Loaded<Self>> {
         Ok(Loaded::Show(Metadata {
             providers: cx.app.metadata.list_providers().await?,
+            webhooks: cx.app.webhooks.clone(),
             fanart: cx.app.metadata.fanart().await?,
             fanart_errors: FieldErrors::new(),
             add: None,
@@ -661,6 +688,7 @@ impl Page for Metadata {
             {add}
             {cards}
             {self.fanart_card()}
+            {webhook_card(&self.webhooks)}
         };
         admin(section("metadata", "Metadata", actions, content))
     }

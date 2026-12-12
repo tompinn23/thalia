@@ -25,6 +25,7 @@ hex = "0.4.3"
 hmac = "0.13.0"
 if-addrs = "0.15.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+ipnet = "2.12.3"
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
 libc = "0.2.191"
 libloading = "0.9.1"

@@ -12,10 +12,28 @@ use crate::db::TsUsec;
 use crate::db::models::Scan;
 use crate::error::ApiError;
 use crate::events::Event;
-use crate::libraries::LibraryError;
+use crate::libraries::{LibraryError, LibraryType};
 
 pub const SCANS_TOPIC: &str = "scans";
 const RECENT_SCANS: i64 = 20;
+
+/// Waits for the scan to end, or for events to have been missed, and says whether it was
+/// cancelled.
+async fn cancelled(events: &mut broadcast::Receiver<Event>, scan_id: i64) -> bool {
+    loop {
+        match events.recv().await {
+            Ok(e) if e.topic == SCANS_TOPIC && e.payload["id"] == scan_id => {
+                match e.payload["status"].as_str() {
+                    Some("queued" | "running") => {}
+                    status => return status == Some("cancelled"),
+                }
+            }
+            Ok(_) => {}
+            Err(broadcast::error::RecvError::Lagged(_)) => return false,
+            Err(broadcast::error::RecvError::Closed) => return true,
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ScanError {
@@ -130,6 +148,51 @@ impl Scanner {
                 .fetch_one(&self.db)
                 .await?;
                 Ok(Err(active))
+            }
+        }
+    }
+
+    /// Scans every library of a type for files that have just changed. A library being scanned
+    /// is scanned again after, as that scan may have passed them already.
+    pub async fn scan_for_changes(&self, library_type: LibraryType) -> sqlx::Result<()> {
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM libraries WHERE type = ?")
+            .bind(library_type.as_str())
+            .fetch_all(&self.db)
+            .await?;
+        for library_id in ids {
+            // Subscribed before looking, so the end of the running scan isn't missed.
+            let events = self.subscribe();
+            if let Err(active) = self.queue_scan(library_id).await?
+                && active.status == "running"
+            {
+                let scanner = self.clone();
+                tokio::spawn(
+                    async move { scanner.scan_after(active.id, library_id, events).await },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Queues another scan of the library once scan `running` ends, unless it was cancelled.
+    async fn scan_after(
+        &self,
+        mut running: i64,
+        library_id: i64,
+        mut events: broadcast::Receiver<Event>,
+    ) {
+        loop {
+            if cancelled(&mut events, running).await {
+                return;
+            }
+            events = self.subscribe();
+            match self.queue_scan(library_id).await {
+                Ok(Err(active)) if active.status == "running" => running = active.id,
+                Ok(_) => return,
+                Err(e) => {
+                    tracing::error!(error = %e, library_id, "couldn't queue the scan after a change");
+                    return;
+                }
             }
         }
     }

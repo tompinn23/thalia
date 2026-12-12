@@ -33,16 +33,17 @@ Signed in, under `/api/v1`:
 | Scans | `GET, POST /libraries/{id}/scans`; `GET /scans/{id}`, `/scans/events` (server-sent events) |
 | Items | `GET /items/{id}`, `/children`, `/episodes`, `/files`; `GET /search/{query}` |
 | Artwork | `GET /items/{id}/images/{kind}`, `/items/{id}/people/{index}/image` (`maxWidth`, `maxHeight`) |
-| Watch state | `PUT /items/{id}/progress`; `PUT, DELETE /items/{id}/played` |
+| Watch state | `PUT /items/{id}/progress`; `PUT, DELETE /items/{id}/played`, `/items/{id}/watchlist` |
 | Playback | `POST /items/{id}/playback`; `GET, HEAD /files/{id}/stream` |
 | HLS sessions | `GET /sessions/{id}/{name}`; `DELETE /sessions/{id}` |
 | File extras | `GET /files/{id}/subtitles/{name}`, `/fonts/{streamIndex}`, `/trickplay[/{name}]`, `/chapters[/{name}]`, `/segments` |
 | Lists | `/collections` and `/playlists`: list, create, read, update, delete, and their items |
-| Own account | `GET /me`, `/me/continue`, `/me/history`, `/me/devices`; `GET, PUT /me/preferences`; `DELETE /me/devices/{id}`; `POST /me/password`, `/me/sign-out` |
+| Own account | `GET /me`, `/me/continue`, `/me/history`, `/me/watchlist`, `/me/devices`; `GET, PUT /me/preferences`; `DELETE /me/devices/{id}`; `POST /me/password`, `/me/sign-out` |
 | Tasks | `GET /tasks`; `DELETE /trickplay/queue` |
 | Admin | `/users`, `/clients`, `/settings`, `GET /audit`, `/keys`, `POST /keys/rotate`, `GET /now-playing`, `/system/addresses` |
 
-Metadata providers are managed in the web UI only.
+Metadata providers are managed in the web UI only. Outside `/api/v1`, `POST /api/hooks/arr` is
+Sonarr's and Radarr's webhook, with its own password.
 
 ## Who may call
 
@@ -65,6 +66,8 @@ The user must exist and not be disabled.
 | `admin` | users, apps, settings, keys, audit | no | yes |
 
 A cookie session has whatever the user's role allows; a token has only what it was granted.
+Listing and revoking your own devices, changing your password and signing out everywhere are for
+the cookie session and the built-in apps only, whatever another app's token was granted.
 Playlists need no scope and are visible to their owner only. An HLS session belongs to its owner
 (and admins); to anyone else it is 404. Per-library access control is not built.
 
@@ -110,6 +113,13 @@ hashed as `$pbkdf2-sha512$`. The server always keeps one working admin.
 - **First run:** with no accounts, the server logs a one-time setup token, used at `/setup` or
   `POST /api/v1/setup`. It is held in memory, so a restart prints a new one. 10 wrong tokens in
   15 minutes block setup until the oldest ages out.
+- **Guessing:** 10 wrong passwords for a username from one address within 15 minutes refuse
+  more until the oldest ages out, at the log-in form and when changing a password. Behind a
+  proxy that isn't trusted (below) every address is the proxy's, so guesses at a username also
+  lock out its owner.
+- **Client address:** the peer's, unless the peer is in `THALIA_TRUSTED_PROXIES`: then the last
+  `X-Forwarded-For` entry that isn't a trusted proxy too. A trusted proxy's entry that is no IP
+  address is a 400. No other forwarding header is read.
 - **Sign-up:** `/users/register` is open to anyone who can reach the server and makes a `user`
   account, which can browse and play. It is refused until the first admin exists.
 

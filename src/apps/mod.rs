@@ -30,6 +30,11 @@ pub const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// The grants there are.
 pub const GRANT_TYPES: &[&str] = &["authorization_code", "refresh_token", DEVICE_GRANT];
 
+/// Whether `client_id` is one of the built-in clients, calliope's own apps.
+pub fn is_built_in(client_id: &str) -> bool {
+    BUILT_IN.iter().any(|app| app.client_id == client_id)
+}
+
 /// Every scope there is.
 pub fn scopes() -> Vec<String> {
     ALL_SCOPES.iter().map(|s| s.to_string()).collect()

@@ -27,6 +27,13 @@ use super::secret::{random_bytes, secure_compare};
 pub const DEFAULT_ROUNDS: u32 = if cfg!(test) { 1 } else { 160_000 };
 const SALT_LEN: usize = 16;
 
+/// Runs a hash or a check off the async workers: each takes a good while by design.
+pub async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(work)
+        .await
+        .expect("password hashing doesn't panic")
+}
+
 /// A new hash with a random salt.
 pub fn hash_pwd_salt(password: &str) -> String {
     hash_with_salt(password, &random_bytes(SALT_LEN), DEFAULT_ROUNDS)

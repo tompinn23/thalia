@@ -3,12 +3,14 @@
 
 pub mod password;
 pub mod secret;
+pub mod throttle;
 
 use chrono::{Duration, Utc};
 use sha2::{Digest, Sha256};
 
 use crate::db::models::User;
 use crate::db::{Pool, Ts};
+use throttle::Throttle;
 
 /// Session tokens last 14 days.
 pub const SESSION_VALIDITY_DAYS: i64 = 14;
@@ -18,11 +20,16 @@ const SESSION_TOKEN_BYTES: usize = 32;
 #[derive(Clone)]
 pub struct Accounts {
     db: Pool,
+    /// Wrong password guesses, for who checks passwords.
+    pub throttle: Throttle,
 }
 
 impl Accounts {
     pub fn new(db: Pool) -> Self {
-        Accounts { db }
+        Accounts {
+            db,
+            throttle: Throttle::default(),
+        }
     }
 
     pub async fn get_user(&self, id: i64) -> sqlx::Result<Option<User>> {
@@ -32,8 +39,8 @@ impl Accounts {
             .await
     }
 
-    /// A user by username (the column ignores case) and password; None for a wrong password or
-    /// an unknown user, which takes as long as a wrong password.
+    /// A user by username (the column ignores case) and password; None for a wrong password, an
+    /// unknown user, which takes as long as a wrong password, or a disabled account.
     pub async fn get_user_by_username_and_password(
         &self,
         username: &str,
@@ -43,7 +50,8 @@ impl Accounts {
             .bind(username)
             .fetch_optional(&self.db)
             .await?;
-        Ok(user.filter(|u| valid_password(Some(u), password)))
+        let valid = valid_password(user.as_ref(), password).await;
+        Ok(user.filter(|u| valid && !u.disabled))
     }
 
     /// Generates a session token (32 random bytes, stored as they are: the cookie holding them
@@ -68,7 +76,8 @@ impl Accounts {
         Ok(token)
     }
 
-    /// The user with this session token, while it's younger than 14 days.
+    /// The user with this session token, while it's younger than 14 days and the account isn't
+    /// disabled.
     pub async fn get_user_by_session_token(
         &self,
         token: &[u8],
@@ -85,7 +94,8 @@ impl Accounts {
         let Some((user_id, authenticated_at, token_inserted_at)) = row else {
             return Ok(None);
         };
-        Ok(self.get_user(user_id).await?.map(|user| SessionUser {
+        let user = self.get_user(user_id).await?.filter(|u| !u.disabled);
+        Ok(user.map(|user| SessionUser {
             user,
             authenticated_at,
             token_inserted_at,
@@ -126,11 +136,14 @@ impl Accounts {
 
 /// Whether `password` is the user's. With no user or no password a hash is still computed, so
 /// the time taken doesn't tell which.
-pub fn valid_password(user: Option<&User>, password: &str) -> bool {
-    match user.and_then(|u| u.hashed_password.as_deref()) {
-        Some(hash) if !password.is_empty() => password::verify_pass(password, hash),
+pub async fn valid_password(user: Option<&User>, password: &str) -> bool {
+    let hash = user.and_then(|u| u.hashed_password.clone());
+    let password = password.to_string();
+    password::blocking(move || match hash {
+        Some(hash) if !password.is_empty() => password::verify_pass(&password, &hash),
         _ => password::no_user_verify(),
-    }
+    })
+    .await
 }
 
 // ---- session tokens ----
@@ -184,6 +197,20 @@ mod tests {
             .get_user_by_username_and_password("nopass", "anything")
             .await;
         assert!(found.unwrap().is_none());
+        // Nor can a disabled one, with the right password or a session it already has.
+        let token = accounts
+            .generate_user_session_token(user.id, None)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE users SET disabled = 1")
+            .execute(&t.state.db)
+            .await
+            .unwrap();
+        let found = accounts
+            .get_user_by_username_and_password("alice", testing::PASSWORD)
+            .await;
+        assert!(found.unwrap().is_none());
+        assert!(session_user(&accounts, &token).await.is_none());
     }
 
     #[tokio::test]

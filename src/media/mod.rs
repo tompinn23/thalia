@@ -24,7 +24,7 @@ use serde_json::Value;
 use sqlx::types::Json;
 
 use crate::db::models;
-use crate::db::{Pool, Ts};
+use crate::db::{Pool, Ts, TsUsec};
 use crate::error::{ApiError, ApiResult};
 use crate::scope::Scope;
 use crate::web::params::Page;
@@ -196,7 +196,7 @@ impl Default for ListOptions {
 }
 
 /// A page of a library's top-level items (shows and movies), filtered and sorted before paging.
-/// Nothing stores genres until metadata is scraped, so any `genre` matches nothing.
+/// A `genre` matches ignoring case.
 impl Media {
     pub async fn list_library_items(
         &self,
@@ -211,9 +211,11 @@ impl Media {
             let y = q.arg(year);
             q.filter(format!("i.year = {y}"));
         }
-        // No item has genres until metadata is scraped.
-        if opts.genre.is_some() {
-            q.filter("0");
+        if let Some(genre) = &opts.genre {
+            let g = q.text_arg(genre.as_str());
+            q.filter(format!(
+                "EXISTS (SELECT 1 FROM json_each(m.genres) WHERE value = {g} COLLATE NOCASE)"
+            ));
         }
         match opts.watch {
             WatchFilter::All => {}
@@ -752,6 +754,58 @@ impl Media {
         Ok(q.page(&self.db, page.limit, page.offset).await?)
     }
 
+    /// Puts a movie or show on the user's watchlist, or takes it off. Adding one that's on it
+    /// keeps its place.
+    pub async fn set_watchlisted(
+        &self,
+        scope: &Scope,
+        item_id: i64,
+        listed: bool,
+    ) -> ApiResult<()> {
+        let user_id = scope.user_id();
+        let item = self
+            .item_for(item_id, user_id)
+            .await?
+            .ok_or_else(ApiError::not_found)?;
+        if !matches!(item.item_type, ItemType::Movie | ItemType::Show) {
+            return Err(ApiError::wrong_item_type());
+        }
+        let sql = if listed {
+            "INSERT INTO watchlist (user_id, item_id, added_at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT DO NOTHING"
+        } else {
+            "DELETE FROM watchlist WHERE user_id = ?1 AND item_id = ?2"
+        };
+        let query = sqlx::query(sql).bind(user_id).bind(item.id);
+        let query = if listed {
+            query.bind(TsUsec::now())
+        } else {
+            query
+        };
+        query.execute(&self.db).await?;
+        Ok(())
+    }
+
+    pub async fn is_watchlisted(&self, user_id: i64, item_id: i64) -> sqlx::Result<bool> {
+        Ok(
+            sqlx::query("SELECT 1 FROM watchlist WHERE user_id = ? AND item_id = ?")
+                .bind(user_id)
+                .bind(item_id)
+                .fetch_optional(&self.db)
+                .await?
+                .is_some(),
+        )
+    }
+
+    /// A page of the user's watchlist, newest addition first; a negative limit is all of it.
+    pub async fn watchlist(&self, scope: &Scope, page: Page) -> ApiResult<ItemPage> {
+        let mut q = ItemQuery::new(scope.user_id());
+        q.join("JOIN watchlist wl ON wl.item_id = i.id AND wl.user_id = ?1")
+            .order_by("wl.added_at DESC")
+            .order_by("i.id DESC");
+        Ok(q.page(&self.db, page.limit, page.offset).await?)
+    }
+
     /// The episode after this one: the next in its season, else the first of the next numbered
     /// season. None when there is none, or for movies.
     pub async fn next_episode(&self, scope: &Scope, episode: &Item) -> ApiResult<Option<Item>> {
@@ -1025,22 +1079,19 @@ impl Media {
 
     /// Each file's sidecar subtitles, appended to its streams as external subtitle streams.
     pub async fn with_sidecars(&self, files: Vec<MediaFile>) -> sqlx::Result<Vec<MediaFile>> {
-        if files.is_empty() {
-            return Ok(files);
-        }
-        let ids = files
-            .iter()
-            .map(|f| f.id.to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql =
-            format!("SELECT * FROM subtitle_files WHERE file_id IN ({ids}) ORDER BY file_id, path");
-        let rows: Vec<models::SubtitleFile> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-            .fetch_all(&self.db)
-            .await?;
         let mut by_file: HashMap<i64, Vec<models::SubtitleFile>> = HashMap::new();
-        for r in rows {
-            by_file.entry(r.file_id).or_default().push(r);
+        for chunk in files.chunks(500) {
+            let marks = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT * FROM subtitle_files WHERE file_id IN ({marks}) ORDER BY file_id, path"
+            );
+            let mut query = sqlx::query_as::<_, models::SubtitleFile>(sqlx::AssertSqlSafe(sql));
+            for file in chunk {
+                query = query.bind(file.id);
+            }
+            for r in query.fetch_all(&self.db).await? {
+                by_file.entry(r.file_id).or_default().push(r);
+            }
         }
         Ok(files
             .into_iter()

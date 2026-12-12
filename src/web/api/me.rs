@@ -28,6 +28,7 @@ pub fn routes() -> Router<AppState> {
         .route("/me/preferences", get(preferences).put(save_preferences))
         .route("/me/continue", get(continue_watching))
         .route("/me/history", get(history))
+        .route("/me/watchlist", get(watchlist))
         .route("/me/devices", get(devices))
         .route("/me/devices/{deviceId}", delete(revoke_device))
         .route("/me/password", post(password))
@@ -76,6 +77,7 @@ async fn preferences(
     State(preferences): State<Preferences>,
     Auth(scope): Auth,
 ) -> ApiResult<Json<Value>> {
+    scope.require("playback")?;
     Ok(preferences_json(&preferences.get_playback(&scope).await?))
 }
 
@@ -94,6 +96,7 @@ async fn save_preferences(
     Auth(scope): Auth,
     extract::Json(req): extract::Json<SavePreferences>,
 ) -> ApiResult<Json<Value>> {
+    scope.require("playback")?;
     let changes = PlaybackChanges {
         audio_languages: Some(req.audio_languages.unwrap_or_default()),
         subtitle_languages: Some(req.subtitle_languages.unwrap_or_default()),
@@ -127,9 +130,21 @@ async fn history(
     Ok(Json(crate::web::api::items::page_json(&page)))
 }
 
+async fn watchlist(
+    State(media): State<Media>,
+    Auth(scope): Auth,
+    Query(q): Query<PageQuery>,
+) -> ApiResult<Json<Value>> {
+    scope.require("library:read")?;
+    let page = q.page()?;
+    let page = media.watchlist(&scope, page).await?;
+    Ok(Json(crate::web::api::items::page_json(&page)))
+}
+
 // ---- devices, password, sign-out ----
 
 async fn devices(State(users): State<Users>, Auth(scope): Auth) -> ApiResult<Json<Value>> {
+    scope.require_first_party()?;
     Ok(devices_json(&users.list_devices(scope.user_id()).await?))
 }
 
@@ -138,6 +153,7 @@ async fn revoke_device(
     Auth(scope): Auth,
     Path(device_id): Path<String>,
 ) -> ApiResult<Response> {
+    scope.require_first_party()?;
     users.sign_out_device(&scope, &device_id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -163,6 +179,7 @@ async fn password(
     Auth(scope): Auth,
     extract::Json(req): extract::Json<ChangePassword>,
 ) -> ApiResult<Response> {
+    scope.require_first_party()?;
     req.validate()?;
     users
         .change_own_password(&scope, req.current_password.as_deref(), &req.new_password)
@@ -171,6 +188,7 @@ async fn password(
 }
 
 async fn sign_out(State(users): State<Users>, Auth(scope): Auth) -> ApiResult<Response> {
+    scope.require_first_party()?;
     users.sign_out_everywhere(&scope, scope.user_id()).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }

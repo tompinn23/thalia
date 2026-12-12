@@ -5,6 +5,7 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 
 use clap::Args;
+use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 
 /// Fixed for the life of the process: from the environment (or flags).
@@ -38,6 +39,20 @@ pub struct Config {
     /// Settings fixed here that admins can't change (`config :thalia, :locked_settings`).
     #[arg(long, env = "THALIA_LOCKED_SETTINGS", value_delimiter = ',')]
     pub locked_settings: Vec<String>,
+
+    /// Proxies whose `X-Forwarded-For` names the client: addresses or CIDR ranges.
+    #[arg(long, env = "THALIA_TRUSTED_PROXIES", value_delimiter = ',', value_parser = parse_proxy)]
+    pub trusted_proxies: Vec<IpNet>,
+}
+
+/// An address (`127.0.0.1`) or a range (`172.16.0.0/12`).
+fn parse_proxy(value: &str) -> Result<IpNet, String> {
+    let value = value.trim();
+    value
+        .parse::<IpAddr>()
+        .map(IpNet::from)
+        .or_else(|_| value.parse::<IpNet>())
+        .map_err(|_| format!("{value:?} is no IP address or CIDR range"))
 }
 
 impl Config {
@@ -78,6 +93,7 @@ impl Config {
             secret_key_base:
                 "test-secret-key-base-that-is-at-least-sixty-four-bytes-long-0123456789".into(),
             locked_settings: vec![],
+            trusted_proxies: vec![],
         }
     }
 }

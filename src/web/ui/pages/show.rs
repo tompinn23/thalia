@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use crate::lists::{ItemList, Kind};
 use crate::media::{Item, ShowPage, UpNext};
-use crate::web::ui::actions::menu;
+use crate::web::ui::actions::{menu, watchlist_button};
 use crate::web::ui::components::{Variant, fragments, icon, link_button, notice};
 use crate::web::ui::helpers::{
     episode_label, item_subtitle, join, parse_id, pluralize, progress, season_label,
@@ -25,6 +25,7 @@ pub struct Show {
     id: String,
     season_id: Option<i64>,
     shown: Option<ShowPage>,
+    listed: bool,
     playlists: Vec<ItemList>,
 }
 
@@ -38,6 +39,15 @@ async fn read(cx: &Cx<'_>, id: String, season_id: Option<i64>) -> ViewResult<Sho
         }
         None => None,
     };
+    let listed = match &shown {
+        Some(page) => {
+            cx.app
+                .media
+                .is_watchlisted(cx.viewer.user.id, page.show.id)
+                .await?
+        }
+        None => false,
+    };
     let playlists = cx
         .app
         .lists
@@ -47,6 +57,7 @@ async fn read(cx: &Cx<'_>, id: String, season_id: Option<i64>) -> ViewResult<Sho
         id,
         season_id,
         shown,
+        listed,
         playlists,
     })
 }
@@ -169,6 +180,7 @@ impl Page for Show {
         });
         let actions = html! {
             {play}
+            {watchlist_button(show.id, self.listed)}
             {item_menu(
                 "show-menu",
                 &format!("More actions for {}", show.title),

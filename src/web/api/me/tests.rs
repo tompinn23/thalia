@@ -8,6 +8,7 @@ use crate::db::models::User;
 use crate::state::AppState;
 use crate::testing::fixtures::{item_id, library_fixture};
 use crate::testing::{self, TestResponse};
+use crate::web::api::items::openapi_check::assert_schema;
 use crate::web::auth::test_support::{Client, PASSWORD, user_fixture};
 
 /// A browser signed in as `user`, sending `X-CSRF: 1` as calliope's web client does.
@@ -565,4 +566,40 @@ async fn continue_watching_and_history() {
     assert_eq!(history["items"][1]["watch"]["playCount"], 1);
 
     assert_eq!(t.get(&user, "/api/v1/me/history?limit=0").await.status, 400);
+}
+
+#[tokio::test]
+async fn the_watchlist_holds_movies_and_shows_newest_first() {
+    let t = testing::app().await;
+    let user = user_fixture(&t.state, "alice", "user").await;
+    let root = t.dir.path().to_string_lossy().into_owned();
+    let paths = ["Old (2001)/Old (2001).mkv", "Show/Show - S01E01 - e1.mkv"];
+    library_fixture(&t.state, "shows", &root, &paths, 60_000).await;
+    let movie = item_id(&t.state, "movie", "Old").await;
+    let show = item_id(&t.state, "show", "Show").await;
+    let episode = item_id(&t.state, "episode", "e1").await;
+
+    let call = async |method: Method, id: i64| {
+        let path = format!("/api/v1/items/{id}/watchlist");
+        t.call(method, &user, &path, Value::Null).await.status
+    };
+    assert_eq!(call(Method::PUT, movie).await, 204);
+    assert_eq!(call(Method::PUT, show).await, 204);
+    assert_eq!(call(Method::PUT, movie).await, 204);
+    assert_eq!(call(Method::PUT, episode).await, 400);
+
+    let page = t.get(&user, "/api/v1/me/watchlist").await.json();
+    assert_schema(&page, "ItemPage");
+    assert_eq!(page["total"], 2);
+    let titles: Vec<&Value> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["title"])
+        .collect();
+    assert_eq!(titles, [&json!("Show"), &json!("Old")]);
+
+    assert_eq!(call(Method::DELETE, show).await, 204);
+    let page = t.get(&user, "/api/v1/me/watchlist").await.json();
+    assert_eq!(page["total"], 1);
 }

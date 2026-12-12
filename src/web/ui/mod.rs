@@ -47,7 +47,7 @@ fn live_pages(state: AppState) -> Router {
     )
     .expect("SECRET_KEY_BASE is at least 32 bytes");
 
-    LiveRoutes::with_session(config, state.clone(), web_session)
+    let routes = LiveRoutes::with_session(config, state.clone(), web_session)
         .layout(shell::root)
         .live::<Live<home::Home>>("/")
         .live::<Live<search::Search>>("/search")
@@ -74,7 +74,15 @@ fn live_pages(state: AppState) -> Router {
         .live::<Live<users::Users>>("/admin/users")
         .live::<Live<apps::Apps>>("/admin/apps")
         .live::<Live<security::Security>>("/admin/security")
-        .live::<Live<logs::Logs>>("/admin/logs")
+        .live::<Live<logs::Logs>>("/admin/logs");
+    // Open sockets would keep the server from stopping.
+    let sockets = routes.shutdown();
+    let stop = state.shutdown.clone();
+    tokio::spawn(async move {
+        stop.cancelled().await;
+        sockets.start();
+    });
+    routes
         .into_router()
         .layer(middleware::from_fn_with_state(state, session::guard_pages))
 }

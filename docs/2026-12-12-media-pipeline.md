@@ -6,7 +6,9 @@ detail.
 ## Libraries and scanning
 
 A library holds shows or movies, read from one or more folders that must not overlap another
-library's. Changing its folders queues a scan, and it may also scan on a timer.
+library's. Changing its folders queues a scan, and it may also scan on a timer. Sonarr's and Radarr's
+webhook (`POST /api/hooks/arr`) scans every library of their kind, as their paths need not be
+this server's.
 
 A scan:
 
@@ -91,8 +93,7 @@ A session is one device streaming one file.
 **Hardware:** at startup each encoder, decoder and tone mapper is tried for real. Order of
 preference: NVENC, Quick Sync, AMF, VA-API (`/dev/dri/renderD128`), then software. HDR is tone
 mapped on the GPU where that works, else with zscale on the CPU. Video filters run as
-deinterlace, scale, tone map, burn subtitles. The hardware paths have not been tested on a GPU.
-
+deinterlace, scale, tone map, burn subtitles.
 ## Subtitles
 
 Served as SubRip, ASS or WebVTT in UTF-8. The first request extracts all of a file's text
