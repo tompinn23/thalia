@@ -33,9 +33,14 @@ pub struct LibraryPage {
     shown: Option<Shown>,
 }
 
-async fn more(cx: &Cx<'_>, library_id: i64, offset: i64) -> ViewResult<(Vec<Item>, i64)> {
+async fn fetch(
+    cx: &Cx<'_>,
+    library_id: i64,
+    offset: i64,
+    limit: i64,
+) -> ViewResult<(Vec<Item>, i64)> {
     let options = ListOptions {
-        limit: PAGE_SIZE,
+        limit,
         offset,
         ..Default::default()
     };
@@ -58,7 +63,7 @@ impl Page for LibraryPage {
         };
         let shown = match library {
             Some(library) => {
-                let (items, total) = more(cx, library.id, 0).await?;
+                let (items, total) = fetch(cx, library.id, 0, PAGE_SIZE).await?;
                 Some(Shown {
                     library,
                     items,
@@ -78,7 +83,7 @@ impl Page for LibraryPage {
         let shown = match self.shown {
             Some(mut shown) => {
                 let loaded = shown.items.len() as i64;
-                let (items, total) = more(cx, shown.library.id, loaded).await?;
+                let (items, total) = fetch(cx, shown.library.id, loaded, PAGE_SIZE).await?;
                 // A short page means the library shrank since it was counted: that's all.
                 let short = (items.len() as i64) < PAGE_SIZE;
                 // Items added since the first page can push one shown already into this one.
@@ -97,6 +102,15 @@ impl Page for LibraryPage {
             None => None,
         };
         Ok((LibraryPage { id: self.id, shown }, Go::Stay))
+    }
+
+    /// Reads again as many items as are shown, so the scroll position holds.
+    async fn reload(mut self, cx: &mut Cx<'_>) -> ViewResult<Self> {
+        if let Some(shown) = &mut self.shown {
+            let count = (shown.items.len() as i64).max(PAGE_SIZE);
+            (shown.items, shown.total) = fetch(cx, shown.library.id, 0, count).await?;
+        }
+        Ok(self)
     }
 
     fn title(&self) -> String {
@@ -123,7 +137,7 @@ impl Page for LibraryPage {
         let items = keyed(
             &shown.items,
             |item| item.id,
-            |item| html! { <li id={format!("items-{}", item.id)}>{poster_card(item)}</li> },
+            |item| html! { <li id={format!("items-{}", item.id)}>{poster_card("items", item)}</li> },
         );
         // The client asks for the next page as the end of the grid comes into view.
         let grid = if (shown.items.len() as i64) < shown.total {

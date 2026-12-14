@@ -3,7 +3,7 @@
 
 use lv::{Content, Js, Rendered, html, keyed};
 
-use super::actions::{Action, watched_action};
+use super::actions::{Action, card_actions, watched_action};
 use super::components::{
     Size, TagKind, Variant, button_class, fragments, icon, link_button, progress_bar, tag,
 };
@@ -84,12 +84,13 @@ fn bottom_bar(progress: Option<f64>) -> Option<Rendered> {
     progress.map(|value| progress_bar(Some(value), "absolute inset-x-0 bottom-0"))
 }
 
-/// A poster with its title: a movie, show or season.
-pub fn poster_card(item: &Item) -> Rendered {
+/// A poster with its title and menu: a movie, show or season. `section` keeps the menu's id
+/// unique on pages showing the item twice.
+pub fn poster_card(section: &str, item: &Item) -> Rendered {
     let watched = played(item).then(|| {
         html! {
             <span
-                class="absolute top-1.5 right-1.5 grid size-6 place-items-center rounded-full bg-accent text-accent-ink"
+                class="absolute top-1.5 left-1.5 grid size-6 place-items-center rounded-full bg-accent text-accent-ink"
                 title="Watched"
             >
                 {icon("hero-check-micro", "size-4")}
@@ -99,13 +100,18 @@ pub fn poster_card(item: &Item) -> Rendered {
     let play = play_path(item).map(|to| play_link(&to, &format!("Play {}", item.title)));
     let title = item.overview.as_deref().unwrap_or(&item.title);
     html! {
-        <article class="group w-40" title={title}>
+        <article class="group relative w-40" title={title}>
             <div class="relative aspect-[2/3] overflow-hidden bg-surface-2 ring-accent/0 transition group-hover:ring-2 group-hover:ring-accent/70">
                 {artwork(item, "poster", POSTER_WIDTH, "size-full")}
                 {watched}
                 {bottom_bar(progress(item))}
                 {play}
             </div>
+            {card_menu(
+                &format!("{section}-card-{}", item.id),
+                &format!("More actions for {}", item.title),
+                card_actions(item, ""),
+            )}
             {card_title(item_path(item).as_deref(), &item.title)}
             <p class="truncate text-xs text-muted">{item_subtitle(item)}</p>
         </article>
@@ -119,7 +125,7 @@ pub fn poster_grid(id: &str, items: &[Item]) -> Rendered {
             {keyed(
                 items,
                 |item| item.id,
-                |item| html! { <li id={format!("{id}-{}", item.id)}>{poster_card(item)}</li> },
+                |item| html! { <li id={format!("{id}-{}", item.id)}>{poster_card(id, item)}</li> },
             )}
         </ul>
     }
@@ -158,6 +164,12 @@ fn continue_card(entry: &WatchEntry) -> Rendered {
     let watch = format!("/watch/{}", item.id);
     let href = item_path(show.unwrap_or(item)).unwrap_or_else(|| watch.clone());
     let part_way = progress(item);
+    let top = show.unwrap_or(item);
+    let noun = if top.item_type == ItemType::Show {
+        " show"
+    } else {
+        ""
+    };
     let next_up = part_way.is_none().then(|| {
         html! {
             <span class="absolute top-2 left-2 bg-accent px-1.5 py-0.5 text-xs font-bold text-accent-ink">
@@ -166,13 +178,18 @@ fn continue_card(entry: &WatchEntry) -> Rendered {
         }
     });
     html! {
-        <article class="group w-[300px]">
+        <article class="group relative w-[300px]">
             <div class="relative aspect-video overflow-hidden bg-surface-2 transition group-hover:ring-2 group-hover:ring-accent/70">
                 {artwork(art_item, art_kind, CONTINUE_WIDTH, "size-full")}
                 {bottom_bar(part_way)}
                 {next_up}
                 {play_link(&watch, &format!("Play {title}"))}
             </div>
+            {card_menu(
+                &format!("continue-card-{}", item.id),
+                &format!("More actions for {title}"),
+                card_actions(top, noun),
+            )}
             {card_title(Some(&href), title)}
             <p class="flex justify-between gap-2 text-xs text-muted">
                 <span class="truncate">{detail}</span>
@@ -231,7 +248,7 @@ pub fn media_row(id: &str, title: &str, items: &[Item], see_all: Option<&str>) -
                 {keyed(
                     items,
                     |item| item.id,
-                    |item| html! { <li class="shrink-0">{poster_card(item)}</li> },
+                    |item| html! { <li class="shrink-0">{poster_card(id, item)}</li> },
                 )}
             </ul>
         </section>
@@ -577,11 +594,41 @@ pub enum MenuSize {
 
 /// A "⋯" button opening a small menu.
 pub fn item_menu(id: &str, label: &str, actions: Vec<Action>, size: MenuSize) -> Rendered {
-    let menu = format!("#{id}-menu");
     let size = match size {
         MenuSize::Normal => "size-8",
         MenuSize::Large => "size-10",
     };
+    let button = format!(
+        "grid cursor-pointer place-items-center border border-line text-muted transition hover:border-accent hover:text-ink {size}"
+    );
+    html! {
+        <div id={id} class="relative">
+            {menu_parts(id, label, actions, &button, "hero-ellipsis-horizontal", "min-w-56")}
+        </div>
+    }
+}
+
+/// A hamburger button over a card's top right corner, shown on hover, on focus and on touch
+/// screens. Its menu stays inside the card, so a scrolling row doesn't clip it.
+fn card_menu(id: &str, label: &str, actions: Vec<Action>) -> Rendered {
+    let button = "grid size-8 cursor-pointer place-items-center bg-black/70 text-ink opacity-0 transition hover:text-accent group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100";
+    html! {
+        <div id={id} class="absolute top-1.5 right-1.5">
+            {menu_parts(id, label, actions, button, "hero-bars-3", "w-max")}
+        </div>
+    }
+}
+
+/// A menu's button and the list it opens.
+fn menu_parts(
+    id: &str,
+    label: &str,
+    actions: Vec<Action>,
+    button: &str,
+    glyph: &str,
+    width: &str,
+) -> Rendered {
+    let menu = format!("#{id}-menu");
     let entries = actions
         .into_iter()
         .map(|action| {
@@ -600,25 +647,23 @@ pub fn item_menu(id: &str, label: &str, actions: Vec<Action>, size: MenuSize) ->
         })
         .collect();
     html! {
-        <div id={id} class="relative">
-            <button
-                type="button"
-                aria-label={label}
-                aria-haspopup="menu"
-                phx-click={Js::new().toggle(&menu)}
-                class={format!("grid cursor-pointer place-items-center border border-line text-muted transition hover:border-accent hover:text-ink {size}")}
-            >
-                {icon("hero-ellipsis-horizontal", "size-5")}
-            </button>
-            <ul
-                id={format!("{id}-menu")}
-                role="menu"
-                phx-click-away={Js::new().hide(&menu)}
-                class="absolute right-0 z-30 mt-1 hidden min-w-56 border border-line bg-surface-2 py-1 shadow-xl shadow-black/50"
-            >
-                {fragments(entries)}
-            </ul>
-        </div>
+        <button
+            type="button"
+            aria-label={label}
+            aria-haspopup="menu"
+            phx-click={Js::new().toggle(&menu)}
+            class={button}
+        >
+            {icon(glyph, "size-5")}
+        </button>
+        <ul
+            id={format!("{id}-menu")}
+            role="menu"
+            phx-click-away={Js::new().hide(&menu)}
+            class={format!("absolute right-0 z-30 mt-1 hidden border border-line bg-surface-2 py-1 shadow-xl shadow-black/50 {width}")}
+        >
+            {fragments(entries)}
+        </ul>
     }
 }
 

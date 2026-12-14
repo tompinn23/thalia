@@ -1,4 +1,5 @@
-//! The "⋯" menu on movies, shows, seasons and episodes: mark as watched, add to a playlist.
+//! The menus on movies, shows, seasons and episodes: mark as watched, put on the watchlist, add
+//! to a playlist.
 //! [`super::view::Live`] handles its events for every page and reloads the page when
 //! something changed.
 
@@ -101,6 +102,30 @@ pub fn watched_action(item: &Item, noun: &str) -> Action {
             watched,
         },
     }
+}
+
+/// Puts a movie or show on the watchlist, or takes it off; None for anything else.
+pub fn watchlist_action(item: &Item) -> Option<Action> {
+    let listed = !item.watchlisted;
+    let label = if listed {
+        "Add to watchlist"
+    } else {
+        "Remove from watchlist"
+    };
+    matches!(item.item_type, ItemType::Movie | ItemType::Show).then(|| Action {
+        label: label.to_string(),
+        event: ItemEvent::SetWatchlisted {
+            id: item.id,
+            listed,
+        },
+    })
+}
+
+/// The menu on a card: watched, and the watchlist where the item can be on it.
+pub fn card_actions(item: &Item, noun: &str) -> Vec<Action> {
+    std::iter::once(watched_action(item, noun))
+        .chain(watchlist_action(item))
+        .collect()
 }
 
 /// The menu for an item. `noun` names it in "Mark … as watched" (" show", " season" or "").

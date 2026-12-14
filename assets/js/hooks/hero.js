@@ -4,17 +4,28 @@
 export default {
   mounted() {
     this.index = 0
-    this.slides = [...this.el.querySelectorAll("[data-slide]")]
-    this.dots = [...this.el.querySelectorAll("[data-dot]")]
-    this.dots.forEach((dot, i) => {
-      dot.addEventListener("click", () => this.go(i))
-      dot.firstElementChild.addEventListener("animationend", () => this.go(i + 1))
+    this.find()
+    this.el.addEventListener("click", (event) => {
+      const dot = event.target.closest("[data-dot]")
+      if (dot) this.go(Number(dot.dataset.dot))
+    })
+    this.el.addEventListener("animationend", (event) => {
+      if (event.target.closest("[data-dot]")) this.go(this.index + 1)
     })
     const pause = (paused) => this.dots.forEach(d =>
       d.firstElementChild.style.animationPlayState = paused ? "paused" : "running")
     this.el.addEventListener("mouseenter", () => pause(true))
     this.el.addEventListener("mouseleave", () => pause(false))
     this.go(0)
+  },
+  // A patch puts the first slide back, so show the current one again.
+  updated() {
+    this.find()
+    this.go(this.index)
+  },
+  find() {
+    this.slides = [...this.el.querySelectorAll("[data-slide]")]
+    this.dots = [...this.el.querySelectorAll("[data-dot]")]
   },
   go(i) {
     if (this.slides.length === 0) return

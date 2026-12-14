@@ -58,6 +58,7 @@ fn episode() -> Item {
         status: None,
         trailer_url: None,
         ratings: vec![],
+        watchlisted: false,
         watch: Some(WatchState {
             position_ms: 60_000,
             played: false,

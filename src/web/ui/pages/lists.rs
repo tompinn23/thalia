@@ -255,7 +255,7 @@ fn member(item: &Item, kind: Kind, editable: bool) -> Rendered {
     });
     html! {
         <li id={format!("items-{}", item.id)}>
-            {poster_card(item)}
+            {poster_card("items", item)}
             {controls}
         </li>
     }

@@ -45,6 +45,10 @@ impl Page for Home {
         match event {}
     }
 
+    async fn reload(self, cx: &mut Cx<'_>) -> ViewResult<Self> {
+        read(cx).await
+    }
+
     fn title(&self) -> String {
         "Home".into()
     }

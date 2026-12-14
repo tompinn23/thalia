@@ -121,6 +121,33 @@ async fn the_pages_of_a_library_load() {
 }
 
 #[tokio::test]
+async fn a_cards_menu_follows_the_watchlist() {
+    let t = testing::app().await;
+    library_fixture(
+        &t.state,
+        "movies",
+        "/films",
+        &["Heat (1995)/Heat (1995).mkv"],
+        60_000,
+    )
+    .await;
+    let movie = item_id(&t.state, "movie", "Heat").await;
+    let user = user_fixture(&t.state, "alice", "user").await;
+    let mut c = Client::new();
+    c.log_in(&t.state, &user).await;
+    page(&t, &mut c, "/", "Add to watchlist").await;
+
+    sqlx::query("INSERT INTO watchlist (user_id, item_id, added_at) VALUES (?, ?, ?)")
+        .bind(user.id)
+        .bind(movie)
+        .bind(crate::db::TsUsec::now())
+        .execute(&t.state.db)
+        .await
+        .unwrap();
+    page(&t, &mut c, "/", "Remove from watchlist").await;
+}
+
+#[tokio::test]
 async fn pages_need_a_sign_in_and_the_page_carries_no_session_token() {
     let t = testing::app().await;
     let mut c = Client::new();

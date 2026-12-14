@@ -76,6 +76,13 @@ impl Page for Search {
         find(cx, params).await
     }
 
+    async fn reload(self, cx: &mut Cx<'_>) -> ViewResult<Self> {
+        let params = Params {
+            q: Some(self.query),
+        };
+        find(cx, params).await
+    }
+
     fn title(&self) -> String {
         match self.query.as_str() {
             "" => "Search".into(),

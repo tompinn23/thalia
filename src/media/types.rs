@@ -141,6 +141,8 @@ pub struct Item {
     pub ratings: Vec<Rating>,
     /// The current user's progress; None when not loaded.
     pub watch: Option<WatchState>,
+    /// On the current user's watchlist; false when not loaded.
+    pub watchlisted: bool,
 }
 
 impl Item {
@@ -178,6 +180,7 @@ impl Item {
             trailer_url: None,
             ratings: vec![],
             watch: None,
+            watchlisted: false,
         }
     }
 

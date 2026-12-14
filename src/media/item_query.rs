@@ -1,7 +1,7 @@
 //! Loads items with what isn't stored on their row how many children
 //! and episodes they have, how long they play, what the metadata providers know about them
 //! (`item_metadata`), and one user's watch state (for shows and seasons, rolled up from their
-//! episodes).
+//! episodes) and whether it's on their watchlist.
 //!
 //! Build a query with [`ItemQuery::new`] (aliases `i` for the item, `m` for its metadata and
 //! `w` for the user's watch row, which may be missing), add `filter`/`order_by`/`join`, and load
@@ -50,6 +50,7 @@ fn select_list() -> String {
          coalesce(w.position_ms, 0) AS position_ms, \
          coalesce(w.played, 0) AS played, \
          coalesce(w.play_count, 0) AS play_count, \
+         EXISTS (SELECT 1 FROM watchlist wls WHERE wls.user_id = ?1 AND wls.item_id = i.id) AS watchlisted, \
          w.last_played_at AS last_played_at, \
          {EPISODES_PLAYED} AS episodes_played, \
          (SELECT coalesce(sum(ws.play_count), 0) FROM items e \
@@ -252,6 +253,7 @@ struct ItemRow {
     position_ms: i64,
     played: bool,
     play_count: i64,
+    watchlisted: bool,
     last_played_at: Option<Ts>,
     episodes_played: i64,
     episodes_play_count: i64,
@@ -313,6 +315,7 @@ impl ItemRow {
             trailer_url: None,
             ratings: vec![],
             watch: Some(watch),
+            watchlisted: self.watchlisted,
         };
         // The providers' title wins over the one from the file name; ids found from the names
         // stay, and the providers' fill the gaps.
