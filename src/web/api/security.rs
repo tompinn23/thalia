@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
-use crate::security::Security;
+use crate::security::{Security, alarming};
 use crate::state::AppState;
 use crate::web::auth::Auth;
 use crate::web::params::PageQuery;
@@ -41,6 +41,7 @@ async fn audit(
                 "actorId": e.actor_id,
                 "ip": e.ip,
                 "detail": e.detail,
+                "alarming": alarming(&e.event_type),
             })
         })
         .collect();

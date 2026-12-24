@@ -11,10 +11,14 @@ untested.
 ## Build
 
 ```sh
+rustup target add wasm32-unknown-unknown
+cargo install --locked trunk
 cargo build --release
+(cd webapp && trunk build --release)
 ```
 
-The build needs libclang, for the FFmpeg bindings. On first run it downloads, checksum-verified:
+[Trunk](https://trunkrs.dev) builds the web UI, into `webapp/dist`. The server build needs
+libclang, for the FFmpeg bindings. On first run it downloads, checksum-verified:
 
 - FFmpeg's libraries and headers, pinned by `native/ffmpeg/fetch-libs.sh`, into
   `native/ffmpeg/build/`. Set `THALIA_FFMPEG_DIR` to use a copy elsewhere.
@@ -54,6 +58,7 @@ On the first start, with no accounts, the log shows a one-time setup token. Use 
 | `POOL_SIZE` | `5` | Database connections. |
 | `THALIA_LOCKED_SETTINGS` | none | Comma-separated settings admins can't change. |
 | `THALIA_TRUSTED_PROXIES` | none | Comma-separated addresses or CIDR ranges of your proxies. |
+| `THALIA_WEB_APP_DIR` | `webapp/dist` | The built web UI. |
 | `RUST_LOG` | `info` | Log filter. |
 
 The server speaks plain HTTP. For HTTPS, which iOS needs outside the local network, put a proxy
@@ -95,10 +100,9 @@ in once more.
 ## Development
 
 ```sh
-(cd lv/e2e && npm install)
 cargo test --workspace
 ```
 
-One test of `lv` needs Node. Some tests run the `ffmpeg` on the `PATH`, which needs libx264 and chromaprint.
+Some tests run the `ffmpeg` on the `PATH`, which needs libx264 and chromaprint.
 [AGENTS.md](AGENTS.md) has the conventions, the known test failures and links to the
 specifications in `docs/`.

@@ -72,22 +72,6 @@ impl Category {
             Category::TrickplayFailed => "Trickplay failed",
         }
     }
-
-    pub fn hint(self) -> &'static str {
-        match self {
-            Category::Unmatched => "No provider ID",
-            Category::MissingFiles => "Not on disk",
-            Category::NoArtwork => "No poster",
-            Category::Duplicates => "Same title twice",
-            Category::ProbeFailed => "Failed probing",
-            Category::TrickplayFailed => "No thumbnails",
-        }
-    }
-}
-
-/// The kinds of problem, in the order the page shows them.
-pub fn categories() -> &'static [Category] {
-    &Category::ALL
 }
 
 /// The API's `HealthSummary`: a library with how many problems it has of each kind.

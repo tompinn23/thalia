@@ -1,7 +1,6 @@
-//! The pages that are plain HTML forms rather than LiveViews ([`crate::web::ui`]), as askama
+//! The pages that are plain HTML forms rather than part of the web app ([`crate::web::app`]), as askama
 //! templates in `templates/`: sign in / sign out (`/users/log-in`, `/users/log-out`), signing
-//! up (`/users/register`), changing the password (`/users/update-password`), the OAuth consent
-//! page, the device-code page (`/connect`) and first-run setup (`/setup`). They post and then
+//! up (`/users/register`), the OAuth consent page, the device-code page (`/connect`) and first-run setup (`/setup`). They post and then
 //! render or redirect, and their forms carry the session's CSRF token in `_csrf_token`.
 
 use askama::Template;
@@ -21,14 +20,13 @@ use crate::oauth::DecideError;
 use crate::security::{Record, Security};
 use crate::setup::Setup;
 use crate::state::AppState;
-use crate::users::{NewAccount, UserChanges, Users, UsersError};
+use crate::users::{NewAccount, Users, UsersError};
 use crate::web::auth::Browser;
 use crate::web::oauth::request_form;
 
 pub fn routes(_state: AppState) -> Router<AppState> {
     Router::new()
         .route("/users/register", get(register_page).post(register))
-        .route("/users/update-password", post(update_password))
         .route("/users/log-in", get(login_page).post(log_in))
         .route("/users/log-out", post(log_out).delete(log_out))
         .route("/connect", get(connect_page).post(connect))
@@ -254,8 +252,6 @@ struct LoginForm {
     password: String,
     #[serde(rename = "user[remember_me]")]
     remember_me: Option<String>,
-    #[serde(rename = "_action")]
-    action: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -290,14 +286,6 @@ struct RegisterForm {
     email: String,
 }
 
-#[derive(Default, Deserialize)]
-struct PasswordForm {
-    #[serde(rename = "user[password]", default)]
-    password: String,
-    #[serde(rename = "user[password_confirmation]", default)]
-    password_confirmation: String,
-}
-
 const MISMATCH: &str = "Password confirmation does not match password";
 
 fn register_view(browser: &mut Browser, username: String, email: String) -> Register {
@@ -312,7 +300,7 @@ fn register_view(browser: &mut Browser, username: String, email: String) -> Regi
 
 async fn register_page(mut browser: Browser) -> Response {
     if browser.user().is_some() {
-        return browser.respond(redirect("/users/settings"));
+        return browser.respond(redirect("/account"));
     }
     let page = register_view(&mut browser, String::new(), String::new());
     browser.respond(page)
@@ -349,47 +337,6 @@ async fn register(
     browser.respond(page)
 }
 
-/// From the form on `/users/settings`, which needs a recent sign-in.
-async fn update_password(
-    State(users): State<Users>,
-    mut browser: Browser,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let Some(form) = checked_form::<PasswordForm>(&browser, &uri, &headers, &body) else {
-        return browser.respond(invalid_csrf());
-    };
-    let recent = browser
-        .authenticated_at()
-        .is_some_and(|at| at.0 > chrono::Utc::now() - chrono::Duration::minutes(10));
-    let Some(scope) = browser.scope().filter(|_| recent) else {
-        return require_sign_in(browser, None);
-    };
-    let changes = UserChanges {
-        password: Some(form.password.clone()),
-        ..Default::default()
-    };
-    let refused = if form.password != form.password_confirmation {
-        MISMATCH.to_string()
-    } else {
-        match users.update_user(&scope, scope.user.id, &changes).await {
-            Ok(user) => {
-                // Changing it signed every session out: sign this browser in again.
-                browser.session_mut().flash.info = Some("Password updated successfully!".into());
-                return match browser.log_in(&user, false).await {
-                    Ok(_) => browser.respond(redirect("/users/settings")),
-                    Err(e) => browser.respond(server_error(e)),
-                };
-            }
-            Err(UsersError::Db(e)) => return browser.respond(server_error(e)),
-            Err(e) => e.to_string(),
-        }
-    };
-    browser.session_mut().flash.error = Some(refused);
-    browser.respond(redirect("/users/settings"))
-}
-
 async fn login_page(mut browser: Browser) -> Response {
     let (layout, flashed) = Layout::new(&mut browser, "Sign in");
     let current = browser.user().map(|u| u.username.clone());
@@ -417,14 +364,8 @@ async fn log_in(
         username,
         password,
         remember_me,
-        action,
     } = form;
     let remember_me = remember_me.as_deref() == Some("true");
-    let info = if action.as_deref() == Some("confirmed") {
-        "User confirmed successfully."
-    } else {
-        "Welcome back!"
-    };
     let ip = browser.ip.clone();
     let who = Guesser::new(&username, ip.as_deref());
     if !accounts.throttle.admit(&who) {
@@ -454,7 +395,6 @@ async fn log_in(
                     },
                 )
                 .await;
-            browser.session_mut().flash.info = Some(info.into());
             match browser.log_in(&user, remember_me).await {
                 Ok(to) => browser.respond(redirect(&to)),
                 Err(e) => browser.respond(server_error(e)),

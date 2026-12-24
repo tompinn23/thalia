@@ -229,6 +229,18 @@ async fn changing_your_password_needs_the_current_one_and_signs_you_out() {
 }
 
 #[tokio::test]
+async fn your_email_is_saved_checked_and_removed() {
+    let t = testing::app().await;
+    let user = testing::user(&t.state, "alice", "user").await;
+    let path = "/api/v1/me/email";
+    let put = async |email: Value| t.put(&user, path, json!({ "email": email })).await.status;
+    assert_eq!(put(json!("a@example.com")).await, 204);
+    assert_eq!(t.get_ok(&user, path).await["email"], "a@example.com");
+    assert_eq!(put(json!("not an address")).await, 400);
+    assert_eq!(put(Value::Null).await, 204);
+}
+
+#[tokio::test]
 async fn accounts_apps_audit_and_keys_are_for_admins_only() {
     let t = testing::app().await;
     let user = testing::user(&t.state, "alice", "user").await;
@@ -552,6 +564,19 @@ async fn continue_watching_and_history() {
     assert_eq!(page["total"], 2);
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
     assert_eq!(page["items"][0]["title"], "e2");
+
+    let home = get("/api/v1/me/home").await;
+    assert_schema(&home, "Home");
+    let continuing = home["continueWatching"].as_array().unwrap();
+    assert_eq!(continuing[0]["show"], Value::Null);
+    assert_eq!(continuing[1]["item"]["title"], "e2");
+    assert_eq!(continuing[1]["show"]["type"], "show");
+    assert!(
+        !home["libraries"][0]["recent"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     let history = get("/api/v1/me/history").await;
     assert_eq!(history["total"], 2);

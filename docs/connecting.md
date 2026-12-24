@@ -81,7 +81,8 @@ the probe picks, and use the same tokens everywhere.
   `verification_uri` and `user_code` exactly as returned. The URI is on the address the device
   asked at, so a phone on the same network can open it.
 - **Refreshing:** `POST /oauth/token` with the refresh token on the current address. If the
-  request can't connect, probe, then retry on the new address. Only an `invalid_grant` answer
+  request can't connect, probe, then retry on the new address. If the answer is lost, send
+  the same refresh token again: it works until its replacement is used. Only an `invalid_grant` answer
   means signing in again.
 
 ## iOS and other Apple platforms: HTTP and HTTPS

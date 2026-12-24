@@ -250,6 +250,16 @@ async fn browsing_a_library_down_to_an_episodes_files() {
         .await;
     assert_eq!(titles(&episodes), ["Gag Reel", "Serenity"]);
 
+    let special = item_id(&t.state, "episode", "Gag Reel").await;
+    let detail = t.get_ok(&admin, &format!("/api/v1/items/{special}")).await;
+    assert_schema(&detail, "ItemDetail");
+    assert_eq!(detail["nextEpisode"]["title"], "Serenity");
+
+    let watchlist = format!("/api/v1/items/{show}/watchlist");
+    assert_eq!(t.put(&admin, &watchlist, json!({})).await.status, 204);
+    let listed = t.get_ok(&admin, &format!("/api/v1/items/{show}")).await;
+    assert_eq!(listed["watchlisted"], true);
+
     let episode = item_id(&t.state, "episode", "Serenity").await;
     let detail = t.get_ok(&admin, &format!("/api/v1/items/{episode}")).await;
     assert_schema(&detail, "ItemDetail");

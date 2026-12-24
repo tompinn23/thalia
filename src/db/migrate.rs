@@ -34,6 +34,7 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = migrations![
     20261203230607 "add_rich_metadata_to_item_metadata",
     20261212120000 "make_fanart_a_single_row",
     20261212150000 "create_watchlist",
+    20261223140000 "add_parent_to_oauth_refresh_tokens",
 ];
 
 /// Applies every migration the database hasn't had, each in its own transaction.

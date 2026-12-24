@@ -42,14 +42,6 @@ impl From<PreferencesError> for ApiError {
     }
 }
 
-/// The subtitle modes, labelled for people.
-pub const SUBTITLE_MODES: &[(&str, &str)] = &[
-    ("Never", "off"),
-    ("Only for foreign-language parts", "forced"),
-    ("When I'm not hearing one of my languages", "foreign"),
-    ("Always", "always"),
-];
-
 /// Common languages, as saved: ISO 639-2/B.
 pub const LANGUAGES: &[&str] = &[
     "eng", "jpn", "fre", "ger", "spa", "ita", "por", "kor", "chi", "rus", "dut", "swe", "nor",

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::db::models::User;
 use crate::state::AppState;
+use crate::testing::fixtures::library_fixture;
 use crate::testing::{self, TestResponse};
 use crate::web::api::items::openapi_check::{assert_each, assert_schema};
 
@@ -400,4 +401,150 @@ async fn scan_events_stream_the_active_scans_then_changes() {
     let data: Value =
         serde_json::from_str(text.trim_end().split_once("data: ").unwrap().1).unwrap();
     assert_schema(&data, "Scan");
+}
+
+#[tokio::test]
+async fn a_library_is_renamed_refreshed_and_deleted() {
+    let t = testing::app().await;
+    let admin = testing::user(&t.state, "admin", "admin").await;
+    let user = testing::user(&t.state, "alice", "user").await;
+    let library = library_fixture(
+        &t.state,
+        "movies",
+        "/m",
+        &["Heat (1995)/Heat (1995).mkv"],
+        1,
+    )
+    .await;
+    let path = format!("/api/v1/libraries/{}", library.id);
+
+    assert_eq!(t.delete(&user, &path).await.status, 403);
+    let blank = t.patch(&admin, &path, json!({"name": " "})).await;
+    assert_eq!(blank.status, 400);
+    assert!(blank.json()["details"]["name"].is_array());
+    let renamed = t
+        .patch(&admin, &path, json!({"name": "Films"}))
+        .await
+        .json();
+    assert_schema(&renamed, "Library");
+    assert_eq!(renamed["name"], "Films");
+
+    let refresh = format!("{path}/refresh");
+    assert_eq!(t.post(&admin, &refresh, json!({})).await.status, 202);
+    let none = "/api/v1/libraries/999/refresh";
+    assert_eq!(t.post(&admin, none, json!({})).await.status, 404);
+
+    assert_eq!(t.delete(&admin, &path).await.status, 204);
+    assert_eq!(t.get(&admin, &path).await.status, 404);
+    assert_eq!(t.delete(&admin, &path).await.status, 404);
+}
+
+#[tokio::test]
+async fn library_health_counts_and_lists_problems() {
+    let t = testing::app().await;
+    let admin = testing::user(&t.state, "admin", "admin").await;
+    let library = library_fixture(
+        &t.state,
+        "movies",
+        "/m",
+        &["Heat (1995)/Heat (1995).mkv"],
+        1,
+    )
+    .await;
+    let summaries = t.get_ok(&admin, "/api/v1/health").await;
+    assert_each(&summaries, "HealthSummary");
+    assert_eq!(
+        summaries[0]["counts"][0],
+        json!({"category": "unmatched", "count": 1})
+    );
+    let path = format!("/api/v1/health/{}/unmatched", library.id);
+    let page = t.get_ok(&admin, &path).await;
+    assert_schema(&page, "HealthProblemPage");
+    assert_eq!(page["items"][0]["title"], "Heat");
+    let unknown = format!("/api/v1/health/{}/nope", library.id);
+    assert_eq!(t.get(&admin, &unknown).await.status, 404);
+}
+
+#[tokio::test]
+async fn admins_read_the_log_and_the_hardware_report() {
+    let t = testing::app().await;
+    let admin = testing::user(&t.state, "admin", "admin").await;
+    let user = testing::user(&t.state, "alice", "user").await;
+    let dir = t.state.config.data_dir.join("logs");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        crate::logs::path(&dir),
+        "2026-01-02 03:04:05.678 [info] started\n2026-01-02 03:04:06.000 [error] broke\n",
+    )
+    .unwrap();
+
+    let all = t.get_ok(&admin, "/api/v1/logs").await;
+    assert_each(&all, "LogEvent");
+    assert_eq!(all[0]["message"], "broke");
+    assert_eq!(all.as_array().unwrap().len(), 2);
+    let errors = t.get_ok(&admin, "/api/v1/logs?level=error").await;
+    assert_eq!(errors.as_array().unwrap().len(), 1);
+    assert_eq!(t.get(&admin, "/api/v1/logs?level=x").await.status, 400);
+
+    assert_eq!(t.get_ok(&admin, "/api/v1/hardware").await, Value::Null);
+    t.state.capabilities.get().await;
+    let report = t.get_ok(&admin, "/api/v1/hardware").await;
+    assert_schema(&report, "HardwareReport");
+
+    for path in ["/api/v1/logs", "/api/v1/hardware", "/api/v1/health"] {
+        assert_eq!(t.get(&user, path).await.status, 403, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn admins_manage_the_metadata_providers_without_seeing_their_keys() {
+    let t = testing::app().await;
+    let admin = testing::user(&t.state, "admin", "admin").await;
+    let user = testing::user(&t.state, "alice", "user").await;
+    let root = "/api/v1/metadata";
+    assert_eq!(t.get(&user, root).await.status, 403);
+
+    let providers = format!("{root}/providers");
+    let new = |url: &str| json!({"kind": "sonarr", "name": "TV", "url": url, "apiKey": "s3cret"});
+    let refused = t.post(&admin, &providers, new("nonsense")).await;
+    assert_eq!(refused.status, 400);
+    assert!(refused.json()["details"]["url"].is_array());
+    // Nothing listens on port 1.
+    let made = t.post(&admin, &providers, new("http://127.0.0.1:1")).await;
+    assert_eq!(made.status, 201);
+    let sonarr = made.json();
+    assert_schema(&sonarr, "MetadataProvider");
+    let path = format!("{providers}/{}", sonarr["id"]);
+
+    let sources = t.get(&admin, root).await;
+    assert!(!sources.text().contains("s3cret"));
+    let sources = sources.json();
+    assert_schema(&sources, "MetadataSources");
+    let local = &sources["providers"][0];
+    assert_eq!(local["kind"], "local");
+
+    let order = json!({"ids": [sonarr["id"], local["id"]]});
+    let put = t.put(&admin, &format!("{providers}/order"), order).await;
+    assert_eq!(put.status, 204);
+    let off = t.patch(&admin, &path, json!({"enabled": false})).await;
+    assert_eq!(off.status, 200);
+    let sources = t.get_ok(&admin, root).await;
+    assert_eq!(sources["providers"][0]["id"], sonarr["id"]);
+    assert_eq!(sources["providers"][0]["enabled"], false);
+
+    let stays = format!("{providers}/{}", local["id"]);
+    assert_eq!(t.delete(&admin, &stays).await.status, 403);
+    assert_eq!(t.delete(&admin, &path).await.status, 204);
+    assert_eq!(t.delete(&admin, &path).await.status, 404);
+
+    let fanart = format!("{root}/fanart");
+    let enabled = json!({"enabled": false});
+    assert_eq!(t.patch(&admin, &fanart, enabled.clone()).await.status, 404);
+    let key = json!({"apiKey": "k"});
+    assert_eq!(t.put(&admin, &fanart, key).await.status, 204);
+    assert_eq!(t.patch(&admin, &fanart, enabled).await.status, 204);
+    let sources = t.get_ok(&admin, root).await;
+    assert_schema(&sources, "MetadataSources");
+    assert_eq!(sources["fanart"]["enabled"], false);
+    assert_eq!(t.delete(&admin, &fanart).await.status, 204);
 }

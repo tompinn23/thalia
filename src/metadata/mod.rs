@@ -119,7 +119,11 @@ impl From<ProviderError> for ApiError {
         match e {
             ProviderError::NotFound => ApiError::not_found(),
             ProviderError::LocalProvider => ApiError::forbidden(),
-            ProviderError::Invalid(fields) => fields.into(),
+            // As the API spells its fields.
+            ProviderError::Invalid(fields) => ApiError::invalid(fields.iter().map(|(field, m)| {
+                let field = if field == "api_key" { "apiKey" } else { field };
+                (field.to_string(), m.to_vec())
+            })),
             ProviderError::Db(e) => e.into(),
         }
     }
@@ -133,6 +137,18 @@ pub enum RefreshError {
     AlreadyRefreshing,
     #[error(transparent)]
     Db(#[from] sqlx::Error),
+}
+
+impl From<RefreshError> for ApiError {
+    fn from(e: RefreshError) -> Self {
+        match e {
+            RefreshError::NotFound => ApiError::not_found(),
+            RefreshError::AlreadyRefreshing => {
+                ApiError::conflict("The library's metadata is being refreshed already")
+            }
+            RefreshError::Db(e) => e.into(),
+        }
+    }
 }
 
 impl Metadata {

@@ -569,7 +569,8 @@ pub struct WatchInfo {
     pub files: Vec<MediaFile>,
 }
 
-/// An item with the items above it, its cast and crew, and for a show or season what to play.
+/// An item with the items above it, its cast and crew, for a show or season what to play, and for
+/// an episode the one after it.
 #[derive(Clone, Debug)]
 pub struct ItemDetail {
     pub item: Item,
@@ -577,6 +578,7 @@ pub struct ItemDetail {
     pub ancestors: Vec<Item>,
     pub people: Vec<Person>,
     pub next_up: Option<Item>,
+    pub next_episode: Option<Item>,
 }
 
 /// A show page: seasons in order (numbered, then specials), the one on screen and its episodes,

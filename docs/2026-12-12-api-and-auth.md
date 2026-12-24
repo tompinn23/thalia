@@ -29,7 +29,7 @@ Signed in, under `/api/v1`:
 | Area | Routes |
 |---|---|
 | Libraries | `GET /libraries`, `/libraries/{id}`, `/{id}/filters`, `/{id}/recent`, `/{id}/items` |
-| Library management | `POST /libraries`; `PUT /{id}/naming`, `/{id}/settings`; `POST /{id}/roots`, `/{id}/trickplay`; `DELETE /{id}/roots/{rootId}` |
+| Library management | `POST /libraries`; `PATCH, DELETE /libraries/{id}`; `POST /{id}/refresh`; `GET /health`, `/health/{id}/{category}`; `PUT /{id}/naming`, `/{id}/settings`; `POST /{id}/roots`, `/{id}/trickplay`; `DELETE /{id}/roots/{rootId}` |
 | Scans | `GET, POST /libraries/{id}/scans`; `GET /scans/{id}`, `/scans/events` (server-sent events) |
 | Items | `GET /items/{id}`, `/children`, `/episodes`, `/files`; `GET /search/{query}` |
 | Artwork | `GET /items/{id}/images/{kind}`, `/items/{id}/people/{index}/image` (`maxWidth`, `maxHeight`) |
@@ -38,11 +38,12 @@ Signed in, under `/api/v1`:
 | HLS sessions | `GET /sessions/{id}/{name}`; `DELETE /sessions/{id}` |
 | File extras | `GET /files/{id}/subtitles/{name}`, `/fonts/{streamIndex}`, `/trickplay[/{name}]`, `/chapters[/{name}]`, `/segments` |
 | Lists | `/collections` and `/playlists`: list, create, read, update, delete, and their items |
-| Own account | `GET /me`, `/me/continue`, `/me/history`, `/me/watchlist`, `/me/devices`; `GET, PUT /me/preferences`; `DELETE /me/devices/{id}`; `POST /me/password`, `/me/sign-out` |
+| Own account | `GET /me`, `/me/home`, `/me/continue`, `/me/history`, `/me/watchlist`, `/me/devices`; `GET, PUT /me/preferences`; `DELETE /me/devices/{id}`; `GET, PUT /me/email`; `POST /me/password`, `/me/sign-out` |
+| Metadata sources | `GET /metadata`; `POST /metadata/providers`; `PATCH, DELETE /metadata/providers/{id}`; `PUT /metadata/providers/order`; `PUT, PATCH, DELETE /metadata/fanart`; `POST .../test` for either |
 | Tasks | `GET /tasks`; `DELETE /trickplay/queue` |
-| Admin | `/users`, `/clients`, `/settings`, `GET /audit`, `/keys`, `POST /keys/rotate`, `GET /now-playing`, `/system/addresses` |
+| Admin | `/users`, `/clients`, `/settings`, `GET /audit`, `/keys`, `POST /keys/rotate`, `GET /now-playing`, `/hardware`, `/logs`, `/system/addresses` |
 
-Metadata providers are managed in the web UI only. Outside `/api/v1`, `POST /api/hooks/arr` is
+Provider API keys can be set but not read back. Outside `/api/v1`, `POST /api/hooks/arr` is
 Sonarr's and Radarr's webhook, with its own password.
 
 ## Who may call
@@ -88,7 +89,7 @@ Public clients only: no client secrets.
 | Authorization code | 60 s | |
 | Device code | 10 min | polled every 5 s; 8 characters typed by the user |
 | Access token | 1 h | RS256 JWT, `typ: at+jwt` |
-| Refresh token | 90 days | replaced on every use; reuse revokes that device's whole sign-in |
+| Refresh token | 90 days | replaced on every use; works again, cancelling the replacement, until that has been used; any other reuse revokes that device's whole sign-in |
 | Browser session | 14 days | reissued after 7 |
 | Media token | 24 h, artwork 48 h | |
 
@@ -133,12 +134,15 @@ refresh tokens and replayed codes, with the client's address. Kept 90 days.
 Browser pages use the session cookie.
 
 - **Plain forms** (askama, CSRF token in `_csrf_token`): `/users/log-in`, `/users/log-out`,
-  `/users/register`, `/users/update-password`, `/connect`, `/setup`, OAuth consent.
-- **LiveView pages** (`lv`): `/`, `/search`, `/libraries/{id}`, `/movies/{id}`, `/shows/{id}`,
-  `/play/{id}`, `/watch/{id}`, `/collections[/{id}]`, `/playlists[/{id}]`, `/account`,
-  `/account/playback`, `/account/devices`, `/device`, `/users/settings`, `/admin` (libraries),
-  and `/admin/` followed by `metadata`, `tasks`, `health`, `server`, `playback`, `users`, `apps`,
-  `security` or `logs`.
+  `/users/register`, `/connect`, `/setup`, OAuth consent.
+- **Web app** (Leptos, `webapp/`): `/`, `/search`, `/libraries/{id}`, `/movies/{id}`,
+  `/shows/{id}`, `/play/{id}`, `/watch/{id}`, `/collections[/{id}]`, `/playlists[/{id}]`,
+  `/account` and under it `email-and-password`, `playback`, `devices` and `this-device`, and
+  `/admin` (libraries) and under it `metadata`, `tasks`, `health`, `server`, `playback`, `users`,
+  `apps`, `security` and `logs`. It runs in the browser over `/api/v1`, signed in by the session
+  cookie, and doesn't ask for a recently typed password on the admin pages. Its document, the
+  same for every page, sends the signed-out to `/users/log-in` and back, and carries the
+  session's CSRF token for the sign-out form. Its files, under `/app`, are public.
 
 The player is JavaScript in `assets/js/player`, driven by the JSON API. Artwork for the pages is
 served from `/media/...` by cookie.

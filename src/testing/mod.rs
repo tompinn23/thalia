@@ -22,6 +22,11 @@ pub struct TestApp {
 pub async fn app() -> TestApp {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::for_test(dir.path()).await;
+    // Stands in for the web app's document, which Trunk builds.
+    let web_app = &state.config.web_app_dir;
+    std::fs::create_dir(web_app).unwrap();
+    let document = "<title>the app</title><meta content=\"{{ csrf }}\">";
+    std::fs::write(web_app.join("index.html"), document).unwrap();
     TestApp { state, dir }
 }
 

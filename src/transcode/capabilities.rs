@@ -632,6 +632,7 @@ async fn trial<S: AsRef<str>>(ffmpeg: &Ffmpeg, args: &[S]) -> Result<(), String>
 /// Windows, which has no render node. Thalia doesn't limit how many transcodes or remuxes run at
 /// once, so `max_transcodes` and `max_remuxes` are None.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HardwareReport {
     pub ffmpeg: String,
     pub ffmpeg_version: String,
@@ -649,6 +650,7 @@ pub struct HardwareReport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReportEncoder {
     pub codec: String,
     pub encoder: String,
@@ -657,12 +659,14 @@ pub struct ReportEncoder {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReportDecoder {
     pub device: String,
     pub formats: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Load {
     pub transcodes: usize,
     pub remuxes: usize,

@@ -2,7 +2,7 @@
 //!
 //! The assets (`assets/`) are built with the Tailwind and esbuild versions Phoenix used, which
 //! are downloaded into `native/tools/` when they aren't there. The output goes to `OUT_DIR` and
-//! is compiled into the server (`web::live::assets`).
+//! is compiled into the server (`web::assets`).
 //!
 //! FFmpeg: finds the libraries of the release native/ffmpeg/fetch-libs.sh pins (downloading
 //! them when they aren't there) and generates bindings to their headers.
@@ -120,7 +120,8 @@ fn main() {
 fn web_assets(out: &Path) {
     println!("cargo:rerun-if-changed=assets");
     // Tailwind reads the class names out of the sources.
-    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=templates");
+    println!("cargo:rerun-if-changed=webapp/src");
 
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let tools = root.join("native/tools");
@@ -144,13 +145,15 @@ fn web_assets(out: &Path) {
         .arg("--minify"));
 
     let packages = assets.join("vendor/packages");
+    // The player: a module, which the web app imports.
     run(Command::new(&esbuild)
         .current_dir(&assets)
         .env("NODE_PATH", &packages)
         .args([
-            "js/app.js",
+            "js/player/player.js",
             "--bundle",
             "--minify",
+            "--format=esm",
             "--target=es2022",
             "--external:/fonts/*",
             "--external:/images/*",

@@ -1,6 +1,8 @@
 //! Changing libraries (`library:manage`, [`crate::libraries`]):
 //!
 //! * `POST /libraries` (`createLibrary`)
+//! * `PATCH /libraries/{libraryId}` (`renameLibrary`) and `DELETE` (`deleteLibrary`)
+//! * `POST /libraries/{libraryId}/refresh` (`refreshLibrary`): asks the metadata providers again
 //! * `PUT /libraries/{libraryId}/naming` (`setNaming`) and `.../settings`
 //!   (`setLibrarySettings`): each replaced as a whole
 //! * `POST /libraries/{libraryId}/roots` (`addRoot`) and
@@ -14,7 +16,7 @@
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::routing::{delete, post, put};
+use axum::routing::{delete, patch, post, put};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -34,6 +36,8 @@ use crate::web::params;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/libraries", post(create))
+        .route("/libraries/{libraryId}", patch(rename).delete(remove))
+        .route("/libraries/{libraryId}/refresh", post(refresh))
         .route("/libraries/{libraryId}/naming", put(naming))
         .route("/libraries/{libraryId}/settings", put(settings))
         .route("/libraries/{libraryId}/roots", post(add_root))
@@ -49,6 +53,48 @@ async fn create(
     auth.require("library:manage")?;
     let library = libraries.create_library(attrs).await?;
     Ok((StatusCode::CREATED, Json(library_json(&library))))
+}
+
+#[derive(Deserialize)]
+struct Rename {
+    name: String,
+}
+
+async fn rename(
+    State(libraries): State<Libraries>,
+    auth: Auth,
+    Path(library_id): Path<String>,
+    Json(new): Json<Rename>,
+) -> ApiResult<Json<Value>> {
+    auth.require("library:manage")?;
+    let id = params::id(&library_id)?;
+    let library = libraries.rename_library(id, &new.name).await?;
+    Ok(Json(library_json(&library)))
+}
+
+async fn remove(
+    State(media): State<Media>,
+    State(libraries): State<Libraries>,
+    State(scanner): State<Scanner>,
+    State(metadata): State<Metadata>,
+    State(segments): State<Segments>,
+    auth: Auth,
+    Path(library_id): Path<String>,
+) -> ApiResult<StatusCode> {
+    auth.require("library:manage")?;
+    let id = params::id(&library_id)?;
+    delete_library(&media, &libraries, &scanner, &metadata, &segments, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn refresh(
+    State(metadata): State<Metadata>,
+    auth: Auth,
+    Path(library_id): Path<String>,
+) -> ApiResult<StatusCode> {
+    auth.require("library:manage")?;
+    metadata.refresh_library(params::id(&library_id)?).await?;
+    Ok(StatusCode::ACCEPTED)
 }
 
 async fn naming(
@@ -116,8 +162,7 @@ async fn rescan(scanner: &Scanner, libraries: &Libraries, library_id: i64) -> Ap
 }
 
 /// Deletes a library: first stops its scan, metadata refresh and intro detection, so they don't
-/// write into a library that is going away, then [`Libraries::delete_library`]. No route
-/// deletes libraries yet; this is what one calls.
+/// write into a library that is going away, then [`Libraries::delete_library`].
 pub async fn delete_library(
     media: &Media,
     libraries: &Libraries,

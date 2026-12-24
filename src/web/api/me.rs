@@ -1,5 +1,5 @@
-//! `/me`: the caller's account, playback preferences, continue watching and history, devices,
-//! password, and signing out everywhere.
+//! `/me`: the caller's account, playback preferences, home page, continue watching and history, devices,
+//! email, password, and signing out everywhere.
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -10,13 +10,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::ApiResult;
-use crate::media::Media;
+use crate::media::{HeroSlide, LibraryRow, Media, WatchEntry};
 use crate::media_tokens::MediaTokens;
 use crate::preferences::{Playback, PlaybackChanges, Preferences};
 use crate::scope::role_scopes;
 use crate::state::AppState;
 use crate::users::{self, Users};
 use crate::validation::FieldErrors;
+use crate::web::api::items::item_json;
 use crate::web::api::users::devices_json;
 use crate::web::auth::Auth;
 use crate::web::extract;
@@ -26,11 +27,13 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/me", get(show))
         .route("/me/preferences", get(preferences).put(save_preferences))
+        .route("/me/home", get(home))
         .route("/me/continue", get(continue_watching))
         .route("/me/history", get(history))
         .route("/me/watchlist", get(watchlist))
         .route("/me/devices", get(devices))
         .route("/me/devices/{deviceId}", delete(revoke_device))
+        .route("/me/email", get(email).put(save_email))
         .route("/me/password", post(password))
         .route("/me/sign-out", post(sign_out))
 }
@@ -106,7 +109,41 @@ async fn save_preferences(
     Ok(preferences_json(&saved))
 }
 
-// ---- continue watching and history (library:read) ----
+// ---- home, continue watching and history (library:read) ----
+
+/// The API's `Home`.
+async fn home(State(media): State<Media>, Auth(scope): Auth) -> ApiResult<Json<Value>> {
+    scope.require("library:read")?;
+    let dashboard = media.dashboard(&scope).await?;
+    Ok(Json(json!({
+        "hero": dashboard.hero.iter().map(slide_json).collect::<Vec<_>>(),
+        "continueWatching": dashboard.continue_watching.iter().map(entry_json).collect::<Vec<_>>(),
+        "libraries": dashboard.rows.iter().map(row_json).collect::<Vec<_>>(),
+    })))
+}
+
+fn entry_json(entry: &WatchEntry) -> Value {
+    json!({
+        "item": item_json(&entry.item),
+        "show": entry.show.as_ref().map(item_json),
+    })
+}
+
+fn slide_json(slide: &HeroSlide) -> Value {
+    json!({
+        "kind": slide.kind,
+        "entry": entry_json(&slide.entry),
+        "libraryName": slide.library_name,
+    })
+}
+
+fn row_json(row: &LibraryRow) -> Value {
+    json!({
+        "id": row.library.id,
+        "name": row.library.name,
+        "recent": row.recent.iter().map(item_json).collect::<Vec<_>>(),
+    })
+}
 
 async fn continue_watching(
     State(media): State<Media>,
@@ -155,6 +192,29 @@ async fn revoke_device(
 ) -> ApiResult<Response> {
     scope.require_first_party()?;
     users.sign_out_device(&scope, &device_id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn email(Auth(scope): Auth) -> ApiResult<Json<Value>> {
+    scope.require_first_party()?;
+    Ok(Json(json!({ "email": scope.user.email })))
+}
+
+/// `email` has to be there: an address, or null for none.
+#[derive(Deserialize)]
+struct NewEmail {
+    #[serde(deserialize_with = "Option::deserialize")]
+    email: Option<String>,
+}
+
+async fn save_email(
+    State(users): State<Users>,
+    Auth(scope): Auth,
+    extract::Json(req): extract::Json<NewEmail>,
+) -> ApiResult<Response> {
+    scope.require_first_party()?;
+    let email = req.email.unwrap_or_default();
+    users.set_email(scope.user_id(), &email).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

@@ -16,8 +16,9 @@
 //! * **access token**: an RS256 JWT (RFC 9068, `typ: at+jwt`) for the API, valid for an hour.
 //!   Checked without the database apart from its key and its user: see
 //!   [`OAuth::verify_access_token`].
-//! * **refresh token**: random and opaque; only its hash is stored. Replaced on every use.
-//!   Seeing a replaced one again means it was copied, so the whole family (that device's
+//! * **refresh token**: random and opaque; only its hash is stored. Replaced on every use,
+//!   and good until the replacement is used, in case that never arrived.
+//!   Seeing one again after that means it was copied, so the whole family (that device's
 //!   sign-in) is revoked.
 //! * **id_token**: with the `openid` scope, a JWT (`typ: JWT`) saying who signed in, for the
 //!   client (`aud` is its client_id).
@@ -519,6 +520,7 @@ async fn grant_code(ctx: Ctx<'_>) -> OResult<Tokens> {
             auth_time: code.auth_time,
             nonce: code.nonce.clone(),
             family_id,
+            parent_id: None,
             user_agent: ctx.user_agent.map(String::from),
         },
     )
@@ -620,7 +622,7 @@ async fn grant_refresh(ctx: Ctx<'_>) -> OResult<Tokens> {
     )
     .await?;
     same_client(&token.client_id, ctx.client)?;
-    usable_refresh_token(&ctx, &token).await?;
+    usable_refresh_token(&token)?;
     let user = ctx
         .oauth
         .active_user(Some(token.user_id), Some(&token.family_id))
@@ -643,6 +645,7 @@ async fn grant_refresh(ctx: Ctx<'_>) -> OResult<Tokens> {
             auth_time: token.auth_time,
             nonce: None,
             family_id: token.family_id.clone(),
+            parent_id: Some(token.id),
             user_agent: ctx
                 .user_agent
                 .map(String::from)
@@ -652,19 +655,12 @@ async fn grant_refresh(ctx: Ctx<'_>) -> OResult<Tokens> {
     .await
 }
 
-async fn usable_refresh_token(ctx: &Ctx<'_>, token: &OAuthRefreshToken) -> OResult<()> {
+fn usable_refresh_token(token: &OAuthRefreshToken) -> OResult<()> {
     if token.revoked_at.is_some() {
         return Err(OAuthError::new(
             "invalid_grant",
             "The refresh token has been revoked",
         ));
-    }
-    if token.replaced_at.is_some() {
-        tracing::warn!(
-            "OAuth: refresh token reused, revoking family {}",
-            token.family_id
-        );
-        return Err(reused(ctx, token).await);
     }
     not_expired(
         token.expires_at,
@@ -673,10 +669,18 @@ async fn usable_refresh_token(ctx: &Ctx<'_>, token: &OAuthRefreshToken) -> OResu
     )
 }
 
-// Same race-proof claim as codes: two refreshes with one token can't both win.
+// Marks the token used. One used before may be used again while no replacement of it has been: the
+// answer never reached the client. That gives another replacement, which cancels the one before,
+// so a device has one that's good. A cancelled one counts as reused, as does a token whose
+// replacement was used. One statement, so two used at once can't both win.
 async fn claim_refresh_token(ctx: &Ctx<'_>, token: &OAuthRefreshToken) -> OResult<()> {
     let claimed = sqlx::query(
-        "UPDATE oauth_refresh_tokens SET replaced_at = ? WHERE id = ? AND replaced_at IS NULL",
+        "UPDATE oauth_refresh_tokens AS token SET replaced_at = coalesce(replaced_at, ?) \
+         WHERE id = ? AND NOT EXISTS (\
+           SELECT 1 FROM oauth_refresh_tokens other WHERE other.family_id = token.family_id \
+             AND ((other.parent_id = token.id AND other.replaced_at IS NOT NULL) \
+               OR (other.parent_id = token.parent_id AND other.id <> token.id \
+                 AND (other.id > token.id OR other.replaced_at IS NOT NULL))))",
     )
     .bind(Ts::now())
     .bind(token.id)
@@ -691,9 +695,12 @@ async fn claim_refresh_token(ctx: &Ctx<'_>, token: &OAuthRefreshToken) -> OResul
     }
 }
 
-// A used refresh token sent again: a copy got out, or two refreshes raced. Its device is signed
-// out either way.
+// A refresh token that isn't good any more: a copy got out. Its device is signed out.
 async fn reused(ctx: &Ctx<'_>, token: &OAuthRefreshToken) -> OAuthError {
+    tracing::warn!(
+        "OAuth: refresh token reused, revoking family {}",
+        token.family_id
+    );
     let db = &ctx.oauth.db;
     if let Err(e) = revoke_family(db, &token.family_id).await {
         return db_error(e);
@@ -781,6 +788,7 @@ async fn grant_device(ctx: Ctx<'_>) -> OResult<Tokens> {
             auth_time: device.auth_time.unwrap_or_else(Ts::now),
             nonce: None,
             family_id: new_id(),
+            parent_id: None,
             user_agent: ctx.user_agent.map(String::from),
         },
     )
@@ -855,6 +863,8 @@ struct Issue {
     auth_time: Ts,
     nonce: Option<String>,
     family_id: String,
+    /// The refresh token these are given for.
+    parent_id: Option<i64>,
     user_agent: Option<String>,
 }
 
@@ -891,8 +901,8 @@ async fn issue_tokens(
         let now_ts = Ts::now();
         sqlx::query(
             "INSERT INTO oauth_refresh_tokens (token_hash, family_id, client_id, user_id, scopes, \
-             auth_time, user_agent, last_used_at, expires_at, inserted_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             auth_time, user_agent, last_used_at, expires_at, inserted_at, parent_id) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(hash)
         .bind(&opts.family_id)
@@ -908,6 +918,7 @@ async fn issue_tokens(
         .bind(now_ts)
         .bind(Ts::from(now_ts.0 + Duration::seconds(REFRESH_TOKEN_TTL)))
         .bind(now_ts)
+        .bind(opts.parent_id)
         .execute(db)
         .await
         .map_err(db_error)?;

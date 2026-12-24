@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en" data-sidebar="expanded">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <meta name="theme-color" content="#141216">
+    <!-- The server puts the session's token here (src/web/app.rs). -->
+    <meta name="csrf-token" content="{{ csrf }}">
+    <title>calliope</title>
+    <link rel="icon" href="/images/calliope.svg" type="image/svg+xml">
+    <link rel="icon" href="/favicon.ico" sizes="any">
+    <!-- Built by the server's build.rs, from the class names in webapp/src too. -->
+    <link rel="stylesheet" href="/assets/css/app.css">
+    <link data-trunk rel="rust" data-wasm-opt="z" data-cargo-profile-release="wasm-release" data-integrity="none">
+  </head>
+  <body></body>
+</html>

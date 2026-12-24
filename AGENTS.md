@@ -1,5 +1,5 @@
 Thalia is a media server written in Rust (axum, tokio, sqlx on SQLite, FFmpeg). It serves a JSON
-API, its own OAuth 2 / OpenID Connect server and a server-rendered web UI. The web app calls
+API, its own OAuth 2 / OpenID Connect server and a web UI in Leptos. The web app calls
 itself calliope, and so do the client apps.
 
 ## Specifications
@@ -14,15 +14,15 @@ Read the one that covers what you're changing, and keep it true:
 - [docs/2026-12-12-media-pipeline.md](docs/2026-12-12-media-pipeline.md): scanning, metadata,
   playback, transcoding, subtitles, trickplay, segments
 - [docs/connecting.md](docs/connecting.md): how client apps find and sign in to a server
-- [lv/docs/spec.md](lv/docs/spec.md): `lv`, the LiveView library the web UI is built on
 
 ## Layout
 
 - `src/`: the server (library plus the `thalia` binary), one module or folder per domain;
-  `src/web/` is the HTTP layer and `src/web/ui/` the LiveView pages
-- `lv/`, `lv/macros/`: workspace crates; `lv` knows nothing about Thalia
+  `src/web/` is the HTTP layer
+- `webapp/`: the web UI, a Leptos app that runs in the browser over the JSON API; `src/web/app.rs`
+  serves what Trunk builds
 - `migrations/`: SQL, listed in `src/db/migrate.rs`
-- `assets/`: stylesheet, JS hooks, player and vendored browser libraries, built by `build.rs`
+- `assets/`: stylesheet, player and vendored browser libraries, built by `build.rs`
 - `templates/`: askama templates for the plain form pages
 - `scripts/`: packaging and OAuth client scripts
 
@@ -30,18 +30,15 @@ Read the one that covers what you're changing, and keep it true:
 
 ```sh
 cargo build
+(cd webapp && trunk build)
 cargo test --workspace
 cargo clippy --workspace --all-targets
 cargo fmt --all
 ```
 
-Before finishing a code change, run all four and add no new failures. Known ones:
+Before finishing a code change, run all five and add no new failures. Known ones:
 
-- On Windows with the `E:\kit` mingw toolchain, `lv-macros`' tests do not link (no `libgcc_s`):
-  add `--exclude lv-macros`.
-- clippy warns in a few places and `cargo fmt --check` differs in `lv/src/`.
-
-`lv`'s differential test runs the client's renderer in Node: `npm install` in `lv/e2e/` first.
+- clippy warns in a few places.
 
 The first build downloads FFmpeg's libraries into `native/ffmpeg/build/` and Tailwind and
 esbuild into `native/tools/`. Test media is in `test/fixtures/media` and
@@ -99,16 +96,16 @@ esbuild into `native/tools/`. Test media is in `test/fixtures/media` and
 
 ## Web UI
 
-- A page implements `Page` (`src/web/ui/view.rs`) and is registered in `src/web/ui/mod.rs`. Set
-  `ACCESS` for pages that are not for every signed-in user.
-- Markup is `lv`'s `html!`. Events are typed enums (`#[derive(Event)]`); a string in `phx-click`
-  does not compile. Form fields have flat names.
-- Reuse `components.rs` and `media.rs` before adding markup.
+- A page is a component in `webapp/src/pages/`, with a route in `webapp/src/main.rs` and in
+  `src/web/app.rs`. It reads and changes things through `webapp/src/api.rs`: what it needs that
+  the API doesn't have is added to the API.
+- Reuse `components.rs`, `form.rs`, `media.rs` and `pages/admin/mod.rs` before adding markup.
 - Give forms, buttons and other key elements stable ids; tests select by them.
 - Styles are Tailwind v4 classes, with `@import "tailwindcss" source(none)` and `@source` lines
   in `assets/css/app.css`. No `@apply`, no daisyUI.
-- Browser code goes in `assets/js/`; hooks are registered on `window.lvHooks` in `app.js`. No
-  inline `<script>`, no CDN links: vendor dependencies under `assets/vendor/`.
+- The stylesheet is built with the server: a class no page used before needs a server build.
+- JavaScript is for the player only (`assets/js/player`). No inline `<script>`, no CDN links:
+  vendor dependencies under `assets/vendor/`.
 - No explanatory prose in the UI: labels, values and controls only.
 - Aim for polished, consistent design: clear spacing and type, hover and loading states.
 

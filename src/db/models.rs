@@ -106,9 +106,12 @@ pub struct OAuthRefreshToken {
     pub user_agent: Option<String>,
     pub last_used_at: Option<Ts>,
     pub expires_at: Ts,
+    /// When it was first used.
     pub replaced_at: Option<Ts>,
     pub revoked_at: Option<Ts>,
     pub inserted_at: Ts,
+    /// The token this one was given for; None for a sign-in's first.
+    pub parent_id: Option<i64>,
 }
 
 #[derive(Clone, Debug, FromRow)]

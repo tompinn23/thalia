@@ -46,6 +46,7 @@ fn device_json(device: &Device) -> Value {
     json!({
         "id": device.id,
         "clientId": device.client_id,
+        "clientName": device.client_name,
         "device": device.device,
         "signedIn": device.signed_in_at,
         "lastUsed": device.last_used_at,

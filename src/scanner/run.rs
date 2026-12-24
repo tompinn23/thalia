@@ -54,10 +54,10 @@ impl Throttle {
         }
     }
 
-    /// Broadcasts when [`BROADCAST_EVERY`] has passed since the last time.
+    /// Reports when [`BROADCAST_EVERY`] has passed since the last time.
     fn maybe(&mut self, scanner: &Scanner, scan: &Scan) {
         if self.last.elapsed() >= BROADCAST_EVERY {
-            scanner.broadcast_scan(scan);
+            scanner.report_progress(scan);
             self.last = Instant::now();
         }
     }
@@ -86,13 +86,12 @@ impl Scanner {
 
         scan.files_unchanged = unchanged as i64;
         scan.files_removed = removed.len() as i64;
-        self.broadcast_scan(&scan);
+        self.report_progress(&scan);
 
         // One timestamp for every file this scan probes.
         let now = Ts::now();
 
-        // Each batch is saved as it's probed, so a scan that stops keeps its work. The scanner
-        // broadcasts the final counts when the scan finishes.
+        // Each batch is saved as it's probed, so a scan that stops keeps its work.
         let mut throttle = Throttle::new();
         let jobs: Vec<(Kind, DiskFile)> = new
             .into_iter()
@@ -119,6 +118,8 @@ impl Scanner {
             throttle.maybe(self, &scan);
         }
         drop(batches);
+        // The throttle may have held the last counts back, and what follows can take long.
+        self.report_progress(&scan);
 
         sync_subtitles(&self.db, library.id, &subtitles).await?;
         self.organize(scan.library_id).await?;

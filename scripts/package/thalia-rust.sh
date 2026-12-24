@@ -44,4 +44,5 @@ set -a
 . "$CONFIG"
 set +a
 
+export THALIA_WEB_APP_DIR=${THALIA_WEB_APP_DIR:-$HERE/web}
 exec "$HERE/thalia" serve

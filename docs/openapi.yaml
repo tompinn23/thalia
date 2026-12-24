@@ -74,6 +74,8 @@ tags:
     description: Folders of media, and their naming templates
   - name: scans
     description: Bringing a library in line with what is on disk
+  - name: metadata
+    description: The providers titles, overviews, cast and artwork come from
   - name: tasks
     description: What the server is doing in the background, and giving it trickplay work
   - name: items
@@ -287,6 +289,54 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Library" }
         "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [libraries]
+      operationId: renameLibrary
+      security: [{ bearer: ["library:manage"] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        "200":
+          description: The library with its new name
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Library" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [libraries]
+      operationId: deleteLibrary
+      security: [{ bearer: ["library:manage"] }]
+      summary: Delete the library, its titles, and everyone's progress on them
+      description: The files on disk are left alone. Stops what is running for the library first.
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/libraries/{libraryId}/refresh:
+    parameters:
+      - $ref: "#/components/parameters/libraryId"
+    post:
+      tags: [tasks]
+      operationId: refreshLibrary
+      security: [{ bearer: ["library:manage"] }]
+      summary: Ask the metadata providers about every title again
+      description: Runs in the background; `GET /api/v1/tasks` shows how far it is.
+      responses:
+        "202": { description: Started }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: It is being refreshed already
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /api/v1/libraries/{libraryId}/naming:
     parameters:
@@ -620,6 +670,257 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Tasks" }
+
+  /api/v1/health:
+    get:
+      tags: [libraries]
+      operationId: listLibraryHealth
+      security: [{ bearer: ["library:manage"] }]
+      summary: How many titles and files of each library need attention
+      responses:
+        "200":
+          description: Every library, by name
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/HealthSummary" } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/health/{libraryId}/{category}:
+    parameters:
+      - $ref: "#/components/parameters/libraryId"
+      - name: category
+        in: path
+        required: true
+        schema: { $ref: "#/components/schemas/HealthCategory" }
+    get:
+      tags: [libraries]
+      operationId: listHealthProblems
+      security: [{ bearer: ["library:manage"] }]
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: A page of the problems
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HealthProblemPage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/metadata:
+    get:
+      tags: [metadata]
+      operationId: getMetadataSources
+      security: [{ bearer: ["admin"] }]
+      summary: Where metadata comes from
+      responses:
+        "200":
+          description: The sources
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MetadataSources" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/metadata/providers:
+    post:
+      tags: [metadata]
+      operationId: createMetadataProvider
+      security: [{ bearer: ["admin"] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, name, url, apiKey]
+              properties:
+                kind: { type: string, enum: [sonarr, radarr] }
+                name: { type: string }
+                url: { type: string, description: "With any URL base, e.g. `/sonarr`" }
+                apiKey: { type: string }
+      responses:
+        "201":
+          description: The provider, last in the chain
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MetadataProvider" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/metadata/providers/order:
+    put:
+      tags: [metadata]
+      operationId: orderMetadataProviders
+      security: [{ bearer: ["admin"] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: { type: array, items: { type: integer, format: int64 }, description: "Every provider's, once" }
+      responses:
+        "204": { description: Saved }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/metadata/providers/{providerId}:
+    parameters:
+      - name: providerId
+        in: path
+        required: true
+        schema: { type: integer, format: int64 }
+    patch:
+      tags: [metadata]
+      operationId: updateMetadataProvider
+      security: [{ bearer: ["admin"] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: What is left out stays as it is
+              properties:
+                name: { type: string }
+                url: { type: string }
+                apiKey: { type: string }
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: The provider
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MetadataProvider" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [metadata]
+      operationId: deleteMetadataProvider
+      security: [{ bearer: ["admin"] }]
+      responses:
+        "204": { description: Removed }
+        "403": { description: "Not an admin, or it is the local provider, which stays" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/metadata/providers/{providerId}/test:
+    parameters:
+      - name: providerId
+        in: path
+        required: true
+        schema: { type: integer, format: int64 }
+    post:
+      tags: [metadata]
+      operationId: testMetadataProvider
+      security: [{ bearer: ["admin"] }]
+      responses:
+        "200":
+          description: Whether it answers
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProviderTest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/metadata/fanart:
+    put:
+      tags: [metadata]
+      operationId: setFanartKey
+      security: [{ bearer: ["admin"] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [apiKey]
+              properties:
+                apiKey: { type: string }
+      responses:
+        "204": { description: Saved }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    patch:
+      tags: [metadata]
+      operationId: switchFanart
+      security: [{ bearer: ["admin"] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        "204": { description: Saved }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [metadata]
+      operationId: removeFanart
+      security: [{ bearer: ["admin"] }]
+      responses:
+        "204": { description: Removed }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/metadata/fanart/test:
+    post:
+      tags: [metadata]
+      operationId: testFanart
+      security: [{ bearer: ["admin"] }]
+      responses:
+        "200":
+          description: Whether it answers
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProviderTest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/logs:
+    get:
+      tags: [system]
+      operationId: listLogs
+      security: [{ bearer: ["admin"] }]
+      summary: The newest 500 lines of the server's log, newest first
+      parameters:
+        - name: level
+          in: query
+          description: This level and the worse ones
+          schema: { type: string, enum: [info, warning, error], default: info }
+      responses:
+        "200":
+          description: The lines
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/LogEvent" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/hardware:
+    get:
+      tags: [playback]
+      operationId: getHardware
+      security: [{ bearer: ["admin"] }]
+      summary: What the server's ffmpeg and hardware can do
+      responses:
+        "200":
+          description: The report; null while the check made at startup still runs
+          content:
+            application/json:
+              schema: 
+                oneOf:
+                  - $ref: "#/components/schemas/HardwareReport"
+                  - type: "null"
+        "403": { $ref: "#/components/responses/Forbidden" }
 
   /api/v1/now-playing:
     get:
@@ -1640,6 +1941,20 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
+  /api/v1/me/home:
+    get:
+      tags: [watch]
+      operationId: getMyHome
+      security: [{ bearer: ["library:read"] }]
+      summary: Everything on the home page but the watchlist
+      responses:
+        "200":
+          description: The banner, what to watch next, and each library's newest additions
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Home" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
   /api/v1/me/continue:
     parameters:
       - $ref: "#/components/parameters/limit"
@@ -1819,7 +2134,9 @@ paths:
       summary: Exchange a code, or a refresh token, for tokens
       description: |
         Every client is public and names itself with `client_id`. Refresh tokens rotate: each use returns a new one,
-        and using a replaced one revokes the device's whole chain. Each client may only use the grants
+        and the old one works again until the new one is used: a client that never got the answer sends the old
+        one again, for another new one, which cancels the one before. Using a cancelled one, or the old one after
+        its replacement was used, revokes the device's whole chain. Each client may only use the grants
         it was registered with (`unauthorized_client` otherwise). A device polling for approval gets
         `authorization_pending`, `slow_down` (wait 5 s longer from now on), `access_denied` or
         `expired_token` until it gets tokens.
@@ -2039,6 +2356,42 @@ paths:
         "204": { description: Signed out }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/me/email:
+    get:
+      tags: [auth]
+      operationId: getMyEmail
+      security: [{ bearer: [] }]
+      description: Only for calliope's own apps and the browser session; another app's token gets 403.
+      responses:
+        "200":
+          description: The address notifications go to
+          content:
+            application/json:
+              schema: 
+                type: object
+                required: [email]
+                properties:
+                  email: { type: [string, "null"] }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    put:
+      tags: [auth]
+      operationId: setMyEmail
+      security: [{ bearer: [] }]
+      description: Only for calliope's own apps and the browser session; another app's token gets 403.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: [string, "null"], description: Null or blank removes it }
+      responses:
+        "204": { description: Saved }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
 
   /api/v1/me/password:
     post:
@@ -2691,10 +3044,53 @@ components:
         grantTypes: { type: array, items: { $ref: "#/components/schemas/GrantType" } }
         builtIn: { type: boolean, description: "Made by the server (calliope's iOS and tvOS apps); cannot be deleted" }
         createdAt: { type: string, format: date-time }
+    Home:
+      type: object
+      required: [hero, continueWatching, libraries]
+      properties:
+        hero:
+          type: array
+          maxItems: 5
+          description: The banner's slides, all with a backdrop
+          items:
+            type: object
+            required: [kind, entry, libraryName]
+            properties:
+              kind: { type: string, enum: [continue, new], description: "Something being watched, or a new addition" }
+              entry: { $ref: "#/components/schemas/HomeEntry" }
+              libraryName: { type: [string, "null"] }
+        continueWatching:
+          type: array
+          description: The first of `/api/v1/me/continue`
+          items: { $ref: "#/components/schemas/HomeEntry" }
+        libraries:
+          type: array
+          description: The libraries with something in them, by name
+          items:
+            type: object
+            required: [id, name, recent]
+            properties:
+              id: { type: integer, format: int64 }
+              name: { type: string }
+              recent:
+                type: array
+                description: Newest additions first
+                items: { $ref: "#/components/schemas/Item" }
+    HomeEntry:
+      type: object
+      required: [item, show]
+      properties:
+        item: { $ref: "#/components/schemas/Item" }
+        show:
+          description: The show of an episode
+          oneOf:
+            - $ref: "#/components/schemas/Item"
+            - type: "null"
     SignedInDevice:
       type: object
-      required: [id, clientId, device, signedIn, lastUsed]
+      required: [id, clientId, clientName, device, signedIn, lastUsed]
       properties:
+        clientName: { type: string, description: The app's name }
         id: { type: string, description: "Signs it out: DELETE .../devices/{id}" }
         clientId: { type: string }
         device: { type: [string, "null"], description: The User-Agent it last refreshed with }
@@ -2702,7 +3098,7 @@ components:
         lastUsed: { type: string, format: date-time }
     AuditEvent:
       type: object
-      required: [id, at, type, userId, username, actorId, ip, detail]
+      required: [id, at, type, userId, username, actorId, ip, detail, alarming]
       properties:
         id: { type: integer, format: int64 }
         at: { type: string, format: date-time }
@@ -2719,6 +3115,136 @@ components:
         actorId: { type: [integer, "null"], format: int64, description: "Who did it, when someone else did (an admin)" }
         ip: { type: [string, "null"] }
         detail: { type: [string, "null"] }
+        alarming: { type: boolean, description: "Whether it may be an attack: a refused sign-in, a reused token" }
+    HealthCategory:
+      type: string
+      enum: [unmatched, missing-files, no-artwork, duplicates, probe-failed, trickplay-failed]
+    HealthSummary:
+      type: object
+      required: [libraryId, name, counts]
+      properties:
+        libraryId: { type: integer, format: int64 }
+        name: { type: string }
+        counts:
+          type: array
+          description: Every category, in the order to show them
+          items:
+            type: object
+            required: [category, count]
+            properties:
+              category: { $ref: "#/components/schemas/HealthCategory" }
+              count: { type: integer }
+    HealthProblem:
+      type: object
+      required: [itemId, itemType, fileId, title, subtitle, path, detail]
+      properties:
+        itemId: { type: [integer, "null"], format: int64, description: The title it concerns }
+        itemType:
+          oneOf:
+            - $ref: "#/components/schemas/ItemType"
+            - type: "null"
+        fileId: { type: [integer, "null"], format: int64, description: The file it concerns }
+        title: { type: string }
+        subtitle: { type: [string, "null"], description: "A year, or a file's name" }
+        path: { type: [string, "null"] }
+        detail: { type: [string, "null"], description: Why it is listed }
+    HealthProblemPage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/HealthProblem" } }
+        total: { type: integer }
+        limit: { type: integer }
+        offset: { type: integer }
+    MetadataProvider:
+      type: object
+      description: One link of the chain. Its API key is never sent.
+      required: [id, kind, name, url, enabled]
+      properties:
+        id: { type: integer, format: int64 }
+        kind: { type: string, enum: [local, sonarr, radarr] }
+        name: { type: string }
+        url: { type: [string, "null"], description: Null for the local one }
+        enabled: { type: boolean }
+    MetadataSources:
+      type: object
+      required: [providers, fanart, webhook]
+      properties:
+        providers:
+          type: array
+          description: In the order they are asked
+          items: { $ref: "#/components/schemas/MetadataProvider" }
+        fanart:
+          description: fanart.tv, for artwork; null without a key
+          oneOf:
+            - type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+            - type: "null"
+        webhook:
+          type: object
+          description: "What to put in Sonarr's and Radarr's webhook settings"
+          required: [url, username, password]
+          properties:
+            url: { type: string }
+            username: { type: string }
+            password: { type: string }
+    ProviderTest:
+      type: object
+      required: [error]
+      properties:
+        error: { type: [string, "null"], description: Why it did not answer; null when it did }
+    LogEvent:
+      type: object
+      required: [at, level, message]
+      properties:
+        at: { type: string, format: date-time }
+        level: { type: string, examples: [info, warning, error] }
+        message: { type: string }
+    HardwareReport:
+      type: object
+      required: [ffmpeg, ffmpegVersion, hardwareEnabled, windows, renderDevice, renderDevicePresent,
+                 encoders, decoders, toneMappers, cpuToneMapping, filters, load, notes]
+      properties:
+        ffmpeg: { type: string, description: The program }
+        ffmpegVersion: { type: string }
+        hardwareEnabled: { type: boolean, description: The setting }
+        windows: { type: boolean }
+        renderDevice: { type: [string, "null"] }
+        renderDevicePresent: { type: [boolean, "null"] }
+        encoders:
+          type: array
+          items:
+            type: object
+            required: [codec, encoder, kind, hardware]
+            properties:
+              codec: { type: string }
+              encoder: { type: string }
+              kind: { type: string }
+              hardware: { type: boolean }
+        decoders:
+          type: array
+          items:
+            type: object
+            required: [device, formats]
+            properties:
+              device: { type: string }
+              formats: { type: array, items: { type: string } }
+        toneMappers: { type: array, items: { type: string } }
+        cpuToneMapping: { type: boolean }
+        filters: { type: array, items: { type: string } }
+        load:
+          type: object
+          description: What is playing now
+          required: [transcodes, remuxes, directPlays, maxTranscodes, maxRemuxes]
+          properties:
+            transcodes: { type: integer }
+            remuxes: { type: integer }
+            directPlays: { type: integer }
+            maxTranscodes: { type: [integer, "null"], description: Null for no limit }
+            maxRemuxes: { type: [integer, "null"], description: Null for no limit }
+        notes: { type: array, items: { type: string } }
     AuditPage:
       type: object
       required: [items, total, limit, offset]
@@ -2764,7 +3290,7 @@ components:
         access_token: { type: string, description: An RS256 JWT for the API }
         token_type: { type: string, const: Bearer }
         expires_in: { type: integer, description: Seconds }
-        refresh_token: { type: string, description: "Opaque; replaced on every use. For clients that may refresh" }
+        refresh_token: { type: string, description: "Opaque; replaced on every use, and good until the replacement is used. For clients that may refresh" }
         scope: { type: string, description: What was granted, space separated }
         id_token: { type: string, description: "With the openid scope: who signed in, for this client" }
     OAuthError:
@@ -3262,7 +3788,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/Item"
         - type: object
-          required: [ancestors, people, nextUp]
+          required: [ancestors, people, nextUp, nextEpisode]
           properties:
             ancestors:
               type: array
@@ -3279,6 +3805,11 @@ components:
                 Shows and seasons: the episode to play. The one stopped part-way through, else the
                 first unplayed one after the latest finished, else the first unplayed one
                 (specials aside). Null for movies and episodes, and when every episode is played.
+              oneOf:
+                - $ref: "#/components/schemas/Item"
+                - type: "null"
+            nextEpisode:
+              description: "Episodes: the one after it, in its season or the next. Null after the last, and for anything else."
               oneOf:
                 - $ref: "#/components/schemas/Item"
                 - type: "null"
@@ -3324,7 +3855,7 @@ components:
       required: [id, libraryId, parentId, type, title, sortTitle, year, seasonNumber, episodeNumber,
                  imdbId, tmdbId, tvdbId, addedAt, updatedAt, contentUpdatedAt, childCount, episodeCount, durationMs, images,
                  overview, genres, rating, airDate, network, contentRating, originalTitle, status, trailerUrl,
-                 ratings, watch]
+                 ratings, watch, watchlisted]
       properties:
         id: { type: integer, format: int64 }
         libraryId: { type: integer, format: int64 }
@@ -3416,6 +3947,9 @@ components:
           description: Every site's score that is known (movies, from Radarr); `rating` is the one to show alone
           items: { $ref: "#/components/schemas/Rating" }
         watch: { $ref: "#/components/schemas/WatchState" }
+        watchlisted:
+          type: boolean
+          description: Whether it is on the requesting user's watchlist (movies and shows)
 
     WatchState:
       type: object

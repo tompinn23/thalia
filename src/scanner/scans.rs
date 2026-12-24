@@ -1,6 +1,7 @@
 //! The `scans` rows: queueing a scan and reading scans back.
 //!
-//! The scanner keeps a scan's row up to date as it goes and tells subscribers with
+//! A scan's row changes when it starts and ends; the counters of the one running are in memory
+//! ([`Scanner::report_progress`]), and reading it gives those. Subscribers are told of both with
 //! [`Scanner::broadcast_scan`]: events topic `"scans"`, event `"scan"`, the API's `Scan` as
 //! payload (what `/api/v1/scans/events` streams).
 
@@ -94,9 +95,32 @@ pub fn scan_json(scan: &Scan) -> Value {
 }
 
 impl Scanner {
-    /// Tells subscribers a scan changed. Called whenever a scan's row changes.
+    /// Tells subscribers a scan changed. Called whenever its row or its progress does.
     pub fn broadcast_scan(&self, scan: &Scan) {
         self.events.publish(SCANS_TOPIC, "scan", scan_json(scan));
+    }
+
+    /// Keeps how far the running scan is, for those who read it, and tells subscribers.
+    pub(super) fn report_progress(&self, scan: &Scan) {
+        if let Some(running) = &mut self.inner.shared.lock().unwrap().running
+            && running.scan_id == scan.id
+        {
+            running.progress = Some(scan.clone());
+        }
+        self.broadcast_scan(scan);
+    }
+
+    /// `scan` as its row has it, with the counters so far when it's running.
+    fn with_progress(&self, scan: Scan) -> Scan {
+        if scan.status != "running" {
+            return scan;
+        }
+        let shared = self.inner.shared.lock().unwrap();
+        let progress = shared.running.as_ref().and_then(|r| r.progress.as_ref());
+        match progress {
+            Some(progress) if progress.id == scan.id => progress.clone(),
+            _ => scan,
+        }
     }
 
     /// The server's events, for following scans (see [`SCANS_TOPIC`]).
@@ -200,29 +224,31 @@ impl Scanner {
     /// The library's newest scans (at most 20), newest first.
     pub async fn list_scans(&self, library_id: i64) -> Result<Vec<Scan>, ScanError> {
         let library = self.libraries.fetch_library(library_id).await?;
-        let scans = sqlx::query_as(
+        let scans: Vec<Scan> = sqlx::query_as(
             "SELECT * FROM scans WHERE library_id = ? ORDER BY queued_at DESC, id DESC LIMIT ?",
         )
         .bind(library.id)
         .bind(RECENT_SCANS)
         .fetch_all(&self.db)
         .await?;
-        Ok(scans)
+        Ok(scans.into_iter().map(|s| self.with_progress(s)).collect())
     }
 
     /// Every scan queued or running now, oldest first.
     pub async fn list_active_scans(&self) -> sqlx::Result<Vec<Scan>> {
-        sqlx::query_as(
+        let scans: Vec<Scan> = sqlx::query_as(
             "SELECT * FROM scans WHERE status IN ('queued', 'running') ORDER BY queued_at, id",
         )
         .fetch_all(&self.db)
-        .await
+        .await?;
+        Ok(scans.into_iter().map(|s| self.with_progress(s)).collect())
     }
 
     pub async fn get_scan(&self, scan_id: i64) -> sqlx::Result<Option<Scan>> {
-        sqlx::query_as("SELECT * FROM scans WHERE id = ?")
+        let scan: Option<Scan> = sqlx::query_as("SELECT * FROM scans WHERE id = ?")
             .bind(scan_id)
             .fetch_optional(&self.db)
-            .await
+            .await?;
+        Ok(scan.map(|s| self.with_progress(s)))
     }
 }

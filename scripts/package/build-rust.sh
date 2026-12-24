@@ -5,10 +5,11 @@
 #
 # The source is copied to /build without anything built on the host, then the FFmpeg libraries
 # and ffmpeg executable are downloaded (your releases) and the server is built in release mode
-# (its build also makes the web UI's CSS and scripts). The zip holds:
+# (its build also makes the web UI's CSS and player), and Trunk builds the web UI. The zip holds:
 #
 #   thalia/
 #     thalia      the server
+#     web/        the web UI
 #     thalia.sh   sets the environment (thalia.env, made on first run) and runs thalia
 #     data/       what the server keeps, starting with native/: the ffmpeg executable, its
 #                 ffmpeg-cli.properties and FFmpeg's libraries, which the server loads on start
@@ -18,6 +19,7 @@
 set -euo pipefail
 
 PLATFORM=linux-x86_64
+TRUNK=0.22.1
 SRC=/src
 BUILD=/build
 STAGE=/stage/thalia
@@ -32,7 +34,7 @@ apt-get install -y -qq --no-install-recommends \
 echo ">> clean copy of the source"
 mkdir -p "$BUILD"
 tar -C "$SRC" -cf - \
-    --exclude=./target --exclude=./lv/target --exclude=./data --exclude=./dist \
+    --exclude=./target --exclude=./webapp/dist --exclude=./data --exclude=./dist \
     --exclude=./native/ffmpeg/build --exclude=./native/tools \
     --exclude='./*.db' --exclude='./*.db-*' --exclude=./.git . |
     tar -C "$BUILD" -xf -
@@ -45,10 +47,16 @@ native/ffmpeg/cli/fetch-cli.sh "$PLATFORM"
 echo ">> server"
 cargo build --release --locked
 
+echo ">> web UI"
+rustup target add wasm32-unknown-unknown
+cargo install --quiet --locked trunk@$TRUNK
+(cd webapp && trunk build --release --locked)
+
 echo ">> zip"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/data/native" "$STAGE/licenses"
 install -m 755 target/release/thalia "$STAGE/thalia"
+cp -a webapp/dist "$STAGE/web"
 install -m 755 scripts/package/thalia-rust.sh "$STAGE/thalia.sh"
 cp -a native/ffmpeg/build/libs/$PLATFORM/lib*.so.* "$STAGE/data/native/"
 cp -a native/ffmpeg/build/cli/$PLATFORM/ffmpeg native/ffmpeg/build/cli/$PLATFORM/ffmpeg-cli.properties \

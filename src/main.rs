@@ -44,6 +44,12 @@ fn init_logging(log_dir: Option<&std::path::Path>) {
 
 async fn serve(config: Config) -> anyhow::Result<()> {
     init_logging(Some(&config.data_dir.join("logs")));
+    anyhow::ensure!(
+        config.web_app_dir.join("index.html").is_file(),
+        "no web UI in {}: run `trunk build --release` in webapp/, or set THALIA_WEB_APP_DIR to \
+         where it was built",
+        config.web_app_dir.display()
+    );
     thalia::probe::load_libraries(&config.native_dir())?;
     let db = thalia::db::connect(&config.database_path(), config.pool_size).await?;
     thalia::db::migrate::run(&db).await?;

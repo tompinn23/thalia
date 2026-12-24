@@ -321,7 +321,8 @@ impl Users {
             "SELECT t.family_id AS id, t.client_id, c.name AS client_name, t.user_agent AS device, \
              t.auth_time AS signed_in_at, coalesce(t.last_used_at, t.inserted_at) AS last_used_at \
              FROM oauth_refresh_tokens t JOIN oauth_clients c ON c.client_id = t.client_id \
-             WHERE t.user_id = ? AND t.revoked_at IS NULL AND t.replaced_at IS NULL AND t.expires_at > ? \
+             WHERE t.user_id = ? AND t.revoked_at IS NULL AND t.expires_at > ? \
+             AND t.id = (SELECT max(id) FROM oauth_refresh_tokens WHERE family_id = t.family_id) \
              ORDER BY coalesce(t.last_used_at, t.inserted_at) DESC",
         )
         .bind(user_id)

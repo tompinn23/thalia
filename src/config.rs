@@ -43,6 +43,10 @@ pub struct Config {
     /// Proxies whose `X-Forwarded-For` names the client: addresses or CIDR ranges.
     #[arg(long, env = "THALIA_TRUSTED_PROXIES", value_delimiter = ',', value_parser = parse_proxy)]
     pub trusted_proxies: Vec<IpNet>,
+
+    /// The built web UI: what `trunk build --release` makes in `webapp/`.
+    #[arg(long, env = "THALIA_WEB_APP_DIR", default_value = "webapp/dist")]
+    pub web_app_dir: PathBuf,
 }
 
 /// An address (`127.0.0.1`) or a range (`172.16.0.0/12`).
@@ -94,6 +98,7 @@ impl Config {
                 "test-secret-key-base-that-is-at-least-sixty-four-bytes-long-0123456789".into(),
             locked_settings: vec![],
             trusted_proxies: vec![],
+            web_app_dir: dir.join("webapp"),
         }
     }
 }

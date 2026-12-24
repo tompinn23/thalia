@@ -5,8 +5,8 @@
 @import "./player.css";
 @source "../css";
 @source "../js";
-@source "../../src";
 @source "../../templates";
+@source "../../webapp/src";
 
 /* A Tailwind plugin that makes "hero-#{ICON}" classes available.
    The heroicons installation itself is managed by your mix.exs */
@@ -77,16 +77,8 @@
   }
 }
 
-/* Add variants based on LiveView classes */
-@custom-variant phx-click-loading (.phx-click-loading&, .phx-click-loading &);
-@custom-variant phx-submit-loading (.phx-submit-loading&, .phx-submit-loading &);
-@custom-variant phx-change-loading (.phx-change-loading&, .phx-change-loading &);
-
-/* The sidebar's collapsed state lives on <html data-sidebar="collapsed">, so it survives live navigation. */
+/* The sidebar's collapsed state lives on <html data-sidebar="collapsed">, so it survives navigation. */
 @custom-variant collapsed (&:where([data-sidebar=collapsed], [data-sidebar=collapsed] *));
-
-/* Make LiveView wrapper divs transparent for layout */
-[data-phx-session], [data-phx-teleported-src] { display: contents }
 
 /* ---------------------------------------------------------------- base */
 

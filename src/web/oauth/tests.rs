@@ -478,24 +478,54 @@ async fn remembers_the_devices_user_agent() {
 
 // ---- refresh_token grant ----
 
+/// The refresh token that `token` is replaced with.
+async fn replacement(state: &AppState, token: &str) -> String {
+    let res = refresh(state, token).await;
+    assert_eq!(res.status, 200, "{:?}", res.json());
+    res.json()["refresh_token"].as_str().unwrap().to_string()
+}
+
+async fn reuses(state: &AppState) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE type = 'refresh_token_reused' AND ip = '127.0.0.1'",
+    )
+    .fetch_one(&state.db)
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
-async fn refresh_rotates_and_reuse_signs_the_device_out() {
+async fn a_refresh_token_works_again_until_its_replacement_is_used() {
     let t = app().await;
     let user = user_fixture(&t.state, "alice", "user").await;
     let first = token_field(&t.state, &user, &[], "refresh_token").await;
-    let res = refresh(&t.state, &first).await;
-    assert_eq!(res.status, 200);
-    let second = res.json()["refresh_token"].as_str().unwrap().to_string();
-    assert_ne!(first, second);
+    // Its answer never arrives.
+    let lost = replacement(&t.state, &first).await;
+    let second = replacement(&t.state, &first).await;
+    assert_ne!(lost, second);
+    let devices = t.state.users.list_devices(user.id).await.unwrap();
+    assert_eq!(devices.len(), 1);
+
+    let third = replacement(&t.state, &second).await;
+    assert_eq!(reuses(&t.state).await, 0);
+    // The replacement arrived, so this is a copy: the device is signed out.
     assert_eq!(error_of(&refresh(&t.state, &first).await), "invalid_grant");
-    assert_eq!(error_of(&refresh(&t.state, &second).await), "invalid_grant");
-    let (n,): (i64,) = sqlx::query_as(
-        "SELECT count(*) FROM audit_events WHERE type = 'refresh_token_reused' AND ip = '127.0.0.1'",
-    )
-    .fetch_one(&t.state.db)
-    .await
-    .unwrap();
-    assert!(n >= 1);
+    assert_eq!(error_of(&refresh(&t.state, &third).await), "invalid_grant");
+    assert_eq!(reuses(&t.state).await, 1);
+}
+
+#[tokio::test]
+async fn another_replacement_cancels_the_one_before() {
+    let t = app().await;
+    let user = user_fixture(&t.state, "alice", "user").await;
+    let first = token_field(&t.state, &user, &[], "refresh_token").await;
+    let cancelled = replacement(&t.state, &first).await;
+    let newest = replacement(&t.state, &first).await;
+    let refused = refresh(&t.state, &cancelled).await;
+    assert_eq!(error_of(&refused), "invalid_grant");
+    // Someone had a copy, so the device is signed out.
+    assert_eq!(error_of(&refresh(&t.state, &newest).await), "invalid_grant");
+    assert_eq!(reuses(&t.state).await, 1);
 }
 
 #[tokio::test]

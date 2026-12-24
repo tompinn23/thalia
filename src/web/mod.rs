@@ -4,15 +4,17 @@
 //! (`{libraryId}`, `{itemId}`, ...), so handlers read them under the same names.
 
 pub mod api;
+mod app;
+mod assets;
 pub mod auth;
 pub mod byte_range;
 pub mod extract;
 mod forwarded;
+mod images;
 pub mod json;
 pub mod oauth;
 pub mod pages;
 pub mod params;
-pub mod ui;
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::IntoResponse;
@@ -44,7 +46,12 @@ pub fn router(state: AppState) -> Router {
         .nest("/api/v1", api)
         .merge(oauth::routes(state.clone()))
         .merge(pages::routes(state.clone()))
-        .merge(ui::routes(state.clone()))
+        .merge(
+            app::routes(&state)
+                .merge(assets::routes())
+                .merge(images::routes())
+                .layer(middleware::map_response(pages::secure_browser_headers)),
+        )
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(
             state.config.trusted_proxies.clone().into(),

@@ -41,6 +41,8 @@ struct Running {
     scan_id: i64,
     library_id: i64,
     cancel: CancellationToken,
+    /// The scan with its counters so far; its row gets them when it ends.
+    progress: Option<Scan>,
     /// Becomes true once the scan has ended and its row is saved.
     finished: watch::Receiver<bool>,
 }
@@ -199,6 +201,7 @@ impl Scanner {
                     scan_id,
                     library_id,
                     cancel: cancel.clone(),
+                    progress: None,
                     finished,
                 });
                 (cancel, tx)

@@ -45,7 +45,7 @@ const samePath = (a, b) => !!a && !!b && a.split("?")[0] === b.split("?")[0]
 /**
  * Builds the player inside `root` and starts playing. `item` is {id, startMs, durationMs,
  * title, subtitle, poster, backPath, next: {label, art} | null}; `onNext` moves on to the next
- * episode. Returns {destroy}.
+ * episode. Returns {destroy}, which answers with a promise of the position being saved, if it was.
  */
 export function createPlayer(root, item, onNext) {
   // ---------------------------------------------------------------- state
@@ -636,15 +636,16 @@ export function createPlayer(root, item, onNext) {
     if (!(ms > 0)) return
     if (!keepalive && Math.abs(ms - lastReported) < 1000) return
     lastReported = ms
-    reportProgress(item.id, ms, keepalive)
+    return reportProgress(item.id, ms, keepalive)
   }
 
-  /** Saves the position and stops the session: on leaving the page, or the LiveView. */
+  /** Saves the position and stops the session: on leaving the page. */
   function leave() {
     if (left) return
     left = true
-    report(true)
+    const saved = report(true)
     if (s.playback?.session) endSession(s.playback.session, true)
+    return saved
   }
 
   // ---------------------------------------------------------------- controls
@@ -954,7 +955,7 @@ export function createPlayer(root, item, onNext) {
 
   return {
     destroy() {
-      leave()
+      const saved = leave()
       generation++
       clearInterval(progressTimer)
       clearInterval(statsTimer)
@@ -967,6 +968,7 @@ export function createPlayer(root, item, onNext) {
       releaseMediaKeys()
       s.engine?.destroy()
       renderer?.destroy()
+      return saved
     },
   }
 }

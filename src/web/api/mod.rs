@@ -12,9 +12,12 @@ pub mod hooks;
 pub mod images;
 pub mod items;
 pub mod libraries;
+pub mod library_health;
 pub mod library_manage;
 pub mod lists;
+pub mod logs;
 pub mod me;
+pub mod metadata;
 pub mod now_playing;
 pub mod playback;
 pub mod scans;
@@ -47,6 +50,9 @@ pub fn routes() -> Router<AppState> {
         .merge(system::routes())
         .merge(libraries::routes())
         .merge(library_manage::routes())
+        .merge(library_health::routes())
+        .merge(logs::routes())
+        .merge(metadata::routes())
         .merge(items::routes())
         .merge(images::routes())
         .merge(watch::routes())

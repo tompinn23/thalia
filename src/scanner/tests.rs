@@ -119,6 +119,27 @@ async fn a_scan_keeps_subtitle_files_in_line_with_the_files_beside_the_videos() 
 }
 
 #[tokio::test]
+async fn a_running_scan_is_read_with_its_counters_so_far() {
+    let t = testing::app().await;
+    let dir = t.dir.path().join("movies");
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in 0..60 {
+        std::fs::copy(sample(), dir.join(format!("Film {n} (2001).mkv"))).unwrap();
+    }
+    let mut events = t.state.events.subscribe();
+    let id = library(&t.state, &dir, "Movies", "movies", None).await;
+    t.state.scanner.start_scan(id).await.unwrap();
+
+    // Told after the walk, before any file is probed.
+    while wait_for_status(&mut events, id, &["running"]).await["filesFound"] != 60 {}
+    let active = t.state.scanner.list_active_scans().await.unwrap();
+    assert_eq!(active[0].files_found, 60);
+    let scans = t.state.scanner.list_scans(id).await.unwrap();
+    assert_eq!(scans[0].files_found, 60);
+    wait_for_completed(&mut events, id).await;
+}
+
+#[tokio::test]
 async fn a_scan_probes_the_videos_organizes_them_into_items_and_counts_what_it_did() {
     let t = testing::app().await;
     let dir = t.dir.path().join("movies");

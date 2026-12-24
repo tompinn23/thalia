@@ -168,8 +168,8 @@ pub fn page_json(page: &ItemPage) -> Value {
     })
 }
 
-/// An `ItemDetail`: the item, the items above it, its cast and crew, and for a show or season
-/// what to play.
+/// An `ItemDetail`: the item, the items above it, its cast and crew, for a show or season what
+/// to play, and for an episode the one after it.
 pub fn detail_json(detail: &ItemDetail) -> Value {
     let mut out = item_json(&detail.item);
     let map = out.as_object_mut().expect("an object");
@@ -196,6 +196,14 @@ pub fn detail_json(detail: &ItemDetail) -> Value {
         "nextUp".into(),
         detail
             .next_up
+            .as_ref()
+            .map(item_json)
+            .unwrap_or(Value::Null),
+    );
+    map.insert(
+        "nextEpisode".into(),
+        detail
+            .next_episode
             .as_ref()
             .map(item_json)
             .unwrap_or(Value::Null),
@@ -293,6 +301,7 @@ pub fn item_json(item: &Item) -> Value {
         "trailerUrl": item.trailer_url,
         "ratings": item.ratings.iter().map(rating_json).collect::<Vec<_>>(),
         "watch": watch_json(item.watch.as_ref()),
+        "watchlisted": item.watchlisted,
     })
 }
 

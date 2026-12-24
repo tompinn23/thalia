@@ -575,8 +575,9 @@ impl Media {
     }
 
     /// An item with the items above it, outermost first (an episode's show, then its season), its
-    /// cast and crew, and for a show or season the episode to play (see the next-up rules on
-    /// [`Media::get_show_page`]); None when there's no such item.
+    /// cast and crew, for a show or season the episode to play (see the next-up rules on
+    /// [`Media::get_show_page`]), and for an episode the one after it; None when there's no such
+    /// item.
     pub async fn get_item_detail(
         &self,
         scope: &Scope,
@@ -602,6 +603,7 @@ impl Media {
         }
         Ok(Some(ItemDetail {
             people: self.people(item.id).await?,
+            next_episode: self.next_episode(scope, &item).await?,
             item,
             ancestors,
             next_up,
@@ -784,17 +786,6 @@ impl Media {
         };
         query.execute(&self.db).await?;
         Ok(())
-    }
-
-    pub async fn is_watchlisted(&self, user_id: i64, item_id: i64) -> sqlx::Result<bool> {
-        Ok(
-            sqlx::query("SELECT 1 FROM watchlist WHERE user_id = ? AND item_id = ?")
-                .bind(user_id)
-                .bind(item_id)
-                .fetch_optional(&self.db)
-                .await?
-                .is_some(),
-        )
     }
 
     /// A page of the user's watchlist, newest addition first; a negative limit is all of it.
